@@ -8,6 +8,33 @@ export interface FluidCell {
   type: Block.WATER | Block.LAVA;
   dist: number; // 0 = source, 1..MAX_DIST = flowing
   isSource: boolean;
+  x?: number;
+  y?: number;
+  z?: number;
+}
+
+const FLUID_COORD_OFFSET = 524288; // 2^19: supports x, z in [-524288, +524287]
+const FLUID_Z_STRIDE = 256;        // 2^8: supports y in [0, 255]
+const FLUID_X_STRIDE = 268435456;  // 2^28 (2^20 * 2^8): lossless non-overlapping packing (< 2^48 < MAX_SAFE_INTEGER)
+
+function packFluidKey(x: number, y: number, z: number): number {
+  const bx = Math.floor(x);
+  const by = Math.floor(y);
+  const bz = Math.floor(z);
+  return (bx + FLUID_COORD_OFFSET) * FLUID_X_STRIDE + (bz + FLUID_COORD_OFFSET) * FLUID_Z_STRIDE + (by & 255);
+}
+
+function unpackFluidX(key: number): number {
+  return Math.floor(key / FLUID_X_STRIDE) - FLUID_COORD_OFFSET;
+}
+
+function unpackFluidZ(key: number): number {
+  const px = Math.floor(key / FLUID_X_STRIDE);
+  return ((key - px * FLUID_X_STRIDE) >> 8) - FLUID_COORD_OFFSET;
+}
+
+function unpackFluidY(key: number): number {
+  return key & 255;
 }
 
 const CARDINALS: readonly [number, number][] = [
@@ -19,9 +46,10 @@ const CARDINALS: readonly [number, number][] = [
 
 export class FluidSimulator {
   private world: World;
-  private updateQueue: { x: number; y: number; z: number }[] = [];
-  private queuedKeys: Set<string> = new Set();
-  public flowMap: Map<string, FluidCell> = new Map();
+  private updateQueue: number[] = [];
+  private queueHead: number = 0;
+  private queuedKeys: Set<number> = new Set();
+  public flowMap: Map<number, FluidCell> = new Map();
 
   public static readonly MAX_WATER_DIST = 5;
   public static readonly MAX_LAVA_DIST = 3;
@@ -39,12 +67,13 @@ export class FluidSimulator {
     this.world = world;
   }
 
-  public getKey(x: number, y: number, z: number): string {
-    return `${Math.floor(x)},${Math.floor(y)},${Math.floor(z)}`;
+  public getKey(x: number, y: number, z: number): number {
+    return packFluidKey(x, y, z);
   }
 
   public clear() {
     this.updateQueue = [];
+    this.queueHead = 0;
     this.queuedKeys.clear();
     this.flowMap.clear();
     this.waterTimer = 0;
@@ -52,31 +81,31 @@ export class FluidSimulator {
   }
 
   public pruneChunk(cx: number, cz: number) {
-    const minX = cx * TerrainGenerator.CHUNK_WIDTH;
-    const maxX = minX + TerrainGenerator.CHUNK_WIDTH;
-    const minZ = cz * TerrainGenerator.CHUNK_DEPTH;
-    const maxZ = minZ + TerrainGenerator.CHUNK_DEPTH;
-
-    for (const key of this.flowMap.keys()) {
-      const firstComma = key.indexOf(',');
-      const secondComma = key.indexOf(',', firstComma + 1);
-      const x = parseInt(key.slice(0, firstComma), 10);
-      const z = parseInt(key.slice(secondComma + 1), 10);
-      if (x >= minX && x < maxX && z >= minZ && z < maxZ) {
+    for (const [key, cell] of this.flowMap.entries()) {
+      const cellX = cell.x !== undefined ? cell.x : unpackFluidX(key);
+      const cellZ = cell.z !== undefined ? cell.z : unpackFluidZ(key);
+      if ((cellX >> 4) === cx && (cellZ >> 4) === cz) {
         this.flowMap.delete(key);
       }
     }
 
-    if (this.updateQueue.length > 0) {
-      const remaining: { x: number; y: number; z: number }[] = [];
-      for (const cell of this.updateQueue) {
-        if (cell.x >= minX && cell.x < maxX && cell.z >= minZ && cell.z < maxZ) {
-          this.queuedKeys.delete(this.getKey(cell.x, cell.y, cell.z));
+    if (this.queueHead < this.updateQueue.length) {
+      const remaining: number[] = [];
+      for (let i = this.queueHead; i < this.updateQueue.length; i++) {
+        const key = this.updateQueue[i];
+        const x = unpackFluidX(key);
+        const z = unpackFluidZ(key);
+        if ((x >> 4) === cx && (z >> 4) === cz) {
+          this.queuedKeys.delete(key);
         } else {
-          remaining.push(cell);
+          remaining.push(key);
         }
       }
       this.updateQueue = remaining;
+      this.queueHead = 0;
+    } else if (this.updateQueue.length > 0) {
+      this.updateQueue.length = 0;
+      this.queueHead = 0;
     }
   }
 
@@ -121,33 +150,37 @@ export class FluidSimulator {
   }
 
   public registerSource(x: number, y: number, z: number, type: Block.WATER | Block.LAVA) {
+    const bx = Math.floor(x);
     const by = Math.floor(y);
+    const bz = Math.floor(z);
     if (by < 0 || by >= TerrainGenerator.CHUNK_HEIGHT) return;
-    const key = this.getKey(x, by, z);
-    this.flowMap.set(key, { type, dist: 0, isSource: true });
-    this.queueUpdate(x, by, z);
+    const key = packFluidKey(bx, by, bz);
+    this.flowMap.set(key, { type, dist: 0, isSource: true, x: bx, y: by, z: bz });
+    this.queueUpdate(bx, by, bz);
   }
 
   public onBlockChanged(x: number, y: number, z: number, newBlock: Block) {
+    const bx = Math.floor(x);
     const by = Math.floor(y);
+    const bz = Math.floor(z);
     if (by < 0 || by >= TerrainGenerator.CHUNK_HEIGHT) return;
-    const key = this.getKey(x, by, z);
+    const key = packFluidKey(bx, by, bz);
 
     if (newBlock === Block.WATER || newBlock === Block.LAVA) {
       if (!this.flowMap.has(key)) {
-        this.flowMap.set(key, { type: newBlock, dist: 0, isSource: true });
+        this.flowMap.set(key, { type: newBlock, dist: 0, isSource: true, x: bx, y: by, z: bz });
       }
     } else {
       this.flowMap.delete(key);
     }
 
-    this.queueUpdate(x, by, z);
-    this.queueUpdate(x + 1, by, z);
-    this.queueUpdate(x - 1, by, z);
-    if (by + 1 < TerrainGenerator.CHUNK_HEIGHT) this.queueUpdate(x, by + 1, z);
-    if (by - 1 >= 0) this.queueUpdate(x, by - 1, z);
-    this.queueUpdate(x, by, z + 1);
-    this.queueUpdate(x, by, z - 1);
+    this.queueUpdate(bx, by, bz);
+    this.queueUpdate(bx + 1, by, bz);
+    this.queueUpdate(bx - 1, by, bz);
+    if (by + 1 < TerrainGenerator.CHUNK_HEIGHT) this.queueUpdate(bx, by + 1, bz);
+    if (by - 1 >= 0) this.queueUpdate(bx, by - 1, bz);
+    this.queueUpdate(bx, by, bz + 1);
+    this.queueUpdate(bx, by, bz - 1);
   }
 
   public queueUpdate(x: number, y: number, z: number) {
@@ -155,10 +188,10 @@ export class FluidSimulator {
     if (by < 0 || by >= TerrainGenerator.CHUNK_HEIGHT) return;
     const bx = Math.floor(x);
     const bz = Math.floor(z);
-    const key = this.getKey(bx, by, bz);
+    const key = packFluidKey(bx, by, bz);
     if (!this.queuedKeys.has(key)) {
       this.queuedKeys.add(key);
-      this.updateQueue.push({ x: bx, y: by, z: bz });
+      this.updateQueue.push(key);
     }
   }
 
@@ -173,19 +206,29 @@ export class FluidSimulator {
     if (canWater) this.waterTimer = 0;
     if (canLava) this.lavaTimer = 0;
 
-    if (this.updateQueue.length === 0) return;
+    const pending = this.updateQueue.length - this.queueHead;
+    if (pending <= 0) return;
 
     const dirtyChunks = new Set<Chunk>();
-    const processBudget = Math.min(this.updateQueue.length, 36);
+    const processBudget = Math.min(pending, 36);
 
     for (let i = 0; i < processBudget; i++) {
-      const coord = this.updateQueue.shift();
-      if (!coord) break;
-      const key = this.getKey(coord.x, coord.y, coord.z);
+      const key = this.updateQueue[this.queueHead++];
       this.queuedKeys.delete(key);
 
-      if (coord.y < 0 || coord.y >= TerrainGenerator.CHUNK_HEIGHT) continue;
-      this.processFluidAt(coord.x, coord.y, coord.z, dirtyChunks);
+      const y = unpackFluidY(key);
+      if (y < 0 || y >= TerrainGenerator.CHUNK_HEIGHT) continue;
+      const x = unpackFluidX(key);
+      const z = unpackFluidZ(key);
+      this.processFluidAt(x, y, z, dirtyChunks);
+    }
+
+    if (this.queueHead >= this.updateQueue.length) {
+      this.updateQueue.length = 0;
+      this.queueHead = 0;
+    } else if (this.queueHead >= 64 && this.queueHead * 2 >= this.updateQueue.length) {
+      this.updateQueue = this.updateQueue.slice(this.queueHead);
+      this.queueHead = 0;
     }
 
     const useAsyncWorkers = typeof this.world.hasActiveWorkers === 'function' && this.world.hasActiveWorkers();
@@ -206,7 +249,7 @@ export class FluidSimulator {
       const nx = x + CARDINALS[i][0];
       const nz = z + CARDINALS[i][1];
       if (this.world.getBlock(nx, y, nz) === Block.WATER) {
-        const cell = this.flowMap.get(this.getKey(nx, y, nz));
+        const cell = this.flowMap.get(packFluidKey(nx, y, nz));
         if (!cell || cell.isSource) {
           sources++;
         }
@@ -254,7 +297,7 @@ export class FluidSimulator {
   private processFluidAt(x: number, y: number, z: number, dirtyChunks: Set<Chunk>) {
     if (y < 0 || y >= TerrainGenerator.CHUNK_HEIGHT) return;
     const block = this.world.getBlock(x, y, z);
-    const key = this.getKey(x, y, z);
+    const key = packFluidKey(x, y, z);
 
     // If block is air/fragile, check if neighboring fluid wants to flow into it
     if (block === Block.AIR || this.isFragile(block)) {
@@ -283,7 +326,7 @@ export class FluidSimulator {
           const nz = z + CARDINALS[i][1];
           const nb = this.world.getBlock(nx, y, nz);
           if (nb === Block.WATER || nb === Block.LAVA) {
-            const nKey = this.getKey(nx, y, nz);
+            const nKey = packFluidKey(nx, y, nz);
             const nCell = this.flowMap.get(nKey);
             const nDist = nCell ? nCell.dist : 0;
             const maxDist = nb === Block.WATER ? FluidSimulator.MAX_WATER_DIST : FluidSimulator.MAX_LAVA_DIST;
@@ -306,7 +349,14 @@ export class FluidSimulator {
           }
         }
 
-        this.flowMap.set(key, { type: bestFluid.type, dist: bestFluid.dist, isSource: Boolean(bestFluid.isSource) });
+        this.flowMap.set(key, {
+          type: bestFluid.type,
+          dist: bestFluid.dist,
+          isSource: Boolean(bestFluid.isSource),
+          x,
+          y,
+          z
+        });
         this.setBlockSilently(x, y, z, bestFluid.type, dirtyChunks);
 
         if (y - 1 >= 0) this.queueUpdate(x, y - 1, z);
@@ -322,8 +372,12 @@ export class FluidSimulator {
     if (block === Block.WATER || block === Block.LAVA) {
       let cell = this.flowMap.get(key);
       if (!cell) {
-        cell = { type: block, dist: 0, isSource: true };
+        cell = { type: block, dist: 0, isSource: true, x, y, z };
         this.flowMap.set(key, cell);
+      } else if (cell.x === undefined || cell.y === undefined || cell.z === undefined) {
+        cell.x = x;
+        cell.y = y;
+        cell.z = z;
       }
 
       // Promote flowing water between >=2 sources into a permanent water source (infinite 2x2 spring)
@@ -348,7 +402,7 @@ export class FluidSimulator {
             const nz = z + CARDINALS[i][1];
             const nb = this.world.getBlock(nx, y, nz);
             if (nb === cell.type) {
-              const nCell = this.flowMap.get(this.getKey(nx, y, nz));
+              const nCell = this.flowMap.get(packFluidKey(nx, y, nz));
               if (nCell && nCell.dist < cell.dist) {
                 hasSourceSupply = true;
                 break;
@@ -378,7 +432,7 @@ export class FluidSimulator {
         }
 
         if (cell.type === Block.WATER && below === Block.LAVA) {
-          const belowKey = this.getKey(x, y - 1, z);
+          const belowKey = packFluidKey(x, y - 1, z);
           const belowCell = this.flowMap.get(belowKey);
           const isLavaSource = !belowCell || belowCell.isSource;
           const result = isLavaSource ? Block.OBSIDIAN : Block.COBBLESTONE;
@@ -412,7 +466,7 @@ export class FluidSimulator {
           const nb = this.world.getBlock(nx, y, nz);
 
           if (cell.type === Block.WATER && nb === Block.LAVA) {
-            const nKey = this.getKey(nx, y, nz);
+            const nKey = packFluidKey(nx, y, nz);
             this.flowMap.delete(nKey);
             this.setBlockSilently(nx, y, nz, Block.COBBLESTONE, dirtyChunks);
             this.eventPosScratch.set(nx + 0.5, y + 0.5, nz + 0.5);
@@ -421,7 +475,7 @@ export class FluidSimulator {
           }
 
           if (cell.type === Block.LAVA && nb === Block.WATER) {
-            const nKey = this.getKey(nx, y, nz);
+            const nKey = packFluidKey(nx, y, nz);
             this.flowMap.delete(nKey);
             this.setBlockSilently(nx, y, nz, Block.STONE, dirtyChunks);
             this.eventPosScratch.set(nx + 0.5, y + 0.5, nz + 0.5);
@@ -480,7 +534,7 @@ export class FluidSimulator {
     }
 
     const flow = new THREE.Vector3(0, 0, 0);
-    const key = this.getKey(bx, by, bz);
+    const key = packFluidKey(bx, by, bz);
     const cell = this.flowMap.get(key);
     const currentDist = cell ? cell.dist : 0;
 
@@ -499,7 +553,7 @@ export class FluidSimulator {
         flow.x += dx * 2.0;
         flow.z += dz * 2.0;
       } else if (nb === currentBlock) {
-        const nCell = this.flowMap.get(this.getKey(nx, by, nz));
+        const nCell = this.flowMap.get(packFluidKey(nx, by, nz));
         const nDist = nCell ? nCell.dist : 0;
         const diff = nDist - currentDist;
         flow.x += dx * diff;

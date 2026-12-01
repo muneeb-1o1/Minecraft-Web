@@ -392,6 +392,9 @@ export class RTXPipeline {
 
     this.gradingPass.uniforms.time.value = timeSeconds;
     this.gradingPass.uniforms.isUnderwater.value = isHeadUnderwater ? 1.0 : 0.0;
+    const goldenWarmthBoost = THREE.MathUtils.clamp(1.0 - Math.abs(sunElevation - 0.08) / 0.28, 0.0, 1.0) * 0.06;
+    const baseWarmth = this.currentPreset === 'ultra' ? 0.12 : this.currentPreset === 'high' ? 0.08 : 0.04;
+    this.gradingPass.uniforms.warmth.value = baseWarmth + goldenWarmthBoost;
   }
 
   public setGraphicsPreset(preset: AnyGraphicsPreset) {

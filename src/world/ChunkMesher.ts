@@ -57,6 +57,18 @@ export interface NeighborMeshData {
   pxBiomes?: Uint8Array;
   nzBiomes?: Uint8Array;
   pzBiomes?: Uint8Array;
+  nxEdge?: Uint8Array;
+  pxEdge?: Uint8Array;
+  nzEdge?: Uint8Array;
+  pzEdge?: Uint8Array;
+  nxEdgeLight?: Uint8Array;
+  pxEdgeLight?: Uint8Array;
+  nzEdgeLight?: Uint8Array;
+  pzEdgeLight?: Uint8Array;
+  nxEdgeBiomes?: Uint8Array;
+  pxEdgeBiomes?: Uint8Array;
+  nzEdgeBiomes?: Uint8Array;
+  pzEdgeBiomes?: Uint8Array;
 }
 
 export interface ChunkMesherOptions {
@@ -68,6 +80,130 @@ const W = TerrainGenerator.CHUNK_WIDTH;  // 16
 const H = TerrainGenerator.CHUNK_HEIGHT; // 128
 const D = TerrainGenerator.CHUNK_DEPTH;  // 16
 const CHUNK_VOL = W * H * D;
+const X_EDGE_LEN = H * D; // 2048 ([z * H + y])
+const Z_EDGE_LEN = W * H; // 2048 ([x * H + y])
+const BIOME_LEN = W * D;  // 256
+
+function extractXEdge(src: Uint8Array, colX: number): Uint8Array {
+  const edge = new Uint8Array(X_EDGE_LEN);
+  for (let y = 0; y < H; y++) {
+    const yBase = y * D * W + colX;
+    for (let z = 0; z < D; z++) {
+      edge[z * H + y] = src[yBase + z * W];
+    }
+  }
+  return edge;
+}
+
+function extractZEdge(src: Uint8Array, rowZ: number): Uint8Array {
+  const edge = new Uint8Array(Z_EDGE_LEN);
+  for (let y = 0; y < H; y++) {
+    const rowBase = (y * D + rowZ) * W;
+    for (let x = 0; x < W; x++) {
+      edge[x * H + y] = src[rowBase + x];
+    }
+  }
+  return edge;
+}
+
+function extractBiomeXEdge(src: Uint8Array, colX: number): Uint8Array {
+  const edge = new Uint8Array(D);
+  for (let z = 0; z < D; z++) {
+    edge[z] = src[z * W + colX];
+  }
+  return edge;
+}
+
+function extractBiomeZEdge(src: Uint8Array, rowZ: number): Uint8Array {
+  const edge = new Uint8Array(W);
+  const rowBase = rowZ * W;
+  for (let x = 0; x < W; x++) {
+    edge[x] = src[rowBase + x];
+  }
+  return edge;
+}
+
+/**
+ * Extract compact 1-block boundary slabs (2KB per face, 16B per biome edge) from full neighbor chunk arrays
+ * so worker postMessage payloads shrink 16x without importing Chunk.
+ */
+export function extractNeighborBoundarySlabs(neighborsFull: NeighborMeshData): NeighborMeshData {
+  const out: NeighborMeshData = {};
+
+  if (neighborsFull.nx && neighborsFull.nx.length >= CHUNK_VOL) {
+    out.nxEdge = extractXEdge(neighborsFull.nx, W - 1);
+  } else if (neighborsFull.nxEdge && neighborsFull.nxEdge.length >= X_EDGE_LEN) {
+    out.nxEdge = neighborsFull.nxEdge.slice(0, X_EDGE_LEN);
+  }
+
+  if (neighborsFull.px && neighborsFull.px.length >= CHUNK_VOL) {
+    out.pxEdge = extractXEdge(neighborsFull.px, 0);
+  } else if (neighborsFull.pxEdge && neighborsFull.pxEdge.length >= X_EDGE_LEN) {
+    out.pxEdge = neighborsFull.pxEdge.slice(0, X_EDGE_LEN);
+  }
+
+  if (neighborsFull.nz && neighborsFull.nz.length >= CHUNK_VOL) {
+    out.nzEdge = extractZEdge(neighborsFull.nz, D - 1);
+  } else if (neighborsFull.nzEdge && neighborsFull.nzEdge.length >= Z_EDGE_LEN) {
+    out.nzEdge = neighborsFull.nzEdge.slice(0, Z_EDGE_LEN);
+  }
+
+  if (neighborsFull.pz && neighborsFull.pz.length >= CHUNK_VOL) {
+    out.pzEdge = extractZEdge(neighborsFull.pz, 0);
+  } else if (neighborsFull.pzEdge && neighborsFull.pzEdge.length >= Z_EDGE_LEN) {
+    out.pzEdge = neighborsFull.pzEdge.slice(0, Z_EDGE_LEN);
+  }
+
+  if (neighborsFull.nxLight && neighborsFull.nxLight.length >= CHUNK_VOL) {
+    out.nxEdgeLight = extractXEdge(neighborsFull.nxLight, W - 1);
+  } else if (neighborsFull.nxEdgeLight && neighborsFull.nxEdgeLight.length >= X_EDGE_LEN) {
+    out.nxEdgeLight = neighborsFull.nxEdgeLight.slice(0, X_EDGE_LEN);
+  }
+
+  if (neighborsFull.pxLight && neighborsFull.pxLight.length >= CHUNK_VOL) {
+    out.pxEdgeLight = extractXEdge(neighborsFull.pxLight, 0);
+  } else if (neighborsFull.pxEdgeLight && neighborsFull.pxEdgeLight.length >= X_EDGE_LEN) {
+    out.pxEdgeLight = neighborsFull.pxEdgeLight.slice(0, X_EDGE_LEN);
+  }
+
+  if (neighborsFull.nzLight && neighborsFull.nzLight.length >= CHUNK_VOL) {
+    out.nzEdgeLight = extractZEdge(neighborsFull.nzLight, D - 1);
+  } else if (neighborsFull.nzEdgeLight && neighborsFull.nzEdgeLight.length >= Z_EDGE_LEN) {
+    out.nzEdgeLight = neighborsFull.nzEdgeLight.slice(0, Z_EDGE_LEN);
+  }
+
+  if (neighborsFull.pzLight && neighborsFull.pzLight.length >= CHUNK_VOL) {
+    out.pzEdgeLight = extractZEdge(neighborsFull.pzLight, 0);
+  } else if (neighborsFull.pzEdgeLight && neighborsFull.pzEdgeLight.length >= Z_EDGE_LEN) {
+    out.pzEdgeLight = neighborsFull.pzEdgeLight.slice(0, Z_EDGE_LEN);
+  }
+
+  if (neighborsFull.nxBiomes && neighborsFull.nxBiomes.length >= BIOME_LEN) {
+    out.nxEdgeBiomes = extractBiomeXEdge(neighborsFull.nxBiomes, W - 1);
+  } else if (neighborsFull.nxEdgeBiomes && neighborsFull.nxEdgeBiomes.length >= D) {
+    out.nxEdgeBiomes = neighborsFull.nxEdgeBiomes.slice(0, D);
+  }
+
+  if (neighborsFull.pxBiomes && neighborsFull.pxBiomes.length >= BIOME_LEN) {
+    out.pxEdgeBiomes = extractBiomeXEdge(neighborsFull.pxBiomes, 0);
+  } else if (neighborsFull.pxEdgeBiomes && neighborsFull.pxEdgeBiomes.length >= D) {
+    out.pxEdgeBiomes = neighborsFull.pxEdgeBiomes.slice(0, D);
+  }
+
+  if (neighborsFull.nzBiomes && neighborsFull.nzBiomes.length >= BIOME_LEN) {
+    out.nzEdgeBiomes = extractBiomeZEdge(neighborsFull.nzBiomes, D - 1);
+  } else if (neighborsFull.nzEdgeBiomes && neighborsFull.nzEdgeBiomes.length >= W) {
+    out.nzEdgeBiomes = neighborsFull.nzEdgeBiomes.slice(0, W);
+  }
+
+  if (neighborsFull.pzBiomes && neighborsFull.pzBiomes.length >= BIOME_LEN) {
+    out.pzEdgeBiomes = extractBiomeZEdge(neighborsFull.pzBiomes, 0);
+  } else if (neighborsFull.pzEdgeBiomes && neighborsFull.pzEdgeBiomes.length >= W) {
+    out.pzEdgeBiomes = neighborsFull.pzEdgeBiomes.slice(0, W);
+  }
+
+  return out;
+}
 
 const AO_LEVELS = [0.46, 0.66, 0.84, 1.0];
 
@@ -148,21 +284,35 @@ function isNeutralFoliageTintBlock(block: Block): boolean {
 }
 
 function precomputeSmoothBiomeTints(biomes: Uint8Array, neighbors?: NeighborMeshData) {
+  const nxEdgeBiomes = neighbors?.nxEdgeBiomes && neighbors.nxEdgeBiomes.length >= D ? neighbors.nxEdgeBiomes : null;
+  const pxEdgeBiomes = neighbors?.pxEdgeBiomes && neighbors.pxEdgeBiomes.length >= D ? neighbors.pxEdgeBiomes : null;
+  const nzEdgeBiomes = neighbors?.nzEdgeBiomes && neighbors.nzEdgeBiomes.length >= W ? neighbors.nzEdgeBiomes : null;
+  const pzEdgeBiomes = neighbors?.pzEdgeBiomes && neighbors.pzEdgeBiomes.length >= W ? neighbors.pzEdgeBiomes : null;
+
+  const nxFullBiomes = !nxEdgeBiomes && neighbors?.nxBiomes && neighbors.nxBiomes.length >= BIOME_LEN ? neighbors.nxBiomes : null;
+  const pxFullBiomes = !pxEdgeBiomes && neighbors?.pxBiomes && neighbors.pxBiomes.length >= BIOME_LEN ? neighbors.pxBiomes : null;
+  const nzFullBiomes = !nzEdgeBiomes && neighbors?.nzBiomes && neighbors.nzBiomes.length >= BIOME_LEN ? neighbors.nzBiomes : null;
+  const pzFullBiomes = !pzEdgeBiomes && neighbors?.pzBiomes && neighbors.pzBiomes.length >= BIOME_LEN ? neighbors.pzBiomes : null;
+
   const getBiomeAt = (lx: number, lz: number): number => {
     if (lx >= 0 && lx < W && lz >= 0 && lz < D) {
       return biomes[lz * W + lx] ?? 0;
     }
-    if (lx < 0 && lz >= 0 && lz < D && neighbors?.nxBiomes) {
-      return neighbors.nxBiomes[lz * W + (W - 1)] ?? 0;
+    if (lx < 0 && lz >= 0 && lz < D) {
+      if (nxEdgeBiomes) return nxEdgeBiomes[lz] ?? 0;
+      if (nxFullBiomes) return nxFullBiomes[lz * W + (W - 1)] ?? 0;
     }
-    if (lx >= W && lz >= 0 && lz < D && neighbors?.pxBiomes) {
-      return neighbors.pxBiomes[lz * W + 0] ?? 0;
+    if (lx >= W && lz >= 0 && lz < D) {
+      if (pxEdgeBiomes) return pxEdgeBiomes[lz] ?? 0;
+      if (pxFullBiomes) return pxFullBiomes[lz * W] ?? 0;
     }
-    if (lz < 0 && lx >= 0 && lx < W && neighbors?.nzBiomes) {
-      return neighbors.nzBiomes[(D - 1) * W + lx] ?? 0;
+    if (lz < 0 && lx >= 0 && lx < W) {
+      if (nzEdgeBiomes) return nzEdgeBiomes[lx] ?? 0;
+      if (nzFullBiomes) return nzFullBiomes[(D - 1) * W + lx] ?? 0;
     }
-    if (lz >= D && lx >= 0 && lx < W && neighbors?.pzBiomes) {
-      return neighbors.pzBiomes[0 * W + lx] ?? 0;
+    if (lz >= D && lx >= 0 && lx < W) {
+      if (pzEdgeBiomes) return pzEdgeBiomes[lx] ?? 0;
+      if (pzFullBiomes) return pzFullBiomes[lx] ?? 0;
     }
     const cx = lx < 0 ? 0 : lx >= W ? W - 1 : lx;
     const cz = lz < 0 ? 0 : lz >= D ? D - 1 : lz;
@@ -240,43 +390,132 @@ function isTranslucentBlock(block: Block): boolean {
 }
 
 interface DynamicMeshBuilder {
-  positions: number[];
-  normals: number[];
-  uvs: number[];
-  colors: number[];
-  aLight: number[];
-  extra: number[]; // aFoliage for solid/cutout, aWaterDepth for water
-  indices: number[];
+  positions: Float32Array;
+  normals: Float32Array;
+  uvs: Float32Array;
+  colors: Float32Array;
+  aLight: Float32Array;
+  extra: Float32Array; // aFoliage for solid/cutout, aWaterDepth for water
+  tileRects: Float32Array | null; // aTileRect for solid
+  indices: Uint32Array;
   vertexCount: number;
+  indexCount: number;
+  vertexCapacity: number;
+  indexCapacity: number;
 }
 
-function createBuilder(): DynamicMeshBuilder {
+function createBuilder(initialVerts: number = 256, withTileRects: boolean = false): DynamicMeshBuilder {
+  const initialIndices = Math.ceil((initialVerts / 4) * 6);
   return {
-    positions: [],
-    normals: [],
-    uvs: [],
-    colors: [],
-    aLight: [],
-    extra: [],
-    indices: [],
-    vertexCount: 0
+    positions: new Float32Array(initialVerts * 3),
+    normals: new Float32Array(initialVerts * 3),
+    uvs: new Float32Array(initialVerts * 2),
+    colors: new Float32Array(initialVerts * 3),
+    aLight: new Float32Array(initialVerts * 2),
+    extra: new Float32Array(initialVerts),
+    tileRects: withTileRects ? new Float32Array(initialVerts * 4) : null,
+    indices: new Uint32Array(initialIndices),
+    vertexCount: 0,
+    indexCount: 0,
+    vertexCapacity: initialVerts,
+    indexCapacity: initialIndices
   };
 }
+
+function resetBuilder(b: DynamicMeshBuilder, defaultVerts: number) {
+  b.vertexCount = 0;
+  b.indexCount = 0;
+  // Cap retained scratch capacity if an unusually dense chunk expanded past 65536 vertices
+  if (b.vertexCapacity > 65536) {
+    const fresh = createBuilder(defaultVerts, b.tileRects !== null);
+    b.positions = fresh.positions;
+    b.normals = fresh.normals;
+    b.uvs = fresh.uvs;
+    b.colors = fresh.colors;
+    b.aLight = fresh.aLight;
+    b.extra = fresh.extra;
+    b.tileRects = fresh.tileRects;
+    b.indices = fresh.indices;
+    b.vertexCapacity = fresh.vertexCapacity;
+    b.indexCapacity = fresh.indexCapacity;
+  }
+}
+
+function ensureBuilderCapacity(b: DynamicMeshBuilder, addVerts: number, addIndices: number) {
+  if (b.vertexCount + addVerts > b.vertexCapacity) {
+    let newCap = b.vertexCapacity;
+    while (b.vertexCount + addVerts > newCap) {
+      newCap *= 2;
+    }
+    const v = b.vertexCount;
+
+    const nextPos = new Float32Array(newCap * 3);
+    nextPos.set(b.positions.subarray(0, v * 3));
+    b.positions = nextPos;
+
+    const nextNorm = new Float32Array(newCap * 3);
+    nextNorm.set(b.normals.subarray(0, v * 3));
+    b.normals = nextNorm;
+
+    const nextUv = new Float32Array(newCap * 2);
+    nextUv.set(b.uvs.subarray(0, v * 2));
+    b.uvs = nextUv;
+
+    const nextCol = new Float32Array(newCap * 3);
+    nextCol.set(b.colors.subarray(0, v * 3));
+    b.colors = nextCol;
+
+    const nextLight = new Float32Array(newCap * 2);
+    nextLight.set(b.aLight.subarray(0, v * 2));
+    b.aLight = nextLight;
+
+    const nextExtra = new Float32Array(newCap);
+    nextExtra.set(b.extra.subarray(0, v));
+    b.extra = nextExtra;
+
+    if (b.tileRects) {
+      const nextTileRects = new Float32Array(newCap * 4);
+      nextTileRects.set(b.tileRects.subarray(0, v * 4));
+      b.tileRects = nextTileRects;
+    }
+
+    b.vertexCapacity = newCap;
+  }
+
+  if (b.indexCount + addIndices > b.indexCapacity) {
+    let newIdxCap = b.indexCapacity;
+    while (b.indexCount + addIndices > newIdxCap) {
+      newIdxCap *= 2;
+    }
+    const nextIdx = new Uint32Array(newIdxCap);
+    nextIdx.set(b.indices.subarray(0, b.indexCount));
+    b.indices = nextIdx;
+    b.indexCapacity = newIdxCap;
+  }
+}
+
+const solidBuilder = createBuilder(1024, true);
+const cutoutBuilder = createBuilder(256, false);
+const waterBuilder = createBuilder(256, false);
 
 function finalizeBuilder(b: DynamicMeshBuilder, extraKey: 'aFoliage' | 'aWaterDepth'): MeshGeometryBuffers | null {
   if (b.vertexCount === 0) return null;
+  const v = b.vertexCount;
   const out: MeshGeometryBuffers = {
-    positions: new Float32Array(b.positions),
-    normals: new Float32Array(b.normals),
-    uvs: new Float32Array(b.uvs),
-    colors: new Float32Array(b.colors),
-    aLight: new Float32Array(b.aLight),
-    indices: new Uint32Array(b.indices)
+    positions: b.positions.slice(0, v * 3),
+    normals: b.normals.slice(0, v * 3),
+    uvs: b.uvs.slice(0, v * 2),
+    colors: b.colors.slice(0, v * 3),
+    aLight: b.aLight.slice(0, v * 2),
+    indices: b.indices.slice(0, b.indexCount)
   };
   if (extraKey === 'aFoliage') {
-    out.aFoliage = new Float32Array(b.extra);
+    out.aFoliage = b.extra.slice(0, v);
   } else {
-    out.aWaterDepth = new Float32Array(b.extra);
+    out.aWaterDepth = b.extra.slice(0, v);
+  }
+  if (b.tileRects) {
+    out.aTileRect = b.tileRects.slice(0, v * 4);
   }
   return out;
 }
@@ -298,42 +537,67 @@ function pushQuad(
   sky2: number, blk2: number,
   sky3: number, blk3: number,
   ex0: number, ex1: number, ex2: number, ex3: number,
-  flipDiag: boolean = false
+  flipDiag: boolean = false,
+  tu: number = 0, tv: number = 0, tw: number = 0, th: number = 0
 ) {
+  ensureBuilderCapacity(b, 4, 6);
   const v = b.vertexCount;
-  b.positions.push(
-    x0, y0, z0,
-    x1, y1, z1,
-    x2, y2, z2,
-    x3, y3, z3
-  );
-  b.normals.push(
-    nx, ny, nz,
-    nx, ny, nz,
-    nx, ny, nz,
-    nx, ny, nz
-  );
-  b.uvs.push(u0, v0, u1, v0, u1, v1, u0, v1);
-  b.colors.push(
-    r0, g0, b0,
-    r1, g1, b1,
-    r2, g2, b2,
-    r3, g3, b3
-  );
-  b.aLight.push(
-    sky0, blk0,
-    sky1, blk1,
-    sky2, blk2,
-    sky3, blk3
-  );
-  b.extra.push(ex0, ex1, ex2, ex3);
+  const pOff = v * 3;
+  const uOff = v * 2;
+  const iOff = b.indexCount;
 
-  if (flipDiag) {
-    b.indices.push(v + 1, v + 2, v + 3, v + 1, v + 3, v + 0);
-  } else {
-    b.indices.push(v + 0, v + 1, v + 2, v + 0, v + 2, v + 3);
+  const pos = b.positions;
+  pos[pOff + 0] = x0; pos[pOff + 1] = y0; pos[pOff + 2] = z0;
+  pos[pOff + 3] = x1; pos[pOff + 4] = y1; pos[pOff + 5] = z1;
+  pos[pOff + 6] = x2; pos[pOff + 7] = y2; pos[pOff + 8] = z2;
+  pos[pOff + 9] = x3; pos[pOff + 10] = y3; pos[pOff + 11] = z3;
+
+  const norm = b.normals;
+  norm[pOff + 0] = nx; norm[pOff + 1] = ny; norm[pOff + 2] = nz;
+  norm[pOff + 3] = nx; norm[pOff + 4] = ny; norm[pOff + 5] = nz;
+  norm[pOff + 6] = nx; norm[pOff + 7] = ny; norm[pOff + 8] = nz;
+  norm[pOff + 9] = nx; norm[pOff + 10] = ny; norm[pOff + 11] = nz;
+
+  const uvs = b.uvs;
+  uvs[uOff + 0] = u0; uvs[uOff + 1] = v0;
+  uvs[uOff + 2] = u1; uvs[uOff + 3] = v0;
+  uvs[uOff + 4] = u1; uvs[uOff + 5] = v1;
+  uvs[uOff + 6] = u0; uvs[uOff + 7] = v1;
+
+  const col = b.colors;
+  col[pOff + 0] = r0; col[pOff + 1] = g0; col[pOff + 2] = b0;
+  col[pOff + 3] = r1; col[pOff + 4] = g1; col[pOff + 5] = b1;
+  col[pOff + 6] = r2; col[pOff + 7] = g2; col[pOff + 8] = b2;
+  col[pOff + 9] = r3; col[pOff + 10] = g3; col[pOff + 11] = b3;
+
+  const lt = b.aLight;
+  lt[uOff + 0] = sky0; lt[uOff + 1] = blk0;
+  lt[uOff + 2] = sky1; lt[uOff + 3] = blk1;
+  lt[uOff + 4] = sky2; lt[uOff + 5] = blk2;
+  lt[uOff + 6] = sky3; lt[uOff + 7] = blk3;
+
+  const ex = b.extra;
+  ex[v + 0] = ex0; ex[v + 1] = ex1; ex[v + 2] = ex2; ex[v + 3] = ex3;
+
+  if (b.tileRects) {
+    const tr = b.tileRects;
+    const trOff = v * 4;
+    tr[trOff + 0] = tu; tr[trOff + 1] = tv; tr[trOff + 2] = tw; tr[trOff + 3] = th;
+    tr[trOff + 4] = tu; tr[trOff + 5] = tv; tr[trOff + 6] = tw; tr[trOff + 7] = th;
+    tr[trOff + 8] = tu; tr[trOff + 9] = tv; tr[trOff + 10] = tw; tr[trOff + 11] = th;
+    tr[trOff + 12] = tu; tr[trOff + 13] = tv; tr[trOff + 14] = tw; tr[trOff + 15] = th;
   }
-  b.vertexCount += 4;
+
+  const idx = b.indices;
+  if (flipDiag) {
+    idx[iOff + 0] = v + 1; idx[iOff + 1] = v + 2; idx[iOff + 2] = v + 3;
+    idx[iOff + 3] = v + 1; idx[iOff + 4] = v + 3; idx[iOff + 5] = v + 0;
+  } else {
+    idx[iOff + 0] = v + 0; idx[iOff + 1] = v + 1; idx[iOff + 2] = v + 2;
+    idx[iOff + 3] = v + 0; idx[iOff + 4] = v + 2; idx[iOff + 5] = v + 3;
+  }
+  b.vertexCount = v + 4;
+  b.indexCount = iOff + 6;
 }
 
 function pushQuadUniform(
@@ -348,35 +612,57 @@ function pushQuadUniform(
   sky: number, blk: number,
   ex: number
 ) {
+  ensureBuilderCapacity(b, 4, 6);
   const v = b.vertexCount;
-  b.positions.push(
-    x0, y0, z0,
-    x1, y1, z1,
-    x2, y2, z2,
-    x3, y3, z3
-  );
-  b.normals.push(
-    nx, ny, nz,
-    nx, ny, nz,
-    nx, ny, nz,
-    nx, ny, nz
-  );
-  b.uvs.push(u0, v0, u1, v0, u1, v1, u0, v1);
-  b.colors.push(
-    r, g, bl,
-    r, g, bl,
-    r, g, bl,
-    r, g, bl
-  );
-  b.aLight.push(
-    sky, blk,
-    sky, blk,
-    sky, blk,
-    sky, blk
-  );
-  b.extra.push(ex, ex, ex, ex);
-  b.indices.push(v + 0, v + 1, v + 2, v + 0, v + 2, v + 3);
-  b.vertexCount += 4;
+  const pOff = v * 3;
+  const uOff = v * 2;
+  const iOff = b.indexCount;
+
+  const pos = b.positions;
+  pos[pOff + 0] = x0; pos[pOff + 1] = y0; pos[pOff + 2] = z0;
+  pos[pOff + 3] = x1; pos[pOff + 4] = y1; pos[pOff + 5] = z1;
+  pos[pOff + 6] = x2; pos[pOff + 7] = y2; pos[pOff + 8] = z2;
+  pos[pOff + 9] = x3; pos[pOff + 10] = y3; pos[pOff + 11] = z3;
+
+  const norm = b.normals;
+  norm[pOff + 0] = nx; norm[pOff + 1] = ny; norm[pOff + 2] = nz;
+  norm[pOff + 3] = nx; norm[pOff + 4] = ny; norm[pOff + 5] = nz;
+  norm[pOff + 6] = nx; norm[pOff + 7] = ny; norm[pOff + 8] = nz;
+  norm[pOff + 9] = nx; norm[pOff + 10] = ny; norm[pOff + 11] = nz;
+
+  const uvs = b.uvs;
+  uvs[uOff + 0] = u0; uvs[uOff + 1] = v0;
+  uvs[uOff + 2] = u1; uvs[uOff + 3] = v0;
+  uvs[uOff + 4] = u1; uvs[uOff + 5] = v1;
+  uvs[uOff + 6] = u0; uvs[uOff + 7] = v1;
+
+  const col = b.colors;
+  col[pOff + 0] = r; col[pOff + 1] = g; col[pOff + 2] = bl;
+  col[pOff + 3] = r; col[pOff + 4] = g; col[pOff + 5] = bl;
+  col[pOff + 6] = r; col[pOff + 7] = g; col[pOff + 8] = bl;
+  col[pOff + 9] = r; col[pOff + 10] = g; col[pOff + 11] = bl;
+
+  const lt = b.aLight;
+  lt[uOff + 0] = sky; lt[uOff + 1] = blk;
+  lt[uOff + 2] = sky; lt[uOff + 3] = blk;
+  lt[uOff + 4] = sky; lt[uOff + 5] = blk;
+  lt[uOff + 6] = sky; lt[uOff + 7] = blk;
+
+  const extra = b.extra;
+  extra[v + 0] = ex; extra[v + 1] = ex; extra[v + 2] = ex; extra[v + 3] = ex;
+
+  if (b.tileRects) {
+    const tr = b.tileRects;
+    const trOff = v * 4;
+    for (let k = 0; k < 16; k++) tr[trOff + k] = 0;
+  }
+
+  const idx = b.indices;
+  idx[iOff + 0] = v + 0; idx[iOff + 1] = v + 1; idx[iOff + 2] = v + 2;
+  idx[iOff + 3] = v + 0; idx[iOff + 4] = v + 2; idx[iOff + 5] = v + 3;
+
+  b.vertexCount = v + 4;
+  b.indexCount = iOff + 6;
 }
 
 function setBoxFaceUV(faceIndex: number, u0: number, v0: number, u1: number, v1: number) {
@@ -442,31 +728,47 @@ export function meshChunkData(
   const worldX = chunkX * W;
   const worldZ = chunkZ * D;
 
-  const solid = createBuilder();
-  const cutout = createBuilder();
-  const water = createBuilder();
+  const solid = solidBuilder;
+  const cutout = cutoutBuilder;
+  const water = waterBuilder;
+  resetBuilder(solid, 1024);
+  resetBuilder(cutout, 256);
+  resetBuilder(water, 256);
   const torchPositions: number[] = [];
 
   precomputeSmoothBiomeTints(biomes, neighbors);
 
   const getChunkIdx = (x: number, y: number, z: number) => (y * D + z) * W + x;
 
+  const nxEdge = neighbors?.nxEdge;
+  const pxEdge = neighbors?.pxEdge;
+  const nzEdge = neighbors?.nzEdge;
+  const pzEdge = neighbors?.pzEdge;
+  const nxEdgeLight = neighbors?.nxEdgeLight;
+  const pxEdgeLight = neighbors?.pxEdgeLight;
+  const nzEdgeLight = neighbors?.nzEdgeLight;
+  const pzEdgeLight = neighbors?.pzEdgeLight;
+
   const getBlockLocalOrNeighbor = (lx: number, y: number, lz: number): Block => {
     if (y < 0 || y >= H) return Block.AIR;
     if (lx >= 0 && lx < W && lz >= 0 && lz < D) {
       return data[getChunkIdx(lx, y, lz)] as Block;
     }
-    if (lx === -1 && lz >= 0 && lz < D && neighbors?.nx) {
-      return neighbors.nx[getChunkIdx(15, y, lz)] as Block;
+    if (lx === -1 && lz >= 0 && lz < D) {
+      if (nxEdge) return nxEdge[lz * H + y] as Block;
+      if (neighbors?.nx) return neighbors.nx[getChunkIdx(15, y, lz)] as Block;
     }
-    if (lx === W && lz >= 0 && lz < D && neighbors?.px) {
-      return neighbors.px[getChunkIdx(0, y, lz)] as Block;
+    if (lx === W && lz >= 0 && lz < D) {
+      if (pxEdge) return pxEdge[lz * H + y] as Block;
+      if (neighbors?.px) return neighbors.px[getChunkIdx(0, y, lz)] as Block;
     }
-    if (lz === -1 && lx >= 0 && lx < W && neighbors?.nz) {
-      return neighbors.nz[getChunkIdx(lx, y, 15)] as Block;
+    if (lz === -1 && lx >= 0 && lx < W) {
+      if (nzEdge) return nzEdge[lx * H + y] as Block;
+      if (neighbors?.nz) return neighbors.nz[getChunkIdx(lx, y, 15)] as Block;
     }
-    if (lz === D && lx >= 0 && lx < W && neighbors?.pz) {
-      return neighbors.pz[getChunkIdx(lx, y, 0)] as Block;
+    if (lz === D && lx >= 0 && lx < W) {
+      if (pzEdge) return pzEdge[lx * H + y] as Block;
+      if (neighbors?.pz) return neighbors.pz[getChunkIdx(lx, y, 0)] as Block;
     }
     return Block.AIR;
   };
@@ -477,17 +779,21 @@ export function meshChunkData(
     if (lx >= 0 && lx < W && lz >= 0 && lz < D) {
       return light[getChunkIdx(lx, y, lz)];
     }
-    if (lx === -1 && lz >= 0 && lz < D && neighbors?.nxLight) {
-      return neighbors.nxLight[getChunkIdx(15, y, lz)];
+    if (lx === -1 && lz >= 0 && lz < D) {
+      if (nxEdgeLight) return nxEdgeLight[lz * H + y];
+      if (neighbors?.nxLight) return neighbors.nxLight[getChunkIdx(15, y, lz)];
     }
-    if (lx === W && lz >= 0 && lz < D && neighbors?.pxLight) {
-      return neighbors.pxLight[getChunkIdx(0, y, lz)];
+    if (lx === W && lz >= 0 && lz < D) {
+      if (pxEdgeLight) return pxEdgeLight[lz * H + y];
+      if (neighbors?.pxLight) return neighbors.pxLight[getChunkIdx(0, y, lz)];
     }
-    if (lz === -1 && lx >= 0 && lx < W && neighbors?.nzLight) {
-      return neighbors.nzLight[getChunkIdx(lx, y, 15)];
+    if (lz === -1 && lx >= 0 && lx < W) {
+      if (nzEdgeLight) return nzEdgeLight[lx * H + y];
+      if (neighbors?.nzLight) return neighbors.nzLight[getChunkIdx(lx, y, 15)];
     }
-    if (lz === D && lx >= 0 && lx < W && neighbors?.pzLight) {
-      return neighbors.pzLight[getChunkIdx(lx, y, 0)];
+    if (lz === D && lx >= 0 && lx < W) {
+      if (pzEdgeLight) return pzEdgeLight[lx * H + y];
+      if (neighbors?.pzLight) return neighbors.pzLight[getChunkIdx(lx, y, 0)];
     }
     return 0xf0;
   };
@@ -959,8 +1265,6 @@ export function meshChunkData(
   };
 
   // Sweep each of the 6 face orientations with AO-aware greedy rectangle extraction
-  const solidTileRects: number[] = [];
-
   const emitGreedySolidQuad = (
     x0: number, y0: number, z0: number,
     x1: number, y1: number, z1: number,
@@ -1005,9 +1309,10 @@ export function meshChunkData(
         0, 0, 0, 0,
         flipDiag
       );
-      solidTileRects.push(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
     } else {
       // Tile-local coordinates [0..wTiles] x [0..hTiles] paired with atlas tile rect
+      const uSpan = u1 - u0;
+      const vSpan = v1 - v0;
       pushQuad(
         solid,
         x0, y0, z0, x1, y1, z1, x2, y2, z2, x3, y3, z3,
@@ -1019,14 +1324,7 @@ export function meshChunkData(
         m3 * tintR, m3 * tintG, m3 * tintB,
         skyNorm, blkNorm, skyNorm, blkNorm, skyNorm, blkNorm, skyNorm, blkNorm,
         0, 0, 0, 0,
-        flipDiag
-      );
-      const uSpan = u1 - u0;
-      const vSpan = v1 - v0;
-      solidTileRects.push(
-        u0, v0, uSpan, vSpan,
-        u0, v0, uSpan, vSpan,
-        u0, v0, uSpan, vSpan,
+        flipDiag,
         u0, v0, uSpan, vSpan
       );
     }
@@ -1238,18 +1536,6 @@ export function meshChunkData(
   const solidOut = finalizeBuilder(solid, 'aFoliage');
   const cutoutOut = finalizeBuilder(cutout, 'aFoliage');
   const waterOut = finalizeBuilder(water, 'aWaterDepth');
-
-  if (solidOut) {
-    const totalVertices = solidOut.positions.length / 3;
-    const preGreedyVertices = totalVertices - solidTileRects.length / 4;
-    if (preGreedyVertices > 0) {
-      const fullTileRect = new Float32Array(totalVertices * 4);
-      fullTileRect.set(solidTileRects, preGreedyVertices * 4);
-      solidOut.aTileRect = fullTileRect;
-    } else {
-      solidOut.aTileRect = new Float32Array(solidTileRects);
-    }
-  }
 
   return {
     solid: solidOut,

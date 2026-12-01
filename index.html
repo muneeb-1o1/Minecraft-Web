@@ -8,9 +8,9 @@
   <meta name="theme-color" content="#0d1117">
   <title>Minecraft Web Edition</title>
   <meta name="description" content="A feature-complete 3D voxel sandbox game built with WebGL and modern web technologies.">
-  <link rel="preconnect" href="https://fonts.googleapis.com">
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Press+Start+2P&family=Silkscreen:wght@400;700&display=swap" rel="stylesheet">
+  <link rel="icon" type="image/svg+xml" href="/icon.svg">
+  <link rel="apple-touch-icon" href="/icon.svg">
+  <link rel="manifest" href="/manifest.webmanifest">
   <link rel="stylesheet" href="/src/styles/main.css">
 </head>
 <body>
@@ -679,11 +679,14 @@
 
       <!-- Main Menu Buttons -->
       <div class="title-buttons">
+        <button class="mc-btn mc-btn-primary title-btn" id="quick-play-btn">Quick Play</button>
         <button class="mc-btn title-btn" id="singleplayer-btn">Singleplayer</button>
         <button class="mc-btn title-btn" id="title-options-btn">Options...</button>
         <button class="mc-btn title-btn" id="title-controls-btn">Controls...</button>
         <button class="mc-btn title-btn" id="instructions-btn">How To Play</button>
       </div>
+
+      <div id="vista-warming-pill" class="vista-warming-pill">Preparing 3D World...</div>
 
       <div class="title-footer">
         <span>Minecraft Web &bull; Horizon Edition 1.20</span>

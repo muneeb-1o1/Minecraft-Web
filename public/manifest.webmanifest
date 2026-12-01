@@ -1,0 +1,19 @@
+{
+  "name": "Minecraft Web — Horizon Edition",
+  "short_name": "MC Horizon",
+  "description": "Quick-play 3D voxel sandbox game with WebGL2 PBR shaders, animated water, and mobile touch controls.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#090d14",
+  "theme_color": "#0d1117",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

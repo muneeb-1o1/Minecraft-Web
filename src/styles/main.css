@@ -1,5 +1,29 @@
 /* Minecraft Web Edition Stylesheet */
 
+@font-face {
+  font-family: 'Press Start 2P';
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url('/fonts/press-start-2p-latin.woff2') format('woff2');
+}
+
+@font-face {
+  font-family: 'Silkscreen';
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url('/fonts/silkscreen-400-latin.woff2') format('woff2');
+}
+
+@font-face {
+  font-family: 'Silkscreen';
+  font-style: normal;
+  font-weight: 700;
+  font-display: swap;
+  src: url('/fonts/silkscreen-700-latin.woff2') format('woff2');
+}
+
 :root {
   --mc-font: 'Press Start 2P', 'Silkscreen', monospace;
   --mc-bg-dark: #121212;
@@ -511,6 +535,43 @@ html, body {
   color: #9effbf;
 }
 
+.mc-btn.mc-btn-primary {
+  background: linear-gradient(180deg, rgba(48, 128, 66, 0.92) 0%, rgba(28, 88, 44, 0.94) 100%);
+  border-color: rgba(154, 244, 178, 0.72) rgba(14, 46, 22, 0.96) rgba(14, 46, 22, 0.96) rgba(154, 244, 178, 0.72);
+  color: #ffffff;
+  box-shadow:
+    inset -2px -2px 0px rgba(10, 36, 18, 0.85),
+    inset 2px 2px 0px rgba(190, 255, 206, 0.30),
+    0 4px 16px rgba(42, 170, 88, 0.32);
+}
+
+.mc-btn.mc-btn-primary:hover:not(:disabled) {
+  background: linear-gradient(180deg, rgba(64, 158, 84, 0.96) 0%, rgba(36, 112, 56, 0.96) 100%);
+  color: #fff6a8;
+}
+
+.vista-warming-pill {
+  position: fixed;
+  bottom: calc(36px + env(safe-area-inset-bottom));
+  right: calc(16px + env(safe-area-inset-right));
+  padding: 5px 10px;
+  background: rgba(12, 16, 24, 0.72);
+  backdrop-filter: blur(6px);
+  border: 1px solid rgba(180, 210, 245, 0.25);
+  border-radius: 3px;
+  font-size: 9px;
+  color: #b7d2f0;
+  text-shadow: 1px 1px #000;
+  pointer-events: none;
+  opacity: 0.9;
+  transition: opacity 0.35s ease;
+  z-index: 105;
+}
+
+.vista-warming-pill.ready {
+  opacity: 0;
+}
+
 /* Title Screen */
 .title-screen-container {
   position: absolute;
@@ -603,9 +664,10 @@ body.has-touch #title-rotate-btn {
   align-items: center;
   justify-content: center;
   gap: clamp(14px, 3.2dvh, 32px);
-  padding: 20px 16px 46px;
+  padding: clamp(28px, 4.2dvh, 44px) 24px 48px;
   max-width: 100%;
   max-height: 100%;
+  overflow-x: hidden;
   overflow-y: auto;
 }
 
@@ -614,9 +676,9 @@ body.has-touch #title-rotate-btn {
   display: flex;
   flex-direction: column;
   align-items: center;
-  max-width: min(94dvw, 680px);
+  max-width: min(94dvw, 700px);
   margin-bottom: 10px;
-  padding-top: 12px;
+  padding: 36px 28px 0;
 }
 
 .minecraft-logo-text {
@@ -651,13 +713,13 @@ body.has-touch #title-rotate-btn {
 
 .splash-text {
   position: absolute;
-  top: -12px;
-  right: -12px;
+  top: 8px;
+  right: 6px;
   color: var(--mc-yellow-splash);
-  font-size: clamp(9px, 2.5vw, 13px);
+  font-size: clamp(10px, 1.6vw, 13px);
   font-weight: 700;
   text-shadow: 2px 2px #3b3600, 0 0 10px rgba(255, 255, 85, 0.35);
-  transform: rotate(-12deg);
+  transform: rotate(-10deg);
   transform-origin: center center;
   animation: splashPulse 1.3s infinite alternate ease-in-out;
   white-space: nowrap;
@@ -667,8 +729,11 @@ body.has-touch #title-rotate-btn {
 }
 
 @media (max-width: 720px) {
+  .title-content {
+    padding: 20px 14px 40px;
+  }
   .logo-wrapper {
-    padding-top: 4px;
+    padding: 8px 6px 0;
     margin-bottom: 4px;
   }
   .splash-text {

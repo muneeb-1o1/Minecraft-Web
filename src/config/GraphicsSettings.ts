@@ -82,6 +82,7 @@ export interface GraphicsPresetConfig {
   waterShimmer: boolean;
   smoothLighting: boolean;
   pipelineEnabled: boolean;
+  dynamicLightCount: number;
   maxDpr: number;
   exposure: number;
   contrast: number;
@@ -98,19 +99,20 @@ export const GRAPHICS_PRESET_CONFIGS: Record<GraphicsPreset, GraphicsPresetConfi
     shadowFrustum: 64,
     cloudQuality: 'fancy',
     bloomEnabled: true,
-    bloomStrength: 0.18,
-    bloomRadius: 0.38,
-    bloomThreshold: 0.91,
+    bloomStrength: 0.20,
+    bloomRadius: 0.40,
+    bloomThreshold: 0.90,
     godRaysEnabled: true,
     renderDistance: 8,
     waterShimmer: true,
     smoothLighting: true,
     pipelineEnabled: true,
+    dynamicLightCount: 4,
     maxDpr: 1.5,
-    exposure: 1.05,
-    contrast: 1.02,
-    saturation: 1.05,
-    vignetteStrength: 0.020
+    exposure: 1.06,
+    contrast: 1.03,
+    saturation: 1.06,
+    vignetteStrength: 0.022
   },
   high: {
     id: 'high',
@@ -120,19 +122,20 @@ export const GRAPHICS_PRESET_CONFIGS: Record<GraphicsPreset, GraphicsPresetConfi
     shadowFrustum: 56,
     cloudQuality: 'fancy',
     bloomEnabled: true,
-    bloomStrength: 0.14,
-    bloomRadius: 0.32,
-    bloomThreshold: 0.92,
+    bloomStrength: 0.15,
+    bloomRadius: 0.34,
+    bloomThreshold: 0.91,
     godRaysEnabled: true,
     renderDistance: 6,
     waterShimmer: true,
     smoothLighting: true,
     pipelineEnabled: true,
+    dynamicLightCount: 4,
     maxDpr: 1.25,
-    exposure: 1.02,
-    contrast: 1.00,
-    saturation: 1.03,
-    vignetteStrength: 0.015
+    exposure: 1.03,
+    contrast: 1.01,
+    saturation: 1.04,
+    vignetteStrength: 0.016
   },
   medium: {
     id: 'medium',
@@ -140,7 +143,7 @@ export const GRAPHICS_PRESET_CONFIGS: Record<GraphicsPreset, GraphicsPresetConfi
     shadowResolution: 1024,
     cutoutShadows: false,
     shadowFrustum: 38,
-    cloudQuality: 'fancy',
+    cloudQuality: 'fast',
     bloomEnabled: false,
     bloomStrength: 0.10,
     bloomRadius: 0.28,
@@ -150,6 +153,7 @@ export const GRAPHICS_PRESET_CONFIGS: Record<GraphicsPreset, GraphicsPresetConfi
     waterShimmer: true,
     smoothLighting: true,
     pipelineEnabled: false,
+    dynamicLightCount: 2,
     maxDpr: 1.0,
     exposure: 1.00,
     contrast: 1.00,
@@ -172,6 +176,7 @@ export const GRAPHICS_PRESET_CONFIGS: Record<GraphicsPreset, GraphicsPresetConfi
     waterShimmer: false,
     smoothLighting: true,
     pipelineEnabled: false,
+    dynamicLightCount: 0,
     maxDpr: 1.0,
     exposure: 1.00,
     contrast: 1.00,
@@ -198,4 +203,121 @@ export function normalizeGraphicsPreset(preset: string): GraphicsPreset {
       return 'medium';
   }
 }
+
+export class AdaptiveFpsGuardian {
+  public static readonly MIN_SCALE = 0.65;
+  public static readonly LOW_FPS_THRESHOLD = 45;
+  public static readonly RECOVERY_FPS_THRESHOLD = 57;
+
+  private active: boolean = true;
+  private manualOverride: boolean = false;
+  private baseScale: number = 1.0;
+  private currentScale: number = 1.0;
+  private smoothedFps: number = 60;
+  private warmupRemainingSec: number = 2.5;
+  private lowFpsDurationSec: number = 0;
+  private highFpsDurationSec: number = 0;
+  private cooldownRemainingSec: number = 0;
+
+  public configure(preset: GraphicsPreset, baseScale: number, preserveManualOverride: boolean = false) {
+    this.active = preset === 'medium' || preset === 'fast';
+    this.baseScale = Math.max(AdaptiveFpsGuardian.MIN_SCALE, normalizeRenderScale(baseScale));
+    if (!preserveManualOverride) {
+      this.manualOverride = false;
+    }
+    this.currentScale = this.baseScale;
+    this.smoothedFps = 60;
+    this.warmupRemainingSec = 2.5;
+    this.lowFpsDurationSec = 0;
+    this.highFpsDurationSec = 0;
+    this.cooldownRemainingSec = 0;
+  }
+
+  public notifySpawnOrTransition(warmupSec: number = 2.5) {
+    this.warmupRemainingSec = Math.max(this.warmupRemainingSec, warmupSec);
+    this.lowFpsDurationSec = 0;
+    this.highFpsDurationSec = 0;
+  }
+
+  public setManualOverride(locked: boolean, scale?: number) {
+    this.manualOverride = locked;
+    if (scale !== undefined) {
+      this.baseScale = Math.max(AdaptiveFpsGuardian.MIN_SCALE, normalizeRenderScale(scale));
+      this.currentScale = this.baseScale;
+    }
+    this.lowFpsDurationSec = 0;
+    this.highFpsDurationSec = 0;
+  }
+
+  public getCurrentScale(): number {
+    return this.currentScale;
+  }
+
+  public getSmoothedFps(): number {
+    return this.smoothedFps;
+  }
+
+  public isActive(): boolean {
+    return this.active && !this.manualOverride;
+  }
+
+  /**
+   * Feeds a frame delta (in seconds) and returns a new target render scale if adjustment is warranted.
+   */
+  public recordFrame(dtSeconds: number): number | null {
+    if (!this.active || this.manualOverride) return null;
+    if (!Number.isFinite(dtSeconds) || dtSeconds <= 0 || dtSeconds > 0.5) return null;
+
+    if (this.warmupRemainingSec > 0) {
+      this.warmupRemainingSec = Math.max(0, this.warmupRemainingSec - dtSeconds);
+      return null;
+    }
+
+    if (this.cooldownRemainingSec > 0) {
+      this.cooldownRemainingSec = Math.max(0, this.cooldownRemainingSec - dtSeconds);
+    }
+
+    const instFps = Math.min(240, 1 / dtSeconds);
+    this.smoothedFps = this.smoothedFps * 0.9 + instFps * 0.1;
+
+    if (this.smoothedFps < AdaptiveFpsGuardian.LOW_FPS_THRESHOLD) {
+      this.lowFpsDurationSec += dtSeconds;
+      this.highFpsDurationSec = 0;
+      if (
+        this.lowFpsDurationSec >= 2.2 &&
+        this.cooldownRemainingSec <= 0 &&
+        this.currentScale > AdaptiveFpsGuardian.MIN_SCALE + 0.01
+      ) {
+        this.currentScale = Math.max(
+          AdaptiveFpsGuardian.MIN_SCALE,
+          Math.round((this.currentScale - 0.12) * 100) / 100
+        );
+        this.lowFpsDurationSec = 0;
+        this.cooldownRemainingSec = 3.5;
+        return this.currentScale;
+      }
+    } else if (
+      this.smoothedFps >= AdaptiveFpsGuardian.RECOVERY_FPS_THRESHOLD &&
+      this.currentScale < this.baseScale - 0.01
+    ) {
+      this.highFpsDurationSec += dtSeconds;
+      this.lowFpsDurationSec = 0;
+      if (this.highFpsDurationSec >= 8.0 && this.cooldownRemainingSec <= 0) {
+        this.currentScale = Math.min(
+          this.baseScale,
+          Math.round((this.currentScale + 0.1) * 100) / 100
+        );
+        this.highFpsDurationSec = 0;
+        this.cooldownRemainingSec = 4.0;
+        return this.currentScale;
+      }
+    } else {
+      this.lowFpsDurationSec = Math.max(0, this.lowFpsDurationSec - dtSeconds * 0.5);
+      this.highFpsDurationSec = Math.max(0, this.highFpsDurationSec - dtSeconds * 0.5);
+    }
+
+    return null;
+  }
+}
+
 

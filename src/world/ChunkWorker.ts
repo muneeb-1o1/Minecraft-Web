@@ -68,19 +68,24 @@ function getGenerator(seed: number, worldType: WorkerWorldType, dimension: Worke
   return cachedGen;
 }
 
+function pushUniqueTransfer(transfers: Transferable[], buffer: ArrayBufferLike) {
+  const ab = buffer as ArrayBuffer;
+  if (!transfers.includes(ab)) {
+    transfers.push(ab);
+  }
+}
+
 function collectBufferTransfers(buf: MeshGeometryBuffers | null, transfers: Transferable[]) {
   if (!buf) return;
-  transfers.push(
-    buf.positions.buffer,
-    buf.normals.buffer,
-    buf.uvs.buffer,
-    buf.colors.buffer,
-    buf.aLight.buffer,
-    buf.indices.buffer
-  );
-  if (buf.aFoliage) transfers.push(buf.aFoliage.buffer);
-  if (buf.aWaterDepth) transfers.push(buf.aWaterDepth.buffer);
-  if (buf.aTileRect) transfers.push(buf.aTileRect.buffer);
+  pushUniqueTransfer(transfers, buf.positions.buffer);
+  pushUniqueTransfer(transfers, buf.normals.buffer);
+  pushUniqueTransfer(transfers, buf.uvs.buffer);
+  pushUniqueTransfer(transfers, buf.colors.buffer);
+  pushUniqueTransfer(transfers, buf.aLight.buffer);
+  pushUniqueTransfer(transfers, buf.indices.buffer);
+  if (buf.aFoliage) pushUniqueTransfer(transfers, buf.aFoliage.buffer);
+  if (buf.aWaterDepth) pushUniqueTransfer(transfers, buf.aWaterDepth.buffer);
+  if (buf.aTileRect) pushUniqueTransfer(transfers, buf.aTileRect.buffer);
 }
 
 const workerSelf = globalThis as unknown as {
@@ -132,7 +137,8 @@ if (typeof self !== 'undefined' && typeof workerSelf.postMessage === 'function')
         }
       );
 
-      const transfers: Transferable[] = [light.buffer];
+      const transfers: Transferable[] = [];
+      pushUniqueTransfer(transfers, light.buffer);
       collectBufferTransfers(mesh.solid, transfers);
       collectBufferTransfers(mesh.cutout, transfers);
       collectBufferTransfers(mesh.water, transfers);
