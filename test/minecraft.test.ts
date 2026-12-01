@@ -31,6 +31,7 @@ import { ParticleEmitterSystem } from '../src/gameplay/ParticleEmitter.ts';
 import { CHUNK_COLUMN_AREA, CHUNK_VOLUME } from '../src/world/Chunk.ts';
 import { ItemEntity } from '../src/gameplay/ItemEntity.ts';
 import { BlockInteraction } from '../src/gameplay/BlockInteraction.ts';
+import { MainMenu } from '../src/ui/MainMenu.ts';
 
 // 1. Noise Generator Tests
 test('PerlinNoise: deterministic output with identical seed', () => {
@@ -3243,6 +3244,65 @@ test('BlockInteraction: triggerNearbyLeafDecay decays disconnected leaves via bo
   assert.equal(mockWorld.getBlock(5, 11, 0), Block.OAK_LEAVES, 'Leaf connected along path to surviving log must stay');
 });
 
+// 82. MainMenu: pre-title boot splash clamps progress cleanly and dismisses onto rendered 3D vista
+test('MainMenu: updates boot loading bar progress and dismisses boot splash cleanly', () => {
+  const prevDoc = (globalThis as any).document;
+  const prevWin = (globalThis as any).window;
+  const prevStorage = (globalThis as any).localStorage;
 
+  const makeClassList = (initial: string[] = []) => {
+    const set = new Set<string>(initial);
+    return {
+      add: (...cls: string[]) => cls.forEach((c) => set.add(c)),
+      remove: (...cls: string[]) => cls.forEach((c) => set.delete(c)),
+      toggle: (c: string, force?: boolean) => {
+        if (force === undefined) set.has(c) ? set.delete(c) : set.add(c);
+        else if (force) set.add(c);
+        else set.delete(c);
+      },
+      contains: (c: string) => set.has(c),
+    };
+  };
 
+  const elements: Record<string, any> = {
+    'loading-screen': { classList: makeClassList(['screen-modal', 'boot-active']), style: {} },
+    'loading-bar-fill': { style: { width: '14%' } },
+    'loading-status': { textContent: 'Downloading Game Assets...' },
+    'splash-text': { textContent: '' },
+    'quick-play-btn': { textContent: 'Quick Play', addEventListener: () => {} },
+    'vista-warming-pill': { textContent: '', classList: makeClassList() },
+  };
 
+  (globalThis as any).localStorage = { getItem: () => null, setItem: () => {} };
+  (globalThis as any).document = {
+    getElementById: (id: string) =>
+      elements[id] ?? {
+        classList: makeClassList(),
+        style: {},
+        textContent: '',
+        addEventListener: () => {},
+        value: '',
+        disabled: false,
+      },
+    addEventListener: () => {},
+  };
+  // Force synchronous finish path (undefined window omits async timer during unit test)
+  delete (globalThis as any).window;
+
+  try {
+    const menu = new MainMenu(new SoundManager());
+    assert.equal(menu.isBootSplashVisible, true);
+    menu.setBootProgress(145, 'Building 3D Title Vista...');
+    assert.equal(elements['loading-bar-fill'].style.width, '100%');
+    assert.equal(elements['loading-status'].textContent, 'Building 3D Title Vista...');
+
+    menu.dismissBootSplash();
+    assert.equal(menu.isBootSplashVisible, false);
+    assert.equal(elements['loading-screen'].classList.contains('hidden'), true);
+    assert.equal(elements['loading-screen'].classList.contains('boot-active'), false);
+  } finally {
+    (globalThis as any).document = prevDoc;
+    (globalThis as any).window = prevWin;
+    (globalThis as any).localStorage = prevStorage;
+  }
+});

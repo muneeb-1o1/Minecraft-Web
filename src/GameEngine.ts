@@ -107,6 +107,7 @@ export class Game {
   private bootPromise: Promise<void>;
   private pendingLaunchMeta: WorldSaveMetadata | null = null;
   private isBootReady: boolean = false;
+  public isVistaRevealed: boolean = false;
   private isSavingWorld: boolean = false;
   private readonly fpsGuardian: AdaptiveFpsGuardian = new AdaptiveFpsGuardian();
 
@@ -213,12 +214,20 @@ export class Game {
   }
 
   private async bootstrapAsync(): Promise<void> {
+    this.mainMenu.setBootProgress(42, 'Synthesizing PBR Textures & Audio...');
     this.initSystems();
     this.initEvents();
     this.loadPersistedOptions();
     this.applyResolution(this.currentResolutionPreset, this.currentRenderScale);
 
-    // Yield a frame so title UI + options settle cleanly before initial panorama chunk build
+    // Download all secondary GUI + post-FX chunks once upfront (<20 KB Brotli) so in-game UI & presets never network-stall
+    this.mainMenu.setBootProgress(64, 'Caching Game Modules...');
+    await Promise.all([
+      this.ensureSecondaryGuis().catch(() => {}),
+      import('./shaders/RTXPipeline').catch(() => {})
+    ]);
+
+    this.mainMenu.setBootProgress(82, 'Building 3D Title Vista...');
     await new Promise<void>((r) =>
       typeof requestAnimationFrame === 'function' ? requestAnimationFrame(() => r()) : setTimeout(r, 0)
     );
@@ -227,12 +236,27 @@ export class Game {
     this.isBootReady = true;
     this.startLoop();
 
-    // Warm lazy container UI modules silently in idle time
-    void this.ensureSecondaryGuis();
+    if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator && typeof performance !== 'undefined') {
+      const urls = Array.from(
+        new Set(
+          performance
+            .getEntriesByType('resource')
+            .map((e) => e.name)
+            .filter((u) => u.includes('/assets/') || u.includes('/fonts/'))
+        )
+      );
+      if (urls.length > 0) {
+        void navigator.serviceWorker.ready
+          .then((reg) => reg.active?.postMessage({ type: 'CACHE_URLS', urls }))
+          .catch(() => {});
+      }
+    }
 
     if (this.pendingLaunchMeta) {
       const launch = this.pendingLaunchMeta;
       this.pendingLaunchMeta = null;
+      this.isVistaRevealed = true;
+      this.mainMenu.dismissBootSplash();
       await this.startWorld(launch);
     }
   }
@@ -1386,9 +1410,15 @@ export class Game {
         this.world.updateAroundPlayer(this.titleCenter.x, this.titleCenter.z, dt);
         if (this.titleWarmupFrames >= 0) {
           this.titleWarmupFrames++;
-          if (this.titleWarmupFrames >= 12 || this.world.chunks.size >= 21) {
+          const vistaPct = Math.min(98, 84 + Math.min(this.titleWarmupFrames, 7) * 2);
+          if (!this.isVistaRevealed) {
+            this.mainMenu.setBootProgress(vistaPct, 'Rendering 3D Title Vista...');
+          }
+          if ((this.titleWarmupFrames >= 5 && this.world.chunks.size >= 13) || this.titleWarmupFrames >= 12) {
             this.titleWarmupFrames = -1;
+            this.isVistaRevealed = true;
             this.mainMenu.setVistaWarmupStatus(true, 'World Ready');
+            this.mainMenu.dismissBootSplash();
           }
         }
 
