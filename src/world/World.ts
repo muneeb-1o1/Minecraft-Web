@@ -10,6 +10,11 @@ import {
   ChunkWorkerResponse,
   WorkerDimension
 } from './ChunkWorker';
+import {
+  AnyGraphicsPreset,
+  GRAPHICS_PRESET_CONFIGS,
+  normalizeGraphicsPreset
+} from '../config/GraphicsSettings';
 
 export interface RaycastHit {
   hit: boolean;
@@ -42,6 +47,7 @@ export class World {
 
   public smoothLighting: boolean = true;
   public waterShimmer: boolean = true;
+  public cutoutShadows: boolean = false;
 
   // Time-sliced chunk meshing & generation queues + Web Worker pool
   private lastScanCX: number = 999999;
@@ -270,7 +276,8 @@ export class World {
         this.terrainMaterial,
         this.cutoutMaterial,
         this.waterMaterial,
-        msg.light
+        msg.light,
+        this.cutoutShadows
       );
 
       if (wasInScene) {
@@ -393,40 +400,53 @@ export class World {
             vec3 V = normalize(cameraPosition - vCustomWorldPosition);
             vec3 N = normalize(vCustomWorldNormal);
 
-            float waveA = sin(vCustomWorldPosition.x * 2.4 + uTime * 2.5) * cos(vCustomWorldPosition.z * 2.4 + uTime * 2.0);
-            float waveB = cos(vCustomWorldPosition.x * 4.1 - vCustomWorldPosition.z * 3.6 + uTime * 3.2);
-            vec3 waveNormal = normalize(N + vec3(waveA * 0.10, 0.0, waveB * 0.10));
-
-            // Fresnel reflection sheen
-            float cosTheta = clamp(dot(V, waveNormal), 0.0, 1.0);
-            float fresnel = pow(1.0 - cosTheta, 3.8);
-
             // Beer-Lambert depth tint from crystal turquoise shallows to sapphire ocean depth
             float depthFactor = clamp(vWaterDepth * 1.15 + max(0.0, uSeaLevel - vCustomWorldPosition.y) * 0.08, 0.0, 1.0);
             vec3 depthWaterCol = mix(uShallowColor, uDeepColor, depthFactor);
-
-            // Sun specular glint
-            vec3 H = normalize(normalize(uSunDirection) + V);
-            float sunSpec = pow(max(dot(waveNormal, H), 0.0), 72.0) * max(0.0, uSunDirection.y) * uWaterShimmer;
-
-            // Animated caustics + subtle shoreline foam
-            float c1 = sin(vCustomWorldPosition.x * 2.9 + uTime * 2.3) * cos(vCustomWorldPosition.z * 2.9 + uTime * 1.9);
-            float c2 = cos(vCustomWorldPosition.x * 4.4 - vCustomWorldPosition.z * 4.2 - uTime * 2.8);
-            float caustics = pow(clamp((c1 + c2) * 0.5 + 0.5, 0.0, 1.0), 3.0) * uCausticsIntensity;
-            float foam = smoothstep(0.28, 0.05, vWaterDepth) * (0.25 + 0.2 * sin(vCustomWorldPosition.x * 5.0 + vCustomWorldPosition.z * 5.0 + uTime * 3.0));
-
-            // Voxel sky/block illumination modulation
             float skyFade = mix(0.22, 1.0, vVoxelLight.x);
-            vec3 litWater = mix(gl_FragColor.rgb, depthWaterCol * skyFade, 0.62);
-            vec3 skyRefl = mix(uFresnelColor, uSkyColor, 0.45);
-            litWater = mix(litWater, skyRefl, fresnel * (0.45 + 0.2 * uWaterShimmer));
-            litWater += vec3(0.42, 0.85, 0.98) * caustics * 0.18 * skyFade;
-            litWater += uSunColor * sunSpec * 0.85;
-            litWater = mix(litWater, vec3(0.92, 0.97, 1.0), clamp(foam, 0.0, 0.45) * skyFade);
-            litWater += vec3(1.0, 0.58, 0.24) * (vVoxelLight.y * 0.35);
 
-            gl_FragColor.rgb = litWater;
-            gl_FragColor.a = clamp(0.46 + depthFactor * 0.26 + fresnel * 0.26 + foam * 0.2, 0.45, 0.94);
+            if (uWaterShimmer < 0.05) {
+              // Fast lightweight water tint + Fresnel without double trig caustics/foam loops
+              float cosTheta = clamp(dot(V, N), 0.0, 1.0);
+              float fresnel = pow(1.0 - cosTheta, 3.2);
+              vec3 litWater = mix(gl_FragColor.rgb, depthWaterCol * skyFade, 0.62);
+              vec3 skyRefl = mix(uFresnelColor, uSkyColor, 0.45);
+              litWater = mix(litWater, skyRefl, fresnel * 0.40);
+              litWater += vec3(1.0, 0.58, 0.24) * (vVoxelLight.y * 0.35);
+
+              gl_FragColor.rgb = litWater;
+              gl_FragColor.a = clamp(0.46 + depthFactor * 0.26 + fresnel * 0.22, 0.45, 0.92);
+            } else {
+              float waveA = sin(vCustomWorldPosition.x * 2.4 + uTime * 2.5) * cos(vCustomWorldPosition.z * 2.4 + uTime * 2.0);
+              float waveB = cos(vCustomWorldPosition.x * 4.1 - vCustomWorldPosition.z * 3.6 + uTime * 3.2);
+              vec3 waveNormal = normalize(N + vec3(waveA * 0.10, 0.0, waveB * 0.10));
+
+              // Fresnel reflection sheen
+              float cosTheta = clamp(dot(V, waveNormal), 0.0, 1.0);
+              float fresnel = pow(1.0 - cosTheta, 3.8);
+
+              // Sun specular glint
+              vec3 H = normalize(normalize(uSunDirection) + V);
+              float sunSpec = pow(max(dot(waveNormal, H), 0.0), 72.0) * max(0.0, uSunDirection.y) * uWaterShimmer;
+
+              // Animated caustics + subtle shoreline foam
+              float c1 = sin(vCustomWorldPosition.x * 2.9 + uTime * 2.3) * cos(vCustomWorldPosition.z * 2.9 + uTime * 1.9);
+              float c2 = cos(vCustomWorldPosition.x * 4.4 - vCustomWorldPosition.z * 4.2 - uTime * 2.8);
+              float caustics = pow(clamp((c1 + c2) * 0.5 + 0.5, 0.0, 1.0), 3.0) * uCausticsIntensity;
+              float foam = smoothstep(0.28, 0.05, vWaterDepth) * (0.25 + 0.2 * sin(vCustomWorldPosition.x * 5.0 + vCustomWorldPosition.z * 5.0 + uTime * 3.0));
+
+              // Voxel sky/block illumination modulation
+              vec3 litWater = mix(gl_FragColor.rgb, depthWaterCol * skyFade, 0.62);
+              vec3 skyRefl = mix(uFresnelColor, uSkyColor, 0.45);
+              litWater = mix(litWater, skyRefl, fresnel * (0.45 + 0.2 * uWaterShimmer));
+              litWater += vec3(0.42, 0.85, 0.98) * caustics * 0.18 * skyFade;
+              litWater += uSunColor * sunSpec * 0.85;
+              litWater = mix(litWater, vec3(0.92, 0.97, 1.0), clamp(foam, 0.0, 0.45) * skyFade);
+              litWater += vec3(1.0, 0.58, 0.24) * (vVoxelLight.y * 0.35);
+
+              gl_FragColor.rgb = litWater;
+              gl_FragColor.a = clamp(0.46 + depthFactor * 0.26 + fresnel * 0.26 + foam * 0.2, 0.45, 0.94);
+            }
           }
           `
         );
@@ -640,8 +660,29 @@ export class World {
     mat.needsUpdate = true;
   }
 
-  public setGraphicsPreset(preset: 'retro' | 'fancy' | 'rtx' | 'rtx-ultra') {
-    if (preset === 'rtx-ultra') {
+  public setCutoutShadows(enabled: boolean) {
+    this.cutoutShadows = enabled;
+    const updateMap = (map: Map<string, Chunk>) => {
+      for (const chunk of map.values()) {
+        if (chunk.cutoutMesh) {
+          chunk.cutoutMesh.castShadow = enabled;
+        }
+      }
+    };
+    updateMap(this.overworldChunks);
+    updateMap(this.netherChunks);
+    updateMap(this.endChunks);
+  }
+
+  public setGraphicsPreset(preset: AnyGraphicsPreset) {
+    const normalized = normalizeGraphicsPreset(preset);
+    const cfg = GRAPHICS_PRESET_CONFIGS[normalized];
+
+    if (normalized === 'ultra') {
+      this.terrainMaterial.normalMap = this.atlas.normalTexture;
+      this.terrainMaterial.roughnessMap = this.atlas.roughnessTexture;
+      this.cutoutMaterial.normalMap = this.atlas.normalTexture;
+      this.cutoutMaterial.roughnessMap = this.atlas.roughnessTexture;
       this.waterMaterial.roughness = 0.04;
       this.waterMaterial.metalness = 0.24;
       this.waterMaterial.opacity = 0.74;
@@ -649,7 +690,11 @@ export class World {
       this.terrainMaterial.metalness = 0.04;
       this.terrainMaterial.normalScale.set(0.85, 0.85);
       this.cutoutMaterial.normalScale.set(0.65, 0.65);
-    } else if (preset === 'rtx') {
+    } else if (normalized === 'high') {
+      this.terrainMaterial.normalMap = this.atlas.normalTexture;
+      this.terrainMaterial.roughnessMap = this.atlas.roughnessTexture;
+      this.cutoutMaterial.normalMap = this.atlas.normalTexture;
+      this.cutoutMaterial.roughnessMap = this.atlas.roughnessTexture;
       this.waterMaterial.roughness = 0.08;
       this.waterMaterial.metalness = 0.18;
       this.waterMaterial.opacity = 0.72;
@@ -657,15 +702,23 @@ export class World {
       this.terrainMaterial.metalness = 0.03;
       this.terrainMaterial.normalScale.set(0.75, 0.75);
       this.cutoutMaterial.normalScale.set(0.55, 0.55);
-    } else if (preset === 'fancy') {
+    } else if (normalized === 'medium') {
+      this.terrainMaterial.normalMap = null;
+      this.terrainMaterial.roughnessMap = null;
+      this.cutoutMaterial.normalMap = null;
+      this.cutoutMaterial.roughnessMap = null;
       this.waterMaterial.roughness = 0.14;
       this.waterMaterial.metalness = 0.08;
       this.waterMaterial.opacity = 0.68;
       this.terrainMaterial.roughness = 0.90;
       this.terrainMaterial.metalness = 0.01;
-      this.terrainMaterial.normalScale.set(0.4, 0.4);
-      this.cutoutMaterial.normalScale.set(0.3, 0.3);
+      this.terrainMaterial.normalScale.set(0.0, 0.0);
+      this.cutoutMaterial.normalScale.set(0.0, 0.0);
     } else {
+      this.terrainMaterial.normalMap = null;
+      this.terrainMaterial.roughnessMap = null;
+      this.cutoutMaterial.normalMap = null;
+      this.cutoutMaterial.roughnessMap = null;
       this.waterMaterial.roughness = 0.24;
       this.waterMaterial.metalness = 0.0;
       this.waterMaterial.opacity = 0.64;
@@ -674,6 +727,13 @@ export class World {
       this.terrainMaterial.normalScale.set(0.0, 0.0);
       this.cutoutMaterial.normalScale.set(0.0, 0.0);
     }
+
+    this.setCutoutShadows(cfg.cutoutShadows);
+    this.waterShimmer = cfg.waterShimmer;
+    this.waterUniforms.uWaterShimmer.value = cfg.waterShimmer ? 1.0 : 0.0;
+    this.waterUniforms.uCausticsIntensity.value = cfg.waterShimmer ? 1.0 : 0.25;
+    this.terrainUniforms.uCausticsIntensity.value = cfg.waterShimmer ? 1.0 : 0.25;
+
     this.waterMaterial.needsUpdate = true;
     this.terrainMaterial.needsUpdate = true;
     this.cutoutMaterial.needsUpdate = true;
@@ -1205,7 +1265,8 @@ export class World {
       neighborData,
       this.cutoutMaterial,
       this.smoothLighting,
-      this.hasSkyLight()
+      this.hasSkyLight(),
+      this.cutoutShadows
     );
 
     if (solid) this.scene.add(solid);

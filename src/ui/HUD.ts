@@ -42,6 +42,7 @@ export class HUD {
   private expLevel: HTMLElement;
   private xpLevelEl: HTMLElement | null;
   private photoModeToastEl: HTMLElement | null;
+  private fpsPillEl: HTMLElement | null;
 
   private itemLabelTimer: number | null = null;
   private lastSelectedSlot: number = -1;
@@ -64,6 +65,7 @@ export class HUD {
     this.expLevel = document.getElementById('exp-level')!;
     this.xpLevelEl = document.getElementById('xp-level');
     this.photoModeToastEl = document.getElementById('photo-mode-toast');
+    this.fpsPillEl = document.getElementById('fps-pill');
 
     this.initHotbar();
     this.inventory.onChange = () => this.updateHotbar();
@@ -93,6 +95,13 @@ export class HUD {
     }
   }
 
+  public setFpsPillVisible(visible: boolean) {
+    if (!this.fpsPillEl) {
+      this.fpsPillEl = document.getElementById('fps-pill');
+    }
+    this.fpsPillEl?.classList.toggle('hidden', !visible);
+  }
+
   private isStackEnchanted(stack: EnchantableStack | null | undefined): boolean {
     if (!stack) return false;
     return Boolean(
@@ -107,13 +116,20 @@ export class HUD {
     this.hotbarSlots = Array.from(slots) as HTMLElement[];
 
     this.hotbarSlots.forEach((slot, idx) => {
-      const selectSlot = (e: Event) => {
+      let lastTouchSelectAt = 0;
+      slot.addEventListener('touchstart', (e) => {
         e.stopPropagation();
+        lastTouchSelectAt = performance.now();
         this.inventory.setSelectedSlot(idx);
         this.player.sounds.playClick();
-      };
-      slot.addEventListener('click', selectSlot);
-      slot.addEventListener('touchstart', selectSlot, { passive: true });
+      }, { passive: true });
+
+      slot.addEventListener('click', (e) => {
+        e.stopPropagation();
+        if (performance.now() - lastTouchSelectAt < 450) return;
+        this.inventory.setSelectedSlot(idx);
+        this.player.sounds.playClick();
+      });
     });
 
     this.updateHotbar();

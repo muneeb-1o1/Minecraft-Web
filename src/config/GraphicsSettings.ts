@@ -32,11 +32,15 @@ export function calculateRenderDimensions(
   requestedScale: number,
   viewportWidth: number,
   viewportHeight: number,
-  devicePixelRatio: number = 1
+  devicePixelRatio: number = 1,
+  maxDpr: number = 1.5
 ): { width: number; height: number; scale: number; preset: ResolutionPreset } {
   const safeViewportWidth = Math.max(1, Math.round(viewportWidth));
   const safeViewportHeight = Math.max(1, Math.round(viewportHeight));
-  const safeDpr = Number.isFinite(devicePixelRatio) ? Math.max(1, devicePixelRatio) : 1;
+  const safeMaxDpr = Number.isFinite(maxDpr) ? Math.max(1, maxDpr) : 1.5;
+  const safeDpr = Number.isFinite(devicePixelRatio)
+    ? Math.min(safeMaxDpr, Math.max(1, devicePixelRatio))
+    : 1;
   const scale = normalizeRenderScale(requestedScale);
   const normalizedPreset: ResolutionPreset = preset in RESOLUTION_PRESETS
     ? preset as keyof typeof RESOLUTION_PRESETS
@@ -66,6 +70,8 @@ export interface GraphicsPresetConfig {
   id: GraphicsPreset;
   label: string;
   shadowResolution: number;
+  cutoutShadows: boolean;
+  shadowFrustum: number;
   cloudQuality: CloudQualitySetting;
   bloomEnabled: boolean;
   bloomStrength: number;
@@ -76,6 +82,7 @@ export interface GraphicsPresetConfig {
   waterShimmer: boolean;
   smoothLighting: boolean;
   pipelineEnabled: boolean;
+  maxDpr: number;
   exposure: number;
   contrast: number;
   saturation: number;
@@ -85,18 +92,21 @@ export interface GraphicsPresetConfig {
 export const GRAPHICS_PRESET_CONFIGS: Record<GraphicsPreset, GraphicsPresetConfig> = {
   ultra: {
     id: 'ultra',
-    label: 'RTX Ultra',
-    shadowResolution: 4096,
+    label: 'Cinematic Ultra',
+    shadowResolution: 2048,
+    cutoutShadows: true,
+    shadowFrustum: 64,
     cloudQuality: 'fancy',
     bloomEnabled: true,
-    bloomStrength: 0.20,
-    bloomRadius: 0.40,
-    bloomThreshold: 0.92,
+    bloomStrength: 0.18,
+    bloomRadius: 0.38,
+    bloomThreshold: 0.91,
     godRaysEnabled: true,
     renderDistance: 8,
     waterShimmer: true,
     smoothLighting: true,
     pipelineEnabled: true,
+    maxDpr: 1.5,
     exposure: 1.05,
     contrast: 1.02,
     saturation: 1.05,
@@ -104,18 +114,21 @@ export const GRAPHICS_PRESET_CONFIGS: Record<GraphicsPreset, GraphicsPresetConfi
   },
   high: {
     id: 'high',
-    label: 'RTX High',
+    label: 'Cinematic (HDR)',
     shadowResolution: 2048,
+    cutoutShadows: false,
+    shadowFrustum: 56,
     cloudQuality: 'fancy',
     bloomEnabled: true,
-    bloomStrength: 0.15,
-    bloomRadius: 0.35,
+    bloomStrength: 0.14,
+    bloomRadius: 0.32,
     bloomThreshold: 0.92,
     godRaysEnabled: true,
     renderDistance: 6,
     waterShimmer: true,
     smoothLighting: true,
     pipelineEnabled: true,
+    maxDpr: 1.25,
     exposure: 1.02,
     contrast: 1.00,
     saturation: 1.03,
@@ -123,10 +136,12 @@ export const GRAPHICS_PRESET_CONFIGS: Record<GraphicsPreset, GraphicsPresetConfi
   },
   medium: {
     id: 'medium',
-    label: 'Fancy',
+    label: 'Balanced (Recommended)',
     shadowResolution: 1024,
-    cloudQuality: 'fast',
-    bloomEnabled: true,
+    cutoutShadows: false,
+    shadowFrustum: 38,
+    cloudQuality: 'fancy',
+    bloomEnabled: false,
     bloomStrength: 0.10,
     bloomRadius: 0.28,
     bloomThreshold: 0.94,
@@ -134,7 +149,8 @@ export const GRAPHICS_PRESET_CONFIGS: Record<GraphicsPreset, GraphicsPresetConfi
     renderDistance: 5,
     waterShimmer: true,
     smoothLighting: true,
-    pipelineEnabled: true,
+    pipelineEnabled: false,
+    maxDpr: 1.0,
     exposure: 1.00,
     contrast: 1.00,
     saturation: 1.02,
@@ -142,8 +158,10 @@ export const GRAPHICS_PRESET_CONFIGS: Record<GraphicsPreset, GraphicsPresetConfi
   },
   fast: {
     id: 'fast',
-    label: 'Fast',
+    label: 'Performance (60+ FPS)',
     shadowResolution: 0,
+    cutoutShadows: false,
+    shadowFrustum: 32,
     cloudQuality: 'fast',
     bloomEnabled: false,
     bloomStrength: 0.0,
@@ -152,8 +170,9 @@ export const GRAPHICS_PRESET_CONFIGS: Record<GraphicsPreset, GraphicsPresetConfi
     godRaysEnabled: false,
     renderDistance: 4,
     waterShimmer: false,
-    smoothLighting: false,
+    smoothLighting: true,
     pipelineEnabled: false,
+    maxDpr: 1.0,
     exposure: 1.00,
     contrast: 1.00,
     saturation: 1.00,
@@ -176,7 +195,7 @@ export function normalizeGraphicsPreset(preset: string): GraphicsPreset {
     case 'retro':
       return 'fast';
     default:
-      return 'high';
+      return 'medium';
   }
 }
 

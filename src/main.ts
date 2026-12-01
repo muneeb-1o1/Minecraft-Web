@@ -5,7 +5,7 @@ import { World } from './world/World';
 import { TerrainGenerator, BiomeType } from './world/TerrainGenerator';
 import { CHUNK_VOLUME } from './world/Chunk';
 import { Player } from './player/Player';
-import { Controls } from './player/Controls';
+import { Controls, isEligibleMobileDevice } from './player/Controls';
 import { Inventory } from './gameplay/Inventory';
 import { CraftingManager } from './gameplay/Crafting';
 import { BlockInteraction } from './gameplay/BlockInteraction';
@@ -147,12 +147,15 @@ class Game {
   }
 
   public applyResolution(preset: string, scale: number): { width: number; height: number } {
+    const activePreset = this.options?.currentGraphicsPreset || 'medium';
+    const maxDpr = isEligibleMobileDevice() ? 1.0 : (GRAPHICS_PRESET_CONFIGS[activePreset]?.maxDpr ?? 1.25);
     const dimensions = calculateRenderDimensions(
       preset,
       scale,
       window.innerWidth,
       window.innerHeight,
-      window.devicePixelRatio || 1
+      window.devicePixelRatio || 1,
+      maxDpr
     );
     this.currentResolutionPreset = dimensions.preset;
     this.currentRenderScale = dimensions.scale;
@@ -178,29 +181,32 @@ class Game {
     const normalized = normalizeGraphicsPreset(preset);
     const cfg = GRAPHICS_PRESET_CONFIGS[normalized];
 
-    const worldPreset =
-      normalized === 'ultra' ? 'rtx-ultra' :
-      normalized === 'high' ? 'rtx' :
-      normalized === 'medium' ? 'fancy' : 'retro';
+    this.renderer.shadowMap.enabled = cfg.shadowResolution > 0;
+    this.renderer.shadowMap.type = (normalized === 'high' || normalized === 'ultra')
+      ? THREE.PCFSoftShadowMap
+      : THREE.PCFShadowMap;
+    this.dayNight.setShadowResolution(cfg.shadowResolution);
+    this.dayNight.setShadowFrustum(cfg.shadowFrustum);
+    this.dayNight.setCloudQuality(cfg.cloudQuality);
+    this.world.setGraphicsPreset(normalized);
+    this.world.setCutoutShadows(cfg.cutoutShadows);
+    this.rtxPipeline?.setGraphicsPreset(normalized);
 
-    if (normalized === 'fast') {
-      this.renderer.shadowMap.enabled = false;
-      this.dayNight.setShadowResolution(0);
-      this.dayNight.setCloudQuality(cfg.cloudQuality);
-      this.world.setGraphicsPreset(worldPreset);
-      this.rtxPipeline?.setGraphicsPreset(normalized);
-      this.renderer.toneMapping = THREE.LinearToneMapping;
-      this.renderer.toneMappingExposure = 0.92;
-    } else {
-      this.renderer.shadowMap.enabled = cfg.shadowResolution > 0;
-      this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
-      this.dayNight.setShadowResolution(cfg.shadowResolution);
-      this.dayNight.setCloudQuality(cfg.cloudQuality);
-      this.world.setGraphicsPreset(worldPreset);
-      this.rtxPipeline?.setGraphicsPreset(normalized);
+    if (this.rtxPipeline?.isEnabled) {
       // RTXPipeline applies ACES Filmic tonemapping in its grading pass
       this.renderer.toneMapping = THREE.NoToneMapping;
       this.renderer.toneMappingExposure = 1.0;
+    } else if (normalized === 'fast') {
+      this.renderer.toneMapping = THREE.LinearToneMapping;
+      this.renderer.toneMappingExposure = 0.95;
+    } else {
+      // Balanced single-pass direct rendering uses native ACES Filmic tonemapping
+      this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+      this.renderer.toneMappingExposure = 1.05;
+    }
+
+    if (this.options) {
+      this.applyResolution(this.currentResolutionPreset, this.currentRenderScale);
     }
   }
 
@@ -603,10 +609,23 @@ class Game {
   private loadPersistedOptions() {
     const saved = WorldStorage.loadOptions();
     if (saved) {
+      // One-time migration from pre-v2 heavy 'high' default to smooth 'medium' Balanced default
+      if (saved.optionsSchemaVersion !== 2 && (saved.graphicsPreset === 'high' || saved.graphicsPreset === 'rtx')) {
+        saved.graphicsPreset = 'medium';
+      }
       this.options.applySettingsState(saved);
     } else {
-      this.setGraphicsPreset('high');
+      if (isEligibleMobileDevice()) {
+        this.currentRenderScale = 0.85;
+      }
+      this.setGraphicsPreset('medium');
     }
+
+    this.options.onSettingsChanged = () => {
+      const state = this.options.getSettingsState();
+      (state as any).optionsSchemaVersion = 2;
+      WorldStorage.saveOptions(state);
+    };
   }
 
   private setupTitleVista() {
@@ -848,6 +867,7 @@ class Game {
 
     this.deathScreen.hide();
     this.hud.show();
+    this.hud.setFpsPillVisible(this.options.showFps);
     this.sounds.startAmbientMusic();
     this.controls.lockPointer();
   }

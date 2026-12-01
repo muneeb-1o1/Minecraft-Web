@@ -10,7 +10,7 @@ import {
   normalizeGraphicsPreset
 } from '../config/GraphicsSettings';
 
-// Volumetric Crepuscular Sun Rays Shader (16-tap dithered radial march using interleaved gradient noise)
+// Volumetric Crepuscular Sun Rays Shader (10-tap dithered radial march using interleaved gradient noise)
 const GodRaysShader = {
   uniforms: {
     tDiffuse: { value: null },
@@ -53,7 +53,7 @@ const GodRaysShader = {
         return;
       }
 
-      const int NUM_SAMPLES = 16;
+      const int NUM_SAMPLES = 10;
       vec2 deltaTextCoord = (vUv - sunScreenPos) * (1.0 / float(NUM_SAMPLES)) * density;
       float jitter = interleavedGradientNoise(gl_FragCoord.xy);
       vec2 textCoord = vUv - deltaTextCoord * jitter;
@@ -205,10 +205,10 @@ export class RTXPipeline {
   public godRaysPass: ShaderPass;
   public gradingPass: ShaderPass;
 
-  public isEnabled: boolean = true;
-  public godRaysEnabled: boolean = true;
-  public bloomEnabled: boolean = true;
-  public currentPreset: GraphicsPreset = 'high';
+  public isEnabled: boolean = false;
+  public godRaysEnabled: boolean = false;
+  public bloomEnabled: boolean = false;
+  public currentPreset: GraphicsPreset = 'medium';
 
   private scene: THREE.Scene;
   private camera: THREE.PerspectiveCamera;
@@ -221,7 +221,9 @@ export class RTXPipeline {
     this.renderer = renderer;
     this.scene = scene;
     this.camera = camera;
-    this.savedToneMapping = renderer.toneMapping;
+    this.savedToneMapping = renderer.toneMapping === THREE.NoToneMapping
+      ? THREE.ACESFilmicToneMapping
+      : renderer.toneMapping;
     this.savedExposure = renderer.toneMappingExposure;
 
     const size = new THREE.Vector2();
@@ -252,17 +254,19 @@ export class RTXPipeline {
       0.35,
       0.92
     );
+    this.bloomPass.enabled = false;
     this.composer.addPass(this.bloomPass);
 
-    // 3. 16-tap dithered Volumetric God Rays pass
+    // 3. 10-tap dithered Volumetric God Rays pass
     this.godRaysPass = new ShaderPass(GodRaysShader);
+    this.godRaysPass.enabled = false;
     this.composer.addPass(this.godRaysPass);
 
     // 4. Final ACES Filmic Grading & Output pass (handles tonemapping + sRGB once)
     this.gradingPass = new ShaderPass(RTXGradingShader);
     this.composer.addPass(this.gradingPass);
 
-    // Ensure renderer does not double-tonemap while pipeline is enabled
+    // Ensure renderer tonemapping matches initial single-pass vs composer state
     this.syncRendererToneMapping();
   }
 
@@ -333,12 +337,9 @@ export class RTXPipeline {
     this.bloomEnabled = cfg.bloomEnabled;
     this.godRaysEnabled = cfg.godRaysEnabled;
 
-    this.bloomPass.enabled = cfg.pipelineEnabled && cfg.bloomEnabled;
     this.bloomPass.strength = cfg.bloomStrength;
     this.bloomPass.radius = cfg.bloomRadius;
     this.bloomPass.threshold = cfg.bloomThreshold;
-
-    this.godRaysPass.enabled = cfg.pipelineEnabled && cfg.godRaysEnabled;
 
     this.gradingPass.uniforms.contrast.value = cfg.contrast;
     this.gradingPass.uniforms.saturation.value = cfg.saturation;
@@ -346,20 +347,43 @@ export class RTXPipeline {
     this.gradingPass.uniforms.vignetteStrength.value = cfg.vignetteStrength;
     this.gradingPass.uniforms.warmth.value = normalized === 'ultra' ? 0.12 : normalized === 'high' ? 0.08 : 0.04;
 
-    if (!this.isEnabled) {
+    if (!cfg.pipelineEnabled) {
+      this.isEnabled = false;
+      this.bloomPass.enabled = false;
+      this.godRaysPass.enabled = false;
+      const directToneMapping = normalized === 'fast' ? THREE.LinearToneMapping : THREE.ACESFilmicToneMapping;
+      this.savedToneMapping = directToneMapping;
+      this.renderer.toneMapping = directToneMapping;
       this.renderer.toneMappingExposure = cfg.exposure;
+    } else {
+      this.bloomPass.enabled = cfg.bloomEnabled;
+      this.godRaysPass.enabled = cfg.godRaysEnabled;
+      this.syncRendererToneMapping();
     }
-    this.syncRendererToneMapping();
   }
 
   public toggleGodRays(): boolean {
     this.godRaysEnabled = !this.godRaysEnabled;
+    if (this.godRaysEnabled && !this.isEnabled) {
+      this.isEnabled = true;
+      this.syncRendererToneMapping();
+    } else if (!this.godRaysEnabled && !this.bloomEnabled && !GRAPHICS_PRESET_CONFIGS[this.currentPreset].pipelineEnabled) {
+      this.isEnabled = false;
+      this.syncRendererToneMapping();
+    }
     this.godRaysPass.enabled = this.godRaysEnabled && this.isEnabled;
     return this.godRaysEnabled;
   }
 
   public toggleBloom(): boolean {
     this.bloomEnabled = !this.bloomEnabled;
+    if (this.bloomEnabled && !this.isEnabled) {
+      this.isEnabled = true;
+      this.syncRendererToneMapping();
+    } else if (!this.bloomEnabled && !this.godRaysEnabled && !GRAPHICS_PRESET_CONFIGS[this.currentPreset].pipelineEnabled) {
+      this.isEnabled = false;
+      this.syncRendererToneMapping();
+    }
     this.bloomPass.enabled = this.bloomEnabled && this.isEnabled;
     return this.bloomEnabled;
   }

@@ -1,3 +1,20 @@
+export type TouchControlMode = 'auto' | 'on' | 'off';
+
+export function isEligibleMobileDevice(env?: { win?: any; nav?: any }): boolean {
+  const win = env?.win ?? (typeof window !== 'undefined' ? window : undefined);
+  const nav = env?.nav ?? (typeof navigator !== 'undefined' ? navigator : undefined);
+  if (!win) return false;
+  const coarseNoHover = win.matchMedia?.('(pointer: coarse) and (hover: none)')?.matches ?? false;
+  const anyFine = win.matchMedia?.('(any-pointer: fine)')?.matches ?? false;
+  const hasTouch =
+    'ontouchstart' in win ||
+    (nav !== undefined && nav.maxTouchPoints > 0);
+  const mobileUa =
+    nav !== undefined &&
+    /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini/i.test(nav.userAgent || '');
+  return (coarseNoHover && !anyFine) || (mobileUa && hasTouch && !anyFine);
+}
+
 export class Controls {
   public keys: Map<string, boolean> = new Map();
   public mouseLook: { dx: number; dy: number } = { dx: 0, dy: 0 };
@@ -22,14 +39,24 @@ export class Controls {
   public onPointerUnlock?: () => void;
 
   // Touch screen controls settings
-  public touchEnabled: boolean = true;
+  public touchMode: TouchControlMode = 'auto';
+  public touchEnabled: boolean = false;
   public touchSensitivity: number = 1.0;
   public touchInvertPitch: boolean = false;
   public touchTapMode: 'place' | 'mine' = 'place';
   public touchPinchZoom: boolean = true;
 
+  // Virtual analog movement & actions
+  public moveAxisX: number = 0;
+  public moveAxisY: number = 0;
+  public virtualSprint: boolean = false;
+  public virtualSneak: boolean = false;
+
   // Touch tracking internal state
   private activeTouchId: number | null = null;
+  private joystickTouchId: number | null = null;
+  private joystickOriginX: number = 0;
+  private joystickOriginY: number = 0;
   private touchStartX: number = 0;
   private touchStartY: number = 0;
   private lastTouchX: number = 0;
@@ -90,6 +117,7 @@ export class Controls {
       this.mouseRightDown = false;
       this.mouseLook.dx = 0;
       this.mouseLook.dy = 0;
+      this.resetAllTouchStates();
     });
 
     // Mouse movement
@@ -211,13 +239,72 @@ export class Controls {
     });
   }
 
-  private initTouchListeners() {
-    if ('ontouchstart' in window || (navigator.maxTouchPoints && navigator.maxTouchPoints > 0)) {
-      document.body.classList.add('has-touch');
+  private resetJoystickState() {
+    this.joystickTouchId = null;
+    this.moveAxisX = 0;
+    this.moveAxisY = 0;
+    this.virtualSprint = false;
+    if (typeof document === 'undefined') return;
+    const zone = document.getElementById('touch-joystick-zone');
+    const knob = document.getElementById('touch-joystick-knob');
+    zone?.classList.remove('active');
+    if (knob) {
+      knob.classList.remove('pressed');
+      knob.style.transition = 'translate 0.12s ease-out, transform 0.12s ease-out';
+      knob.style.translate = '0px 0px';
     }
-    window.addEventListener('touchstart', () => {
-      document.body.classList.add('has-touch');
-    }, { once: true, passive: true });
+  }
+
+  private resetAllTouchStates() {
+    if (this.touchHoldTimer !== null) {
+      clearTimeout(this.touchHoldTimer);
+      this.touchHoldTimer = null;
+    }
+    this.activeTouchId = null;
+    this.isTouchDragging = false;
+    this.touchHoldTriggered = false;
+    this.isPinching = false;
+    this.lastPinchDist = 0;
+    this.resetJoystickState();
+  }
+
+  public syncTouchActiveClass(): boolean {
+    const active =
+      this.touchMode === 'on'
+        ? true
+        : this.touchMode === 'off'
+          ? false
+          : isEligibleMobileDevice();
+    this.touchEnabled = active;
+    if (typeof document !== 'undefined' && document.body) {
+      document.body.classList.toggle('has-touch', active);
+    }
+    return active;
+  }
+
+  private initTouchListeners() {
+    this.syncTouchActiveClass();
+
+    const coarseQuery = window.matchMedia?.('(pointer: coarse)');
+    if (coarseQuery) {
+      const onPointerChange = () => {
+        this.syncTouchActiveClass();
+      };
+      if (typeof coarseQuery.addEventListener === 'function') {
+        coarseQuery.addEventListener('change', onPointerChange);
+      } else if (typeof coarseQuery.addListener === 'function') {
+        coarseQuery.addListener(onPointerChange);
+      }
+    }
+
+    const findCanvasTouchById = (touches: TouchList, id: number): Touch | null => {
+      for (let i = 0; i < touches.length; i++) {
+        if (touches[i].identifier === id) {
+          return touches[i];
+        }
+      }
+      return null;
+    };
 
     this.canvas.addEventListener('touchstart', (e: TouchEvent) => {
       if (!this.touchEnabled) return;
@@ -227,14 +314,23 @@ export class Controls {
       }
       e.preventDefault();
 
+      // Only count touches that actually started on the canvas and are not the joystick touch
+      const canvasTouches: Touch[] = [];
+      for (let i = 0; i < e.targetTouches.length; i++) {
+        const t = e.targetTouches[i];
+        if (t.target === this.canvas && t.identifier !== this.joystickTouchId) {
+          canvasTouches.push(t);
+        }
+      }
+
       // 3-finger tap = Pause game
-      if (e.targetTouches.length === 3) {
+      if (canvasTouches.length === 3) {
         this.onTogglePause?.();
         return;
       }
 
       // 2-finger pinch zoom
-      if (e.targetTouches.length === 2 && this.touchPinchZoom) {
+      if (canvasTouches.length === 2 && this.touchPinchZoom) {
         if (this.touchHoldTimer !== null) {
           clearTimeout(this.touchHoldTimer);
           this.touchHoldTimer = null;
@@ -245,14 +341,23 @@ export class Controls {
           this.onRightClickUp?.();
         }
         this.isPinching = true;
-        const t0 = e.targetTouches[0];
-        const t1 = e.targetTouches[1];
+        const t0 = canvasTouches[0];
+        const t1 = canvasTouches[1];
         this.lastPinchDist = Math.hypot(t1.clientX - t0.clientX, t1.clientY - t0.clientY);
         return;
       }
 
-      if (e.targetTouches.length === 1) {
-        const touch = e.targetTouches[0];
+      if (this.activeTouchId === null && canvasTouches.length >= 1) {
+        let touch: Touch | null = null;
+        for (let i = 0; i < e.changedTouches.length; i++) {
+          const t = e.changedTouches[i];
+          if (t.target === this.canvas && t.identifier !== this.joystickTouchId) {
+            touch = t;
+            break;
+          }
+        }
+        if (!touch) touch = canvasTouches[0];
+
         this.activeTouchId = touch.identifier;
         this.touchStartX = touch.clientX;
         this.touchStartY = touch.clientY;
@@ -292,29 +397,32 @@ export class Controls {
       e.preventDefault();
 
       // Multi-finger pinch zoom
-      if (this.isPinching && e.targetTouches.length >= 2 && this.touchPinchZoom) {
-        const t0 = e.targetTouches[0];
-        const t1 = e.targetTouches[1];
-        const dist = Math.hypot(t1.clientX - t0.clientX, t1.clientY - t0.clientY);
-        const diff = dist - this.lastPinchDist;
-        if (Math.abs(diff) > 12) {
-          // Pinch out = zoom in (delta < 0), pinch in = zoom out (delta > 0)
-          const zoomDelta = diff > 0 ? -1 : 1;
-          this.onZoom?.(zoomDelta);
-          this.lastPinchDist = dist;
+      if (this.isPinching && this.touchPinchZoom) {
+        const canvasTouches: Touch[] = [];
+        for (let i = 0; i < e.targetTouches.length; i++) {
+          const t = e.targetTouches[i];
+          if (t.target === this.canvas && t.identifier !== this.joystickTouchId) {
+            canvasTouches.push(t);
+          }
         }
-        return;
+        if (canvasTouches.length >= 2) {
+          const t0 = canvasTouches[0];
+          const t1 = canvasTouches[1];
+          const dist = Math.hypot(t1.clientX - t0.clientX, t1.clientY - t0.clientY);
+          const diff = dist - this.lastPinchDist;
+          if (Math.abs(diff) > 12) {
+            // Pinch out = zoom in (delta < 0), pinch in = zoom out (delta > 0)
+            const zoomDelta = diff > 0 ? -1 : 1;
+            this.onZoom?.(zoomDelta);
+            this.lastPinchDist = dist;
+          }
+          return;
+        }
       }
 
       // Single-finger look & orbit
       if (this.activeTouchId !== null) {
-        let touch: Touch | null = null;
-        for (let i = 0; i < e.targetTouches.length; i++) {
-          if (e.targetTouches[i].identifier === this.activeTouchId) {
-            touch = e.targetTouches[i];
-            break;
-          }
-        }
+        const touch = findCanvasTouchById(e.targetTouches, this.activeTouchId);
         if (!touch) return;
 
         const dx = touch.clientX - this.lastTouchX;
@@ -339,17 +447,27 @@ export class Controls {
     }, { passive: false });
 
     const handleTouchEnd = (e: TouchEvent) => {
-      if (this.touchHoldTimer !== null) {
-        clearTimeout(this.touchHoldTimer);
-        this.touchHoldTimer = null;
-      }
-
       if (this.isPinching) {
-        if (e.targetTouches.length < 2) {
+        let remainingCanvasTouches = 0;
+        for (let i = 0; i < e.targetTouches.length; i++) {
+          const t = e.targetTouches[i];
+          if (t.target === this.canvas && t.identifier !== this.joystickTouchId) {
+            remainingCanvasTouches++;
+          }
+        }
+        if (remainingCanvasTouches < 2) {
           this.isPinching = false;
           this.lastPinchDist = 0;
         }
-        return;
+      }
+
+      if (this.activeTouchId === null) return;
+      const endedTrackedTouch = findCanvasTouchById(e.changedTouches, this.activeTouchId);
+      if (!endedTrackedTouch) return;
+
+      if (this.touchHoldTimer !== null) {
+        clearTimeout(this.touchHoldTimer);
+        this.touchHoldTimer = null;
       }
 
       if (this.touchHoldTriggered) {
@@ -379,7 +497,107 @@ export class Controls {
     this.canvas.addEventListener('touchcancel', handleTouchEnd, { passive: false });
   }
 
+  private initTouchJoystick() {
+    const zone = document.getElementById('touch-joystick-zone');
+    const knob = document.getElementById('touch-joystick-knob');
+    if (!zone) return;
+
+    const maxRadius = 46;
+    const deadzone = 0.15;
+
+    const updateFromTouch = (touch: Touch) => {
+      let dx = touch.clientX - this.joystickOriginX;
+      let dy = touch.clientY - this.joystickOriginY;
+      const dist = Math.hypot(dx, dy);
+
+      if (dist > maxRadius && dist > 0) {
+        const scale = maxRadius / dist;
+        dx *= scale;
+        dy *= scale;
+      }
+
+      if (knob) {
+        knob.style.transition = 'none';
+        knob.style.translate = `${dx.toFixed(1)}px ${dy.toFixed(1)}px`;
+      }
+
+      const normX = dx / maxRadius;
+      const normY = -dy / maxRadius; // Up on screen = +1 forward
+      const mag = Math.min(1, Math.hypot(normX, normY));
+
+      if (mag < deadzone) {
+        this.moveAxisX = 0;
+        this.moveAxisY = 0;
+        this.virtualSprint = false;
+      } else {
+        const scaledMag = (mag - deadzone) / (1 - deadzone);
+        const dirX = normX / mag;
+        const dirY = normY / mag;
+        this.moveAxisX = Math.max(-1, Math.min(1, dirX * scaledMag));
+        this.moveAxisY = Math.max(-1, Math.min(1, dirY * scaledMag));
+        this.virtualSprint = mag > 0.85 && this.moveAxisY > 0.45;
+      }
+    };
+
+    const findTouch = (touches: TouchList, id: number): Touch | null => {
+      for (let i = 0; i < touches.length; i++) {
+        if (touches[i].identifier === id) return touches[i];
+      }
+      return null;
+    };
+
+    zone.addEventListener('touchstart', (e: TouchEvent) => {
+      if (!this.touchEnabled) return;
+      e.preventDefault();
+      e.stopPropagation();
+
+      if (this.joystickTouchId !== null) return;
+      const touch = e.changedTouches[0];
+      if (!touch) return;
+
+      this.joystickTouchId = touch.identifier;
+      const rect = zone.getBoundingClientRect();
+      if (rect.width > 0 && rect.height > 0 && rect.width <= 180 && rect.height <= 180) {
+        this.joystickOriginX = rect.left + rect.width / 2;
+        this.joystickOriginY = rect.top + rect.height / 2;
+      } else {
+        this.joystickOriginX = touch.clientX;
+        this.joystickOriginY = touch.clientY;
+      }
+
+      zone.classList.add('active');
+      knob?.classList.add('pressed');
+      updateFromTouch(touch);
+    }, { passive: false });
+
+    zone.addEventListener('touchmove', (e: TouchEvent) => {
+      if (this.joystickTouchId === null) return;
+      e.preventDefault();
+      e.stopPropagation();
+
+      const touch = findTouch(e.touches, this.joystickTouchId) || findTouch(e.changedTouches, this.joystickTouchId);
+      if (touch) {
+        updateFromTouch(touch);
+      }
+    }, { passive: false });
+
+    const releaseJoystick = (e: TouchEvent) => {
+      if (this.joystickTouchId === null) return;
+      const ended = findTouch(e.changedTouches, this.joystickTouchId);
+      if (!ended) return;
+
+      e.preventDefault();
+      e.stopPropagation();
+      this.resetJoystickState();
+    };
+
+    zone.addEventListener('touchend', releaseJoystick, { passive: false });
+    zone.addEventListener('touchcancel', releaseJoystick, { passive: false });
+  }
+
   private initTouchDpad() {
+    this.initTouchJoystick();
+
     const bindBtn = (id: string, code: string) => {
       const btn = document.getElementById(id);
       if (!btn) return;
@@ -408,29 +626,109 @@ export class Controls {
       btn.addEventListener('touchcancel', release, { passive: false });
     };
 
+    // Legacy optional D-Pad fallback
     bindBtn('touch-btn-up', 'KeyW');
     bindBtn('touch-btn-left', 'KeyA');
     bindBtn('touch-btn-down', 'KeyS');
     bindBtn('touch-btn-right', 'KeyD');
+
+    // Right-side thumb action buttons
     bindBtn('touch-btn-jump', 'Space');
 
+    const mineBtn = document.getElementById('touch-btn-mine');
+    if (mineBtn) {
+      mineBtn.addEventListener('touchstart', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        this.mouseLeftDown = true;
+        this.onLeftClick?.();
+        mineBtn.classList.add('pressed');
+      }, { passive: false });
+
+      const releaseMine = (e: Event) => {
+        e.preventDefault();
+        e.stopPropagation();
+        this.mouseLeftDown = false;
+        mineBtn.classList.remove('pressed');
+      };
+      mineBtn.addEventListener('touchend', releaseMine, { passive: false });
+      mineBtn.addEventListener('touchcancel', releaseMine, { passive: false });
+    }
+
+    const placeBtn = document.getElementById('touch-btn-place');
+    if (placeBtn) {
+      placeBtn.addEventListener('touchstart', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        this.mouseRightDown = true;
+        this.onRightClick?.();
+        placeBtn.classList.add('pressed');
+      }, { passive: false });
+
+      const releasePlace = (e: Event) => {
+        e.preventDefault();
+        e.stopPropagation();
+        this.mouseRightDown = false;
+        this.onRightClickUp?.();
+        placeBtn.classList.remove('pressed');
+      };
+      placeBtn.addEventListener('touchend', releasePlace, { passive: false });
+      placeBtn.addEventListener('touchcancel', releasePlace, { passive: false });
+    }
+
+    const sneakBtn = document.getElementById('touch-btn-sneak');
+    if (sneakBtn) {
+      sneakBtn.addEventListener('touchstart', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        this.virtualSneak = !this.virtualSneak;
+        sneakBtn.classList.toggle('pressed', this.virtualSneak);
+      }, { passive: false });
+
+      const ignoreEnd = (e: Event) => {
+        e.preventDefault();
+        e.stopPropagation();
+      };
+      sneakBtn.addEventListener('touchend', ignoreEnd, { passive: false });
+      sneakBtn.addEventListener('touchcancel', ignoreEnd, { passive: false });
+    }
+
     // Corner touch action buttons
-    document.getElementById('touch-btn-pause')?.addEventListener('click', (e) => {
-      e.stopPropagation();
-      this.onTogglePause?.();
-    });
-    document.getElementById('touch-btn-view')?.addEventListener('click', (e) => {
-      e.stopPropagation();
-      this.onTogglePerspective?.();
-    });
-    document.getElementById('touch-btn-inv')?.addEventListener('click', (e) => {
-      e.stopPropagation();
-      this.onToggleInventory?.();
-    });
+    const bindCornerBtn = (id: string, getAction: () => (() => void) | undefined) => {
+      const btn = document.getElementById(id);
+      if (!btn) return;
+      let lastTouchTs = 0;
+
+      btn.addEventListener('touchstart', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        lastTouchTs = performance.now();
+        getAction()?.();
+      }, { passive: false });
+
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        if (performance.now() - lastTouchTs < 400) return;
+        getAction()?.();
+      });
+    };
+
+    bindCornerBtn('touch-btn-pause', () => this.onTogglePause);
+    bindCornerBtn('touch-btn-view', () => this.onTogglePerspective);
+    bindCornerBtn('touch-btn-inv', () => this.onToggleInventory);
+    bindCornerBtn('touch-btn-chat', () => this.onOpenChat);
+  }
+
+  public setTouchMode(mode: TouchControlMode) {
+    this.touchMode = mode;
+    this.syncTouchActiveClass();
+    if (!this.touchEnabled) {
+      this.resetAllTouchStates();
+    }
   }
 
   public setTouchEnabled(enabled: boolean) {
-    this.touchEnabled = enabled;
+    this.setTouchMode(enabled ? 'on' : 'off');
   }
 
   public setTouchSensitivity(multiplier: number) {
@@ -450,8 +748,12 @@ export class Controls {
   }
 
   public lockPointer() {
+    if (this.touchEnabled) return;
     try {
-      this.canvas.requestPointerLock?.();
+      const res = this.canvas.requestPointerLock?.() as unknown as Promise<void> | undefined;
+      if (res && typeof res.catch === 'function') {
+        res.catch(() => {});
+      }
     } catch (_) {}
   }
 

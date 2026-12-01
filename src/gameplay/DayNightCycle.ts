@@ -16,7 +16,6 @@ export const MOON_PHASE_NAMES = [
 
 export type MoonPhaseName = typeof MOON_PHASE_NAMES[number];
 
-const SHADOW_FRUSTUM_HALF = 64;
 const CELESTIAL_RADIUS = 190;
 const SUN_LIGHT_DISTANCE = 150;
 
@@ -68,6 +67,7 @@ export class DayNightCycle {
 
   // RTX and Lighting settings
   public shadowResolution: number = 2048;
+  public shadowFrustumHalf: number = 44;
 
   // Internal reusable math state (zero per-frame allocations)
   private sunDir: THREE.Vector3 = new THREE.Vector3(0, 1, 0);
@@ -225,12 +225,21 @@ export class DayNightCycle {
     this.sunLight.shadow.mapSize.height = Math.max(1, this.shadowResolution || 2048);
     this.sunLight.shadow.camera.near = 10;
     this.sunLight.shadow.camera.far = 340;
-    this.sunLight.shadow.camera.left = -SHADOW_FRUSTUM_HALF;
-    this.sunLight.shadow.camera.right = SHADOW_FRUSTUM_HALF;
-    this.sunLight.shadow.camera.top = SHADOW_FRUSTUM_HALF;
-    this.sunLight.shadow.camera.bottom = -SHADOW_FRUSTUM_HALF;
+    this.sunLight.shadow.camera.left = -this.shadowFrustumHalf;
+    this.sunLight.shadow.camera.right = this.shadowFrustumHalf;
+    this.sunLight.shadow.camera.top = this.shadowFrustumHalf;
+    this.sunLight.shadow.camera.bottom = -this.shadowFrustumHalf;
     this.sunLight.shadow.bias = -0.0005;
     this.sunLight.shadow.normalBias = 0.035;
+    this.sunLight.shadow.camera.updateProjectionMatrix();
+  }
+
+  public setShadowFrustum(halfSize: number) {
+    this.shadowFrustumHalf = Math.max(8, halfSize);
+    this.sunLight.shadow.camera.left = -this.shadowFrustumHalf;
+    this.sunLight.shadow.camera.right = this.shadowFrustumHalf;
+    this.sunLight.shadow.camera.top = this.shadowFrustumHalf;
+    this.sunLight.shadow.camera.bottom = -this.shadowFrustumHalf;
     this.sunLight.shadow.camera.updateProjectionMatrix();
   }
 
@@ -261,7 +270,7 @@ export class DayNightCycle {
 
   private snapShadowToTexelGrid(playerPos: THREE.Vector3) {
     const res = Math.max(256, this.shadowResolution || 2048);
-    const texelWorldSize = (SHADOW_FRUSTUM_HALF * 2) / res;
+    const texelWorldSize = (this.shadowFrustumHalf * 2) / res;
 
     // Build light basis aligned to sunDir
     const lightForward = this.tempVecA.copy(this.sunDir).normalize();
