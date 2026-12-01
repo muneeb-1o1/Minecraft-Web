@@ -753,14 +753,17 @@
     </div>
   </div>
 
-  <!-- Loading Screen -->
-  <div id="loading-screen" class="screen-modal hidden">
+  <!-- Loading Screen (Active at t=0ms until assets + 3D title vista are ready, and on world entry) -->
+  <div id="loading-screen" class="screen-modal boot-active">
     <div class="loading-content">
-      <div class="loading-logo">MINECRAFT</div>
-      <div class="loading-bar-border">
-        <div id="loading-bar-fill"></div>
+      <div class="loading-logo-group">
+        <div class="loading-logo">MINECRAFT</div>
+        <div class="horizon-edition-badge">HORIZON EDITION</div>
       </div>
-      <div id="loading-status">Generating Terrain...</div>
+      <div class="loading-bar-border">
+        <div id="loading-bar-fill" style="width: 14%;"></div>
+      </div>
+      <div id="loading-status">Downloading Game Assets...</div>
     </div>
   </div>
 

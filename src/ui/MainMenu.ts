@@ -72,6 +72,36 @@ export class MainMenu {
     this.syncQuickPlayLabel();
   }
 
+  public isBootSplashVisible: boolean = true;
+
+  public setBootProgress(percent: number, label: string) {
+    const clamped = Math.max(0, Math.min(100, percent));
+    if (this.loadingBarFill) {
+      this.loadingBarFill.style.width = `${clamped}%`;
+    }
+    if (this.loadingStatus) {
+      this.loadingStatus.textContent = label;
+    }
+  }
+
+  public dismissBootSplash() {
+    if (!this.isBootSplashVisible) return;
+    this.isBootSplashVisible = false;
+    this.setBootProgress(100, 'Horizon Ready');
+    if (!this.loadingScreenEl) return;
+    this.loadingScreenEl.classList.add('fade-out');
+    const finishHide = () => {
+      this.loadingScreenEl.classList.add('hidden');
+      this.loadingScreenEl.classList.remove('fade-out', 'boot-active');
+      if (this.loadingBarFill) this.loadingBarFill.style.width = '0%';
+    };
+    if (typeof window !== 'undefined' && typeof setTimeout === 'function') {
+      window.setTimeout(finishHide, 340);
+    } else {
+      finishHide();
+    }
+  }
+
   public setVistaWarmupStatus(ready: boolean, label?: string) {
     if (!this.vistaWarmingPill && typeof document !== 'undefined') {
       this.vistaWarmingPill = document.getElementById('vista-warming-pill');
@@ -416,8 +446,9 @@ export class MainMenu {
   }
 
   public launchWorld(meta: WorldSaveMetadata) {
+    this.isBootSplashVisible = false;
     this.titleScreenEl.classList.add('hidden');
-    this.loadingScreenEl.classList.remove('hidden');
+    this.loadingScreenEl.classList.remove('hidden', 'fade-out', 'boot-active');
 
     this.loadingBarFill.style.width = '45%';
     this.loadingStatus.textContent = 'Generating Terrain...';

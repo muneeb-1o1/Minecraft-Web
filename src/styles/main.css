@@ -1637,45 +1637,64 @@ body.touch-device .touch-action-mode-bar {
 
 /* Loading Screen */
 #loading-screen {
-  background: #141414;
+  background: radial-gradient(circle at 50% 42%, #1d2633 0%, #0d1118 72%, #07090d 100%);
   z-index: 200;
+  opacity: 1;
+  transition: opacity 0.35s ease;
+}
+
+#loading-screen.fade-out {
+  opacity: 0;
+  pointer-events: none;
 }
 
 .loading-content {
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 20px;
+  gap: 22px;
+  padding: 24px;
+  max-width: 92dvw;
+}
+
+.loading-logo-group {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
 }
 
 .loading-logo {
-  font-size: 40px;
-  font-weight: bold;
-  letter-spacing: 2px;
-  color: #d6d6d6;
-  text-shadow: 0 4px #333;
+  font-size: clamp(24px, 7vw, 44px);
+  font-weight: 700;
+  letter-spacing: clamp(2px, 0.8vw, 4px);
+  color: #e6ebf2;
+  text-shadow: 0 4px #49525e, 0 8px #181e26;
+  text-align: center;
 }
 
 .loading-bar-border {
-  width: 320px;
+  width: min(340px, 84dvw);
   height: 18px;
-  background: #222;
-  border: 2px solid #555;
-  box-shadow: inset 1px 1px 0 #111;
+  background: rgba(10, 14, 20, 0.92);
+  border: 2px solid #59677b;
+  box-shadow: inset 1px 1px 0 #070a0f, 0 4px 16px rgba(0, 0, 0, 0.5);
   padding: 2px;
 }
 
 #loading-bar-fill {
   width: 0%;
   height: 100%;
-  background: #55ff55;
-  transition: width 0.15s ease-out;
+  background: linear-gradient(90deg, #38c958 0%, #6aff7b 100%);
+  box-shadow: 0 0 10px rgba(85, 255, 102, 0.45);
+  transition: width 0.22s ease-out;
 }
 
 #loading-status {
-  font-size: 12px;
-  color: #aaa;
+  font-size: 11px;
+  color: #b7c8dd;
   text-shadow: 1px 1px #000;
+  text-align: center;
+  letter-spacing: 0.4px;
 }
 
 /* Villager Trading GUI Styles */

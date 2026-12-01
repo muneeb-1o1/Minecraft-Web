@@ -9,7 +9,8 @@ function bootShell() {
   let pendingLaunch: WorldSaveMetadata | null = null;
   let engineLoaded = false;
 
-  mainMenu.setVistaWarmupStatus(false, 'Loading Engine...');
+  mainMenu.setBootProgress(24, 'Downloading Game Assets...');
+  mainMenu.setVistaWarmupStatus(false, 'Streaming 3D Vista...');
   mainMenu.onStartWorld = (meta: WorldSaveMetadata) => {
     if (!engineLoaded) {
       pendingLaunch = meta;
@@ -26,7 +27,7 @@ function bootShell() {
     }
   };
 
-  // Defer heavy Three.js + World + TextureAtlas bundle until initial HTML UI paints
+  // Load full GameEngine immediately after initial loading screen frame paints
   const loadEngine = () => {
     void import('./GameEngine').then(({ Game }) => {
       engineLoaded = true;
@@ -35,10 +36,35 @@ function bootShell() {
   };
 
   if (typeof requestAnimationFrame === 'function') {
-    requestAnimationFrame(() => requestAnimationFrame(loadEngine));
+    requestAnimationFrame(loadEngine);
   } else {
     setTimeout(loadEngine, 0);
   }
+}
+
+export function warmServiceWorkerAssetCache() {
+  if (
+    typeof navigator === 'undefined' ||
+    !('serviceWorker' in navigator) ||
+    typeof performance === 'undefined' ||
+    typeof performance.getEntriesByType !== 'function'
+  ) {
+    return;
+  }
+  const urls = Array.from(
+    new Set(
+      performance
+        .getEntriesByType('resource')
+        .map((e) => e.name)
+        .filter((url) => url.includes('/assets/') || url.includes('/fonts/'))
+    )
+  );
+  if (urls.length === 0) return;
+  void navigator.serviceWorker.ready
+    .then((reg) => {
+      reg.active?.postMessage({ type: 'CACHE_URLS', urls });
+    })
+    .catch(() => {});
 }
 
 if (typeof document !== 'undefined') {
@@ -55,6 +81,11 @@ if (
   (import.meta as unknown as { env?: { PROD?: boolean } }).env?.PROD
 ) {
   window.addEventListener('load', () => {
-    navigator.serviceWorker.register('/sw.js').catch(() => {});
+    navigator.serviceWorker
+      .register('/sw.js')
+      .then(() => {
+        setTimeout(() => warmServiceWorkerAssetCache(), 1200);
+      })
+      .catch(() => {});
   });
 }

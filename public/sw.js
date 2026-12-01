@@ -17,6 +17,25 @@ self.addEventListener('activate', (event) => {
   );
 });
 
+self.addEventListener('message', (event) => {
+  if (!event.data || event.data.type !== 'CACHE_URLS' || !Array.isArray(event.data.urls)) return;
+  const sameOriginUrls = event.data.urls.filter((u) => {
+    try {
+      return new URL(u, self.location.origin).origin === self.location.origin;
+    } catch {
+      return false;
+    }
+  });
+  if (sameOriginUrls.length === 0) return;
+  event.waitUntil(
+    caches.open(CACHE_NAME).then((cache) =>
+      Promise.all(
+        sameOriginUrls.map((u) => cache.match(u).then((hit) => (hit ? undefined : cache.add(u).catch(() => undefined))))
+      )
+    )
+  );
+});
+
 self.addEventListener('fetch', (event) => {
   const req = event.request;
   if (req.method !== 'GET') return;
