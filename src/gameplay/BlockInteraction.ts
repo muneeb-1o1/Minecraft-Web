@@ -59,9 +59,22 @@ export class BlockInteraction {
   public eatingItemId: number = 0;
   private eatSoundTimer: number = 0;
 
-  // Visual outline around targeted block
+  // Visual outline and soft pulsing face fill around targeted block
   private highlightBox: THREE.LineSegments;
+  private highlightFill: THREE.Mesh;
+  private highlightFillMat: THREE.MeshBasicMaterial;
+  private highlightPulseTime: number = 0;
   private currentHit: RaycastHit | null = null;
+  private rayOriginScratch = new THREE.Vector3();
+  private rayDirScratch = new THREE.Vector3();
+  private isoCenterScratch = new THREE.Vector3();
+  private emptyHit: RaycastHit = {
+    hit: false,
+    pos: new THREE.Vector3(),
+    normal: new THREE.Vector3(),
+    block: 0,
+    distance: 0,
+  };
 
   // Mining progress state
   public isMining: boolean = false;
@@ -110,13 +123,34 @@ export class BlockInteraction {
     this.atlas = atlas;
     this.enchantingManager = new EnchantingManager(this.player, this.inventory, this.sounds, this.scene);
 
-    // 1. Highlight box (wireframe outline)
-    const boxGeo = new THREE.BoxGeometry(1.002, 1.002, 1.002);
+    // 1. High-visibility highlight box + pulsing translucent face tint
+    const boxGeo = new THREE.BoxGeometry(1.003, 1.003, 1.003);
     const wireGeo = new THREE.EdgesGeometry(boxGeo);
-    const wireMat = new THREE.LineBasicMaterial({ color: 0x000000, linewidth: 2 });
+    const wireMat = new THREE.LineBasicMaterial({
+      color: 0x0b1018,
+      transparent: true,
+      opacity: 0.78,
+      linewidth: 2,
+    });
     this.highlightBox = new THREE.LineSegments(wireGeo, wireMat);
     this.highlightBox.visible = false;
+    this.highlightBox.renderOrder = 3;
     this.scene.add(this.highlightBox);
+
+    this.highlightFillMat = new THREE.MeshBasicMaterial({
+      color: 0xffffff,
+      transparent: true,
+      opacity: 0.08,
+      depthTest: true,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+      polygonOffsetUnits: -1,
+    });
+    this.highlightFill = new THREE.Mesh(boxGeo, this.highlightFillMat);
+    this.highlightFill.visible = false;
+    this.highlightFill.renderOrder = 2;
+    this.scene.add(this.highlightFill);
 
     // 2. Crack overlay box mesh
     const crackGeo = new THREE.BoxGeometry(1.004, 1.004, 1.004);
@@ -753,6 +787,7 @@ export class BlockInteraction {
             this.redstoneManager.updateNetworkAround(placePos.x, placePos.y, placePos.z);
           }
           this.sounds.playPlace(def?.soundType || 'stone');
+          this.controls.triggerHaptic?.(10);
           this.player.triggerSwing();
 
           if (this.player.gameMode === 'survival') {
@@ -916,9 +951,9 @@ export class BlockInteraction {
       }
     }
 
-    // 1. Raycast from camera center
-    const rayOrigin = this.player.camera.position.clone();
-    const rayDir = new THREE.Vector3(0, 0, -1).applyQuaternion(this.player.camera.quaternion).normalize();
+    // 1. Raycast from camera center (zero per-frame vector allocations)
+    const rayOrigin = this.rayOriginScratch.copy(this.player.camera.position);
+    const rayDir = this.rayDirScratch.set(0, 0, -1).applyQuaternion(this.player.camera.quaternion).normalize();
 
     const isIso = this.player.perspective === CameraPerspective.THIRD_PERSON_ISOMETRIC;
     const maxRayDist = isIso ? (this.player.isoDistance + 6.0) : 5.5;
@@ -927,14 +962,19 @@ export class BlockInteraction {
 
     // In isometric mode, enforce that the targeted block is within player's reach (5.5 blocks from Steve)
     if (this.currentHit.hit && isIso) {
-      const distFromPlayer = this.currentHit.pos.clone().addScalar(0.5).distanceTo(this.player.position);
+      const distFromPlayer = this.isoCenterScratch
+        .set(this.currentHit.pos.x + 0.5, this.currentHit.pos.y + 0.5, this.currentHit.pos.z + 0.5)
+        .distanceTo(this.player.position);
       if (distFromPlayer > 5.5) {
-        this.currentHit = { hit: false, pos: new THREE.Vector3(), normal: new THREE.Vector3(), block: 0, distance: 0 };
+        this.currentHit = this.emptyHit;
       }
     }
 
     if (this.currentHit.hit) {
+      this.highlightPulseTime += dt;
+      this.highlightFillMat.opacity = 0.055 + Math.sin(this.highlightPulseTime * 4.2) * 0.028;
       this.highlightBox.visible = true;
+      this.highlightFill.visible = true;
       const b = this.currentHit.block;
       if (b === Block.TORCH || b === Block.REDSTONE_TORCH) {
         this.highlightBox.scale.set(0.2, 0.65, 0.2);
@@ -961,13 +1001,13 @@ export class BlockInteraction {
         );
         this.crackMesh.scale.set(1.0, 1.0, 1.0);
       }
+      this.highlightFill.scale.copy(this.highlightBox.scale);
+      this.highlightFill.position.copy(this.highlightBox.position);
     } else {
       this.highlightBox.visible = false;
+      this.highlightFill.visible = false;
       this.stopMining();
     }
-
-    // Update 3D hovering enchanting books and glyphs
-    this.enchantingManager.update(dt, this.player.position, this.world);
 
     // 2. Continuous Mining logic via continued press (Creative & Survival)
     if (this.controls.mouseLeftDown && this.player.gameMode === 'creative' && this.currentHit.hit) {
@@ -983,9 +1023,13 @@ export class BlockInteraction {
         if (nextHit.hit) {
           this.currentHit = nextHit;
           this.highlightBox.visible = true;
+          this.highlightFill.visible = true;
           this.highlightBox.position.set(nextHit.pos.x + 0.5, nextHit.pos.y + 0.5, nextHit.pos.z + 0.5);
+          this.highlightFill.position.copy(this.highlightBox.position);
+          this.highlightFill.scale.set(1.0, 1.0, 1.0);
         } else {
           this.highlightBox.visible = false;
+          this.highlightFill.visible = false;
         }
       }
     } else if (this.controls.mouseLeftDown && this.player.gameMode === 'survival' && this.currentHit.hit) {
@@ -1083,7 +1127,10 @@ export class BlockInteraction {
             this.miningSoundTimer = 0;
             this.isMining = true;
             this.highlightBox.visible = true;
+            this.highlightFill.visible = true;
             this.highlightBox.position.set(nextHit.pos.x + 0.5, nextHit.pos.y + 0.5, nextHit.pos.z + 0.5);
+            this.highlightFill.position.copy(this.highlightBox.position);
+            this.highlightFill.scale.set(1.0, 1.0, 1.0);
             this.crackMesh.visible = true;
             this.crackMesh.position.copy(this.highlightBox.position);
             this.atlas.crackTexture.offset.x = 0;
@@ -1093,7 +1140,10 @@ export class BlockInteraction {
             if (nextHit.hit) {
               this.currentHit = nextHit;
               this.highlightBox.visible = true;
+              this.highlightFill.visible = true;
               this.highlightBox.position.set(nextHit.pos.x + 0.5, nextHit.pos.y + 0.5, nextHit.pos.z + 0.5);
+              this.highlightFill.position.copy(this.highlightBox.position);
+              this.highlightFill.scale.set(1.0, 1.0, 1.0);
             }
           }
         }
@@ -1287,6 +1337,7 @@ export class BlockInteraction {
       }
       const def = BLOCK_DEFS[block];
       this.sounds.playBreak(def?.soundType || 'stone');
+      this.controls.triggerHaptic?.(10);
       this.spawnBlockParticles(pos, block);
 
       // Advancement triggers

@@ -69,7 +69,7 @@ export class FurnaceGUI {
     });
 
     // Input slot
-    this.inputSlotEl.addEventListener('mousedown', (e) => {
+    this.dragDrop.bindSlotPress(this.inputSlotEl, (e) => {
       const furnace = this.getActiveFurnace();
       if (!furnace) return;
       this.dragDrop.handleSlotInteraction(
@@ -89,7 +89,7 @@ export class FurnaceGUI {
     this.dragDrop.bindTooltip(this.inputSlotEl, () => this.getActiveFurnace()?.input ?? null);
 
     // Fuel slot
-    this.fuelSlotEl.addEventListener('mousedown', (e) => {
+    this.dragDrop.bindSlotPress(this.fuelSlotEl, (e) => {
       const furnace = this.getActiveFurnace();
       if (!furnace) return;
       this.dragDrop.handleSlotInteraction(
@@ -110,7 +110,7 @@ export class FurnaceGUI {
     this.dragDrop.bindTooltip(this.fuelSlotEl, () => this.getActiveFurnace()?.fuel ?? null);
 
     // Output slot (take only)
-    this.outputSlotEl.addEventListener('mousedown', (e) => {
+    this.dragDrop.bindSlotPress(this.outputSlotEl, (e) => {
       const furnace = this.getActiveFurnace();
       if (!furnace) return;
       this.dragDrop.handleSlotInteraction(
@@ -151,7 +151,7 @@ export class FurnaceGUI {
       const slot = document.createElement('div');
       slot.className = 'slot';
       slot.dataset.slotIndex = i.toString();
-      slot.addEventListener('mousedown', (e) => {
+      this.dragDrop.bindSlotPress(slot, (e) => {
         this.dragDrop.handleSlotInteraction(
           e,
           () => this.inventory.getSlot(i),
@@ -171,7 +171,7 @@ export class FurnaceGUI {
       const slot = document.createElement('div');
       slot.className = 'slot';
       slot.dataset.slotIndex = i.toString();
-      slot.addEventListener('mousedown', (e) => {
+      this.dragDrop.bindSlotPress(slot, (e) => {
         this.dragDrop.handleSlotInteraction(
           e,
           () => this.inventory.getSlot(i),

@@ -3,7 +3,7 @@ import { World } from '../world/World';
 import { AABB } from './AABB';
 import { Controls } from './Controls';
 import { SoundManager } from '../audio/SoundManager';
-import { Block, SoundGroup, BLOCK_DEFS, ItemId, ITEM_DEFS } from '../world/BlockTypes';
+import { Block, SoundGroup, BLOCK_DEFS, ItemId, ITEM_DEFS, TextureIndex } from '../world/BlockTypes';
 import { TextureAtlas } from '../textures/TextureAtlas';
 import { FACES } from '../world/Chunk';
 import { Inventory, ItemStack } from '../gameplay/Inventory';
@@ -75,6 +75,7 @@ export class Player {
   public deathRoll: number = 0;
   public onDeath?: () => void;
   public onWaterSplash?: (pos: THREE.Vector3, count?: number) => void;
+  public onSpawnSprintParticle?: (x: number, y: number, z: number, vx: number, vy: number, vz: number) => void;
 
   // Stats
   public health: number = 20; // 10 hearts
@@ -104,6 +105,8 @@ export class Player {
   private wasHeadUnderwater: boolean = false;
   private wasInWater: boolean = false;
   private swimSoundTimer: number = 0;
+  private lastOverlayUnderwater: boolean | null = null;
+  private waterOverlayEl: HTMLElement | null = null;
 
   // Fall damage
   private fallDistance: number = 0;
@@ -117,7 +120,12 @@ export class Player {
   private swayY: number = 0;
   private equipPopProgress: number = 1.0;
 
-  // First-person held item 3D mesh
+  // Fixed-timestep accumulator & render interpolation state
+  private physicsAccumulator: number = 0;
+  private readonly prevPosition = new THREE.Vector3();
+  private readonly renderPosition = new THREE.Vector3();
+
+  // First-person held item 3D mesh & cached textures/materials
   public handContainer: THREE.Group;
   public heldItemMesh: THREE.Object3D | null = null;
   public handTorchLight: THREE.PointLight;
@@ -125,6 +133,12 @@ export class Player {
   private currentHeldEnchanted: boolean = false;
   private heldExtrudedMat: THREE.MeshStandardMaterial;
   private heldEnchantedMat: THREE.MeshStandardMaterial;
+  private steveArmTexture: THREE.CanvasTexture | null = null;
+  private steveSleeveTexture: THREE.CanvasTexture | null = null;
+  private steveArmMat: THREE.MeshStandardMaterial | null = null;
+  private steveSleeveMat: THREE.MeshStandardMaterial | null = null;
+  private heldTorchStickMat: THREE.MeshStandardMaterial | null = null;
+  private heldTorchHeadMat: THREE.MeshStandardMaterial | null = null;
   private enchantShimmerTime: number = 0;
 
   // Vehicle mounting (boat, minecart)
@@ -139,9 +153,11 @@ export class Player {
   public baseFov: number = 75;
   public targetFov: number = 75;
 
-  // Sprint cloud particles
+  // Sprint cloud particles (shared fallback geometry/material when onSpawnSprintParticle isn't wired)
   public sprintParticleGroup: THREE.Group;
   private sprintParticleTimer: number = 0;
+  private sharedSprintParticleGeo: THREE.BoxGeometry | null = null;
+  private sharedSprintParticleMat: THREE.MeshBasicMaterial | null = null;
   private sprintParticles: {
     mesh: THREE.Mesh;
     velocity: THREE.Vector3;
@@ -173,6 +189,9 @@ export class Player {
     this.world = world;
     this.sounds = sounds;
     this.atlas = atlas;
+
+    this.prevPosition.copy(this.position);
+    this.renderPosition.copy(this.position);
 
     this.aabb = new AABB();
     this.updateAABB();
@@ -208,9 +227,9 @@ export class Player {
     this.handContainer.position.set(0.35, -0.35, -0.55);
     this.camera.add(this.handContainer);
 
-    // Dynamic hand-held torch lighting
-    this.handTorchLight = new THREE.PointLight(0xffaa44, 1.4, 16);
-    this.handTorchLight.visible = false;
+    // Dynamic hand-held torch lighting (permanently visible=true to avoid GLSL shader recompiles)
+    this.handTorchLight = new THREE.PointLight(0xffaa44, 0, 16);
+    this.handTorchLight.visible = true;
     this.handContainer.add(this.handTorchLight);
 
     // 3D Steve Humanoid model for 3rd person views
@@ -272,6 +291,9 @@ export class Player {
 
   public setPosition(x: number, y: number, z: number) {
     this.position.set(x, y, z);
+    this.prevPosition.set(x, y, z);
+    this.renderPosition.set(x, y, z);
+    this.physicsAccumulator = 0;
     this.velocity.set(0, 0, 0);
     this.stepVisualOffset = 0;
     this.updateAABB();
@@ -292,7 +314,7 @@ export class Player {
   }
 
   public update(deltaTime: number) {
-    const rawDt = Math.min(deltaTime, 0.1);
+    const rawDt = Math.min(Math.max(deltaTime, 0), 0.05);
 
     if (this.isDead) {
       this.camera.rotation.order = 'YXZ';
@@ -318,25 +340,35 @@ export class Player {
       this.pitch -= dy * sensitivity;
       const maxPitch = (Math.PI / 2) - 0.01;
       this.pitch = Math.max(-maxPitch, Math.min(maxPitch, this.pitch));
-
-      this.camera.rotation.order = 'YXZ';
-      this.camera.rotation.set(this.pitch, this.yaw, 0, 'YXZ');
     }
 
-    // 2. Fixed-timestep physics sub-stepping loop (60 Hz)
+    // 2. Fixed-timestep physics sub-stepping loop (60 Hz) with persistent accumulator & render interpolation
     const FIXED_DT = 1 / 60;
-    let accumulator = rawDt;
+    this.physicsAccumulator = Math.min(this.physicsAccumulator + rawDt, FIXED_DT * 3);
     let lastMoveDir = this._moveDir;
-    while (accumulator >= FIXED_DT) {
+    while (this.physicsAccumulator >= FIXED_DT) {
+      this.prevPosition.copy(this.position);
       lastMoveDir = this.physicsStep(FIXED_DT);
-      accumulator -= FIXED_DT;
+      this.physicsAccumulator -= FIXED_DT;
     }
-    if (accumulator > 0.001) {
-      lastMoveDir = this.physicsStep(accumulator);
+    const alpha = this.physicsAccumulator / FIXED_DT;
+    this.renderPosition.lerpVectors(this.prevPosition, this.position, alpha);
+
+    // Toggle underwater DOM overlay only on state transition (once per frame)
+    if (this.isHeadUnderwater !== this.lastOverlayUnderwater) {
+      this.lastOverlayUnderwater = this.isHeadUnderwater;
+      if (typeof document !== 'undefined') {
+        if (!this.waterOverlayEl) {
+          this.waterOverlayEl = document.getElementById('water-overlay');
+        }
+        if (this.waterOverlayEl) {
+          this.waterOverlayEl.classList.toggle('hidden', !this.isHeadUnderwater);
+        }
+      }
     }
 
-    // 3. Camera Bobbing, Step Smoothness, Perspectives, and 3D Player Model
-    this.updateCamera(rawDt, lastMoveDir);
+    // 3. Camera Bobbing, Step Smoothness, Perspectives, and 3D Player Model (using interpolated renderPosition)
+    this.updateCamera(rawDt, lastMoveDir, this.renderPosition);
 
     const dt = rawDt;
     const moveDir = lastMoveDir;
@@ -459,15 +491,6 @@ export class Player {
     this.isInWater = blockAtFeet === Block.WATER || blockAtTorso === Block.WATER;
     this.isHeadUnderwater = blockAtEyes === Block.WATER;
 
-    // Underwater visual effect toggle
-    if (typeof document !== 'undefined') {
-      const waterOverlay = document.getElementById('water-overlay');
-      if (waterOverlay) {
-        if (this.isHeadUnderwater) waterOverlay.classList.remove('hidden');
-        else waterOverlay.classList.add('hidden');
-      }
-    }
-
     // 2. Movement input & sprinting (keyboard + analog virtual joystick)
     const fwdRaw =
       (this.controls.isKeyDown('KeyW') ? 1 : 0) -
@@ -490,7 +513,7 @@ export class Player {
     const keySprint =
       this.controls.isKeyDown('ControlLeft') ||
       this.controls.isKeyDown('ControlRight');
-    const virtualSprint = Boolean(this.controls.virtualSprint);
+    const virtualSprint = Boolean(this.controls.virtualSprint || this.controls.virtualSprintLock);
     const wantsSprint = keySprint || virtualSprint || this.isSprinting;
     this.isSprinting =
       !this.isSneaking &&
@@ -747,10 +770,11 @@ export class Player {
     return moveDir;
   }
 
-  private updateCamera(dt: number, moveDir: THREE.Vector3) {
-    // Smoothly decay auto-step visual offset back to 0 so climbing 1-block hills feels silky-smooth
-    if (Math.abs(this.stepVisualOffset) > 0.001) {
-      this.stepVisualOffset = THREE.MathUtils.lerp(this.stepVisualOffset, 0, Math.min(1.0, 18.0 * dt));
+  private updateCamera(dt: number, moveDir: THREE.Vector3, renderPos: THREE.Vector3 = this.renderPosition) {
+    // Smoothly decay auto-step visual offset back to 0 using frame-rate-independent exponential smoothing
+    if (Math.abs(this.stepVisualOffset) > 0.0005) {
+      const stepSmooth = 1 - Math.exp(-18.0 * dt);
+      this.stepVisualOffset = THREE.MathUtils.lerp(this.stepVisualOffset, 0, stepSmooth);
     } else {
       this.stepVisualOffset = 0;
     }
@@ -762,7 +786,8 @@ export class Player {
       : this.baseFov;
 
     if (this.camera && Math.abs(this.camera.fov - this.targetFov) > 0.01) {
-      this.camera.fov = THREE.MathUtils.lerp(this.camera.fov, this.targetFov, Math.min(1.0, 10.0 * dt));
+      const fovSmooth = 1 - Math.exp(-10.0 * dt);
+      this.camera.fov = THREE.MathUtils.lerp(this.camera.fov, this.targetFov, fovSmooth);
       this.camera.updateProjectionMatrix();
     }
 
@@ -781,7 +806,7 @@ export class Player {
       this.bobTimer = 0;
     }
 
-    const eyeBase = this._eyeBase.copy(this.position);
+    const eyeBase = this._eyeBase.copy(renderPos);
     eyeBase.y += eyeOffset + this.stepVisualOffset;
 
     if (this.perspective === CameraPerspective.FIRST_PERSON) {
@@ -809,7 +834,11 @@ export class Player {
       }
 
       const lerpSpeed = desiredDist < this.currentBackCamDist ? 22.0 : 8.0;
-      this.currentBackCamDist = THREE.MathUtils.lerp(this.currentBackCamDist, desiredDist, Math.min(1.0, lerpSpeed * dt));
+      this.currentBackCamDist = THREE.MathUtils.lerp(
+        this.currentBackCamDist,
+        desiredDist,
+        1 - Math.exp(-lerpSpeed * dt)
+      );
 
       const camPos = this._camPos.copy(eyeBase).addScaledVector(backDir, this.currentBackCamDist);
       this.camera.position.copy(camPos);
@@ -830,7 +859,11 @@ export class Player {
       }
 
       const lerpSpeed = desiredDist < this.currentFrontCamDist ? 22.0 : 8.0;
-      this.currentFrontCamDist = THREE.MathUtils.lerp(this.currentFrontCamDist, desiredDist, Math.min(1.0, lerpSpeed * dt));
+      this.currentFrontCamDist = THREE.MathUtils.lerp(
+        this.currentFrontCamDist,
+        desiredDist,
+        1 - Math.exp(-lerpSpeed * dt)
+      );
 
       const camPos = this._camPos.copy(eyeBase).addScaledVector(frontDir, this.currentFrontCamDist);
       this.camera.position.copy(camPos);
@@ -841,7 +874,11 @@ export class Player {
       this.handContainer.visible = false;
       this.playerModel.group.visible = true;
 
-      this.isoDistance = THREE.MathUtils.lerp(this.isoDistance, this.targetIsoDistance, Math.min(1.0, 10.0 * dt));
+      this.isoDistance = THREE.MathUtils.lerp(
+        this.isoDistance,
+        this.targetIsoDistance,
+        1 - Math.exp(-10.0 * dt)
+      );
 
       const cosP = Math.cos(this.isoOrbitPitch);
       const sinP = Math.sin(this.isoOrbitPitch);
@@ -868,9 +905,9 @@ export class Player {
       this.camera.lookAt(this._lookTarget);
     }
 
-    // Update 3D player model when in third-person
+    // Update 3D player model when in third-person (using interpolated renderPos)
     if (this.perspective !== CameraPerspective.FIRST_PERSON) {
-      this.playerModel.group.position.copy(this.position);
+      this.playerModel.group.position.copy(renderPos);
       this.playerModel.group.rotation.y = this.modelFacingYaw;
 
       let headYaw = 0;
@@ -1139,6 +1176,244 @@ export class Player {
     return geo;
   }
 
+  private getSteveArmMaterials(): { armMat: THREE.MeshStandardMaterial; sleeveMat: THREE.MeshStandardMaterial } {
+    if (this.steveArmMat && this.steveSleeveMat) {
+      return { armMat: this.steveArmMat, sleeveMat: this.steveSleeveMat };
+    }
+
+    if (typeof document !== 'undefined') {
+      // Steve skin forearm texture (16x16 crisp pixel-art shading matching PlayerModel palette)
+      const skinCanvas = document.createElement('canvas');
+      skinCanvas.width = 16;
+      skinCanvas.height = 16;
+      const sctx = skinCanvas.getContext('2d');
+      if (sctx) {
+        sctx.fillStyle = '#c68966';
+        sctx.fillRect(0, 0, 16, 16);
+        const skinShades = ['#b87956', '#d39775', '#a96c4a', '#be815e'];
+        for (let py = 0; py < 16; py++) {
+          for (let px = 0; px < 16; px++) {
+            const hash = ((px * 37 + py * 17) ^ (px * py)) & 7;
+            if (hash === 0 || hash === 3) {
+              sctx.fillStyle = skinShades[(px + py) % skinShades.length];
+              sctx.fillRect(px, py, 1, 1);
+            }
+          }
+        }
+        // Subtle wrist shadow & knuckle highlight
+        sctx.fillStyle = '#9e603e';
+        sctx.fillRect(0, 14, 16, 2);
+        sctx.fillStyle = '#dca280';
+        sctx.fillRect(3, 2, 10, 2);
+      }
+      this.steveArmTexture = new THREE.CanvasTexture(skinCanvas);
+      this.steveArmTexture.magFilter = THREE.NearestFilter;
+      this.steveArmTexture.minFilter = THREE.NearestFilter;
+      this.steveArmTexture.colorSpace = THREE.SRGBColorSpace;
+      this.steveArmTexture.needsUpdate = true;
+
+      // Steve cyan shirt sleeve cuff texture (16x16 pixel-art fabric)
+      const sleeveCanvas = document.createElement('canvas');
+      sleeveCanvas.width = 16;
+      sleeveCanvas.height = 16;
+      const cctx = sleeveCanvas.getContext('2d');
+      if (cctx) {
+        cctx.fillStyle = '#009ea0';
+        cctx.fillRect(0, 0, 16, 16);
+        const fabricShades = ['#00888a', '#12b4b6', '#007476'];
+        for (let py = 0; py < 16; py++) {
+          for (let px = 0; px < 16; px++) {
+            if (((px * 29 + py * 13) & 3) === 0) {
+              cctx.fillStyle = fabricShades[(px + py) % fabricShades.length];
+              cctx.fillRect(px, py, 1, 1);
+            }
+          }
+        }
+        // Crisp cuff trim border
+        cctx.fillStyle = '#00686a';
+        cctx.fillRect(0, 0, 16, 2);
+        cctx.fillStyle = '#1cc2c4';
+        cctx.fillRect(0, 2, 16, 1);
+      }
+      this.steveSleeveTexture = new THREE.CanvasTexture(sleeveCanvas);
+      this.steveSleeveTexture.magFilter = THREE.NearestFilter;
+      this.steveSleeveTexture.minFilter = THREE.NearestFilter;
+      this.steveSleeveTexture.colorSpace = THREE.SRGBColorSpace;
+      this.steveSleeveTexture.needsUpdate = true;
+
+      this.steveArmMat = new THREE.MeshStandardMaterial({
+        map: this.steveArmTexture,
+        roughness: 0.8,
+        metalness: 0.02
+      });
+      this.steveSleeveMat = new THREE.MeshStandardMaterial({
+        map: this.steveSleeveTexture,
+        roughness: 0.72,
+        metalness: 0.02
+      });
+    } else {
+      this.steveArmMat = new THREE.MeshStandardMaterial({ color: 0xc68966, roughness: 0.8 });
+      this.steveSleeveMat = new THREE.MeshStandardMaterial({ color: 0x009ea0, roughness: 0.72 });
+    }
+
+    return { armMat: this.steveArmMat, sleeveMat: this.steveSleeveMat };
+  }
+
+  private createSubUVBoxGeometry(
+    width: number,
+    height: number,
+    depth: number,
+    tileIndex: number,
+    uMinFrac: number,
+    vMinFrac: number,
+    uMaxFrac: number,
+    vMaxFrac: number
+  ): THREE.BoxGeometry {
+    const geo = new THREE.BoxGeometry(width, height, depth);
+    const uvAttr = geo.getAttribute('uv');
+    if (uvAttr) {
+      const [tileU0, tileV0, tileU1, tileV1] = TextureAtlas.getUV(tileIndex);
+      const subU0 = tileU0 + (tileU1 - tileU0) * uMinFrac;
+      const subU1 = tileU0 + (tileU1 - tileU0) * uMaxFrac;
+      const subV0 = tileV0 + (tileV1 - tileV0) * vMinFrac;
+      const subV1 = tileV0 + (tileV1 - tileV0) * vMaxFrac;
+      for (let i = 0; i < uvAttr.count; i++) {
+        const u = uvAttr.getX(i);
+        const v = uvAttr.getY(i);
+        uvAttr.setXY(i, subU0 + u * (subU1 - subU0), subV0 + v * (subV1 - subV0));
+      }
+      uvAttr.needsUpdate = true;
+    }
+    return geo;
+  }
+
+  private buildExtrudedBlockTileGeometry(tileIndex: number): THREE.BufferGeometry | null {
+    const image = this.atlas?.texture?.image as HTMLCanvasElement | undefined;
+    if (!image || typeof image.getContext !== 'function') {
+      return null;
+    }
+    const ctx = image.getContext('2d');
+    if (!ctx) return null;
+
+    const T = TextureAtlas.TILE_SIZE;
+    const ox = (tileIndex % TextureAtlas.TILES_PER_ROW) * T;
+    const oy = Math.floor(tileIndex / TextureAtlas.TILES_PER_ROW) * T;
+    const imgData = ctx.getImageData(ox, oy, T, T).data;
+
+    const gridSize = 16;
+    const grid = new Uint8ClampedArray(gridSize * gridSize * 4);
+    for (let gy = 0; gy < gridSize; gy++) {
+      for (let gx = 0; gx < gridSize; gx++) {
+        // Pick most-opaque texel in the 2x2 block so thin stems/petals remain crisp
+        let bestAlpha = -1;
+        let bestR = 0;
+        let bestG = 0;
+        let bestB = 0;
+        for (let sy = 0; sy < 2; sy++) {
+          for (let sx = 0; sx < 2; sx++) {
+            const tx = gx * 2 + sx;
+            const ty = gy * 2 + sy;
+            const si = (ty * T + tx) * 4;
+            const a = imgData[si + 3];
+            if (a > bestAlpha) {
+              bestAlpha = a;
+              bestR = imgData[si];
+              bestG = imgData[si + 1];
+              bestB = imgData[si + 2];
+            }
+          }
+        }
+        const di = (gy * gridSize + gx) * 4;
+        grid[di] = bestR;
+        grid[di + 1] = bestG;
+        grid[di + 2] = bestB;
+        grid[di + 3] = Math.max(0, bestAlpha);
+      }
+    }
+
+    const positions: number[] = [];
+    const normals: number[] = [];
+    const colors: number[] = [];
+    const indices: number[] = [];
+
+    const pixelSize = 1.0 / gridSize;
+    const depth = pixelSize * 1.1;
+    const halfDepth = depth * 0.5;
+    let vOffset = 0;
+
+    const isOpaque = (px: number, py: number): boolean => {
+      if (px < 0 || px >= gridSize || py < 0 || py >= gridSize) return false;
+      return grid[(py * gridSize + px) * 4 + 3] > 20;
+    };
+
+    const pushFace = (
+      corners: [number, number, number][],
+      norm: [number, number, number],
+      r: number,
+      g: number,
+      b: number,
+      shade: number
+    ) => {
+      for (const c of corners) {
+        positions.push(c[0], c[1], c[2]);
+        normals.push(norm[0], norm[1], norm[2]);
+        colors.push(r * shade, g * shade, b * shade);
+      }
+      indices.push(
+        vOffset, vOffset + 1, vOffset + 2,
+        vOffset, vOffset + 2, vOffset + 3
+      );
+      vOffset += 4;
+    };
+
+    const tmpCol = new THREE.Color();
+    for (let py = 0; py < gridSize; py++) {
+      for (let px = 0; px < gridSize; px++) {
+        const si = (py * gridSize + px) * 4;
+        if (grid[si + 3] <= 20) continue;
+
+        tmpCol.setRGB(grid[si] / 255, grid[si + 1] / 255, grid[si + 2] / 255, THREE.SRGBColorSpace);
+        const r = tmpCol.r;
+        const g = tmpCol.g;
+        const b = tmpCol.b;
+
+        const x0 = (px - gridSize * 0.5) * pixelSize;
+        const x1 = x0 + pixelSize;
+        const y1 = (gridSize * 0.5 - py) * pixelSize;
+        const y0 = y1 - pixelSize;
+        const z0 = -halfDepth;
+        const z1 = halfDepth;
+
+        pushFace([[x0, y0, z1], [x1, y0, z1], [x1, y1, z1], [x0, y1, z1]], [0, 0, 1], r, g, b, 1.0);
+        pushFace([[x1, y0, z0], [x0, y0, z0], [x0, y1, z0], [x1, y1, z0]], [0, 0, -1], r, g, b, 0.92);
+
+        if (!isOpaque(px - 1, py)) {
+          pushFace([[x0, y0, z0], [x0, y0, z1], [x0, y1, z1], [x0, y1, z0]], [-1, 0, 0], r, g, b, 0.78);
+        }
+        if (!isOpaque(px + 1, py)) {
+          pushFace([[x1, y0, z1], [x1, y0, z0], [x1, y1, z0], [x1, y1, z1]], [1, 0, 0], r, g, b, 0.78);
+        }
+        if (!isOpaque(px, py - 1)) {
+          pushFace([[x0, y1, z1], [x1, y1, z1], [x1, y1, z0], [x0, y1, z0]], [0, 1, 0], r, g, b, 0.95);
+        }
+        if (!isOpaque(px, py + 1)) {
+          pushFace([[x0, y0, z0], [x1, y0, z0], [x1, y0, z1], [x0, y0, z1]], [0, -1, 0], r, g, b, 0.68);
+        }
+      }
+    }
+
+    if (positions.length === 0) return null;
+
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+    geo.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));
+    geo.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+    geo.setIndex(indices);
+    geo.computeBoundingBox();
+    geo.computeBoundingSphere();
+    return geo;
+  }
+
   private disposeHeldMesh() {
     if (!this.heldItemMesh) return;
     this.handContainer.remove(this.heldItemMesh);
@@ -1147,6 +1422,11 @@ export class Player {
       this.heldExtrudedMat,
       this.heldEnchantedMat
     ]);
+    if (this.steveArmMat) sharedMats.add(this.steveArmMat);
+    if (this.steveSleeveMat) sharedMats.add(this.steveSleeveMat);
+    if (this.heldTorchStickMat) sharedMats.add(this.heldTorchStickMat);
+    if (this.heldTorchHeadMat) sharedMats.add(this.heldTorchHeadMat);
+
     this.heldItemMesh.traverse((child) => {
       if ((child as THREE.Mesh).isMesh) {
         const mesh = child as THREE.Mesh;
@@ -1184,45 +1464,40 @@ export class Player {
     // Properly dispose old mesh geometries & non-shared materials
     this.disposeHeldMesh();
 
-    // Toggle dynamic hand-held lighting (Torch, Glowstone, Sea Lantern, Lava, Campfire, Lantern)
+    // Modulate dynamic hand-held lighting intensity only (never toggle .visible to prevent GLSL recompile)
     if (this.handTorchLight) {
+      this.handTorchLight.visible = true;
+      let isGlowing = false;
       if (itemId === Block.TORCH || itemId === Block.LANTERN || itemId === Block.CAMPFIRE) {
         this.handTorchLight.color.setHex(0xffaa44);
-        this.handTorchLight.intensity = 1.8;
         this.handTorchLight.distance = 18;
-        this.handTorchLight.visible = true;
+        isGlowing = true;
       } else if (itemId === Block.GLOWSTONE) {
         this.handTorchLight.color.setHex(0xffea55);
-        this.handTorchLight.intensity = 2.0;
         this.handTorchLight.distance = 20;
-        this.handTorchLight.visible = true;
+        isGlowing = true;
       } else if (itemId === Block.SEA_LANTERN) {
         this.handTorchLight.color.setHex(0x88eeff);
-        this.handTorchLight.intensity = 2.0;
         this.handTorchLight.distance = 20;
-        this.handTorchLight.visible = true;
+        isGlowing = true;
       } else if (itemId === Block.LAVA || itemId === ItemId.LAVA_BUCKET) {
         this.handTorchLight.color.setHex(0xff5511);
-        this.handTorchLight.intensity = 2.2;
         this.handTorchLight.distance = 18;
-        this.handTorchLight.visible = true;
-      } else {
-        this.handTorchLight.visible = false;
+        isGlowing = true;
       }
+      this.handTorchLight.intensity = isGlowing ? 1.4 : 0;
     }
 
     if (itemId === Block.AIR || itemId === 0) {
-      // Empty Steve arm
+      // Textured Empty Steve arm with pixel-art skin & sleeve cuff
+      const { armMat, sleeveMat } = this.getSteveArmMaterials();
       const armGroup = new THREE.Group();
       const armGeo = new THREE.BoxGeometry(0.12, 0.35, 0.12);
-      const armMat = new THREE.MeshLambertMaterial({ color: 0xc68642 });
       const arm = new THREE.Mesh(armGeo, armMat);
       arm.position.set(0, -0.05, 0);
       armGroup.add(arm);
 
-      // Sleeve cuff
-      const sleeveGeo = new THREE.BoxGeometry(0.125, 0.12, 0.125);
-      const sleeveMat = new THREE.MeshLambertMaterial({ color: 0x007f99 });
+      const sleeveGeo = new THREE.BoxGeometry(0.126, 0.12, 0.126);
       const sleeve = new THREE.Mesh(sleeveGeo, sleeveMat);
       sleeve.position.set(0, -0.16, 0);
       armGroup.add(sleeve);
@@ -1233,23 +1508,51 @@ export class Player {
       return;
     }
 
-    // Torch 3D model
+    // Atlas-textured 3D Torch model
     if (itemId === Block.TORCH) {
       const torchGroup = new THREE.Group();
-      const stickGeo = new THREE.BoxGeometry(0.034, 0.26, 0.034);
-      const stickMat = new THREE.MeshLambertMaterial({ color: 0x6e4e2a });
-      const stick = new THREE.Mesh(stickGeo, stickMat);
+      if (!this.heldTorchStickMat) {
+        this.heldTorchStickMat = new THREE.MeshStandardMaterial({
+          map: this.atlas.texture,
+          roughness: 0.78,
+          metalness: 0.02
+        });
+      }
+      if (!this.heldTorchHeadMat) {
+        this.heldTorchHeadMat = new THREE.MeshStandardMaterial({
+          map: this.atlas.texture,
+          emissiveMap: this.atlas.emissiveTexture,
+          emissive: new THREE.Color(0xffaa33),
+          emissiveIntensity: 1.5,
+          roughness: 0.15
+        });
+      }
+
+      const stickGeo = this.createSubUVBoxGeometry(
+        0.034,
+        0.26,
+        0.034,
+        TextureIndex.TORCH,
+        14 / 32,
+        0 / 32,
+        18 / 32,
+        20 / 32
+      );
+      const stick = new THREE.Mesh(stickGeo, this.heldTorchStickMat);
       stick.position.y = -0.02;
       torchGroup.add(stick);
 
-      const headGeo = new THREE.BoxGeometry(0.042, 0.065, 0.042);
-      const headMat = new THREE.MeshStandardMaterial({
-        color: 0xffcc33,
-        emissive: 0xff8800,
-        emissiveIntensity: 1.8,
-        roughness: 0.1
-      });
-      const head = new THREE.Mesh(headGeo, headMat);
+      const headGeo = this.createSubUVBoxGeometry(
+        0.042,
+        0.065,
+        0.042,
+        TextureIndex.TORCH,
+        14 / 32,
+        20 / 32,
+        18 / 32,
+        28 / 32
+      );
+      const head = new THREE.Mesh(headGeo, this.heldTorchHeadMat);
       head.position.y = 0.12;
       torchGroup.add(head);
 
@@ -1260,7 +1563,21 @@ export class Player {
     }
 
     // 3D Pixel-Extruded Non-Block Items (Tools, Swords, Bows, Potions, Buckets, Food, Gems, Armor, Boats, Minecarts)
-    const extrudedGeo = this.atlas.buildExtrudedItemGeometry(itemId);
+    // and flat/cross-plant/torch/lantern blocks with valid atlas tiles
+    const blockDef = BLOCK_DEFS[itemId];
+    const isFlatOrPlantBlock = Boolean(
+      blockDef &&
+      (blockDef.renderShape === 'cross' ||
+        blockDef.renderShape === 'flat' ||
+        blockDef.renderShape === 'torch' ||
+        blockDef.renderShape === 'lantern')
+    );
+
+    let extrudedGeo = this.atlas.buildExtrudedItemGeometry(itemId);
+    if (!extrudedGeo && isFlatOrPlantBlock && blockDef && blockDef.textures[0] !== undefined) {
+      extrudedGeo = this.buildExtrudedBlockTileGeometry(blockDef.textures[0]);
+    }
+
     if (extrudedGeo) {
       const mat = isEnchanted ? this.heldEnchantedMat : this.heldExtrudedMat;
       const mesh = new THREE.Mesh(extrudedGeo, mat);
@@ -1286,7 +1603,6 @@ export class Player {
     }
 
     // Standard 3D Voxel Block (Grass, Stone, Wood, Planks, TNT, etc.)
-    const blockDef = BLOCK_DEFS[itemId];
     if (blockDef) {
       const blockGeo = this.createVoxelBlockGeometry(itemId);
       let mat: THREE.Material = this.world.terrainMaterial;
@@ -1330,8 +1646,8 @@ export class Player {
       }
     }
 
-    // Decay look-inertia sway smoothly back to center
-    const swayDecay = Math.min(1.0, dt * 12.0);
+    // Frame-rate-independent exponential decay for look-inertia sway
+    const swayDecay = 1 - Math.exp(-12.0 * dt);
     this.swayX = THREE.MathUtils.lerp(this.swayX, 0, swayDecay);
     this.swayY = THREE.MathUtils.lerp(this.swayY, 0, swayDecay);
 
@@ -1385,29 +1701,37 @@ export class Player {
    * Spawns authentic white dust cloud particles at Steve's feet while sprinting
    */
   private spawnSprintDustParticles(moveDir: THREE.Vector3) {
-    if (!this.world?.scene || typeof document === 'undefined') return;
-
     const count = 2;
     for (let i = 0; i < count; i++) {
-      const pGeo = new THREE.BoxGeometry(0.07, 0.07, 0.07);
-      const pMat = new THREE.MeshBasicMaterial({
-        color: 0xffffff,
-        transparent: true,
-        opacity: 0.75,
-        depthWrite: false
-      });
-      const pMesh = new THREE.Mesh(pGeo, pMat);
-
       const px = this.position.x + (Math.random() - 0.5) * 0.35;
       const py = this.position.y + 0.04 + Math.random() * 0.05;
       const pz = this.position.z + (Math.random() - 0.5) * 0.35;
-      pMesh.position.set(px, py, pz);
-
-      this.sprintParticleGroup.add(pMesh);
-
       const vx = -moveDir.x * 0.7 + (Math.random() - 0.5) * 0.4;
       const vy = 0.35 + Math.random() * 0.45;
       const vz = -moveDir.z * 0.7 + (Math.random() - 0.5) * 0.4;
+
+      if (this.onSpawnSprintParticle) {
+        this.onSpawnSprintParticle(px, py, pz, vx, vy, vz);
+        continue;
+      }
+
+      if (!this.world?.scene || typeof document === 'undefined') continue;
+
+      if (!this.sharedSprintParticleGeo) {
+        this.sharedSprintParticleGeo = new THREE.BoxGeometry(0.07, 0.07, 0.07);
+      }
+      if (!this.sharedSprintParticleMat) {
+        this.sharedSprintParticleMat = new THREE.MeshBasicMaterial({
+          color: 0xffffff,
+          transparent: true,
+          opacity: 0.65,
+          depthWrite: false
+        });
+      }
+
+      const pMesh = new THREE.Mesh(this.sharedSprintParticleGeo, this.sharedSprintParticleMat);
+      pMesh.position.set(px, py, pz);
+      this.sprintParticleGroup.add(pMesh);
 
       this.sprintParticles.push({
         mesh: pMesh,
@@ -1431,10 +1755,14 @@ export class Player {
 
       if (p.age >= p.maxAge) {
         this.sprintParticleGroup.remove(p.mesh);
-        p.mesh.geometry.dispose();
+        if (p.mesh.geometry && p.mesh.geometry !== this.sharedSprintParticleGeo) {
+          p.mesh.geometry.dispose();
+        }
         if (Array.isArray(p.mesh.material)) {
-          p.mesh.material.forEach(m => m.dispose());
-        } else {
+          p.mesh.material.forEach(m => {
+            if (m !== this.sharedSprintParticleMat) m.dispose();
+          });
+        } else if (p.mesh.material && p.mesh.material !== this.sharedSprintParticleMat) {
           p.mesh.material.dispose();
         }
         this.sprintParticles.splice(i, 1);
@@ -1450,11 +1778,6 @@ export class Player {
       const lifeRatio = 1 - progress;
       const scale = p.initialScale * (0.3 + 0.7 * lifeRatio);
       p.mesh.scale.set(scale, scale, scale);
-
-      const mat = p.mesh.material as THREE.MeshBasicMaterial;
-      if (mat) {
-        mat.opacity = 0.75 * lifeRatio;
-      }
     }
   }
 
@@ -1462,6 +1785,14 @@ export class Player {
     this.disposeHeldMesh();
     this.heldExtrudedMat.dispose();
     this.heldEnchantedMat.dispose();
+    this.steveArmMat?.dispose();
+    this.steveSleeveMat?.dispose();
+    this.steveArmTexture?.dispose();
+    this.steveSleeveTexture?.dispose();
+    this.heldTorchStickMat?.dispose();
+    this.heldTorchHeadMat?.dispose();
+    this.sharedSprintParticleGeo?.dispose();
+    this.sharedSprintParticleMat?.dispose();
     this.playerModel.dispose();
     this.world.scene.remove(this.playerModel.group);
     this.world.scene.remove(this.sprintParticleGroup);

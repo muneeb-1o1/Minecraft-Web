@@ -10,10 +10,14 @@ export class PauseMenu {
   private gamemodeBtn: HTMLElement;
   private saveProgressBtn: HTMLButtonElement | null;
   private saveQuitBtn: HTMLButtonElement | null;
+  private pauseFullscreenBtn: HTMLButtonElement | null;
+  private pauseRotateBtn: HTMLButtonElement | null;
 
   public onResume?: () => void;
   public onSaveWorld?: () => Promise<void> | void;
   public onQuitToTitle?: () => void;
+  public onToggleFullscreen?: () => void;
+  public onToggleOrientation?: () => void;
 
   constructor(player: Player, sounds: SoundManager) {
     this.player = player;
@@ -23,8 +27,28 @@ export class PauseMenu {
     this.gamemodeBtn = document.getElementById('switch-gamemode-btn')!;
     this.saveProgressBtn = document.getElementById('save-progress-btn') as HTMLButtonElement | null;
     this.saveQuitBtn = document.getElementById('save-quit-btn') as HTMLButtonElement | null;
+    this.pauseFullscreenBtn = document.getElementById('pause-fullscreen-btn') as HTMLButtonElement | null;
+    this.pauseRotateBtn = document.getElementById('pause-rotate-btn') as HTMLButtonElement | null;
 
     this.initButtons();
+  }
+
+  public syncFullscreenState(active: boolean) {
+    if (!this.pauseFullscreenBtn) {
+      this.pauseFullscreenBtn = document.getElementById('pause-fullscreen-btn') as HTMLButtonElement | null;
+    }
+    if (!this.pauseFullscreenBtn) return;
+    this.pauseFullscreenBtn.classList.toggle('active', active);
+    this.pauseFullscreenBtn.textContent = `Fullscreen: ${active ? 'ON' : 'OFF'}`;
+  }
+
+  public syncOrientationState(locked: boolean) {
+    if (!this.pauseRotateBtn) {
+      this.pauseRotateBtn = document.getElementById('pause-rotate-btn') as HTMLButtonElement | null;
+    }
+    if (!this.pauseRotateBtn) return;
+    this.pauseRotateBtn.classList.toggle('active', locked);
+    this.pauseRotateBtn.textContent = locked ? 'View: Landscape' : 'Rotate View';
   }
 
   private initButtons() {
@@ -52,6 +76,23 @@ export class PauseMenu {
       this.sounds.playClick();
       document.getElementById('controls-screen')?.classList.remove('hidden');
     });
+
+    // Fullscreen & Rotate buttons
+    this.pauseFullscreenBtn?.addEventListener('click', () => {
+      this.sounds.playClick();
+      this.onToggleFullscreen?.();
+    });
+
+    this.pauseRotateBtn?.addEventListener('click', () => {
+      this.sounds.playClick();
+      this.onToggleOrientation?.();
+    });
+
+    if (typeof document !== 'undefined') {
+      document.addEventListener('fullscreenchange', () => {
+        this.syncFullscreenState(!!document.fullscreenElement);
+      });
+    }
 
     // Switch gamemode
     this.gamemodeBtn.addEventListener('click', () => {
@@ -107,6 +148,9 @@ export class PauseMenu {
     this.isPaused = true;
     this.player.controls.unlockPointer();
     this.gamemodeBtn.textContent = `Gamemode: ${this.player.gameMode === 'creative' ? 'Creative' : 'Survival'}`;
+    if (typeof document !== 'undefined') {
+      this.syncFullscreenState(!!document.fullscreenElement);
+    }
     this.pauseMenuEl.classList.remove('hidden');
   }
 

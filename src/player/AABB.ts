@@ -115,11 +115,17 @@ export class AABB {
       if (box.min.x < b.max.x - eps && box.max.x > b.min.x + eps &&
           box.min.z < b.max.z - eps && box.max.z > b.min.z + eps) {
         if (dy > 0 && box.max.y <= b.min.y + eps && box.max.y + dy > b.min.y) {
-          dy = b.min.y - box.max.y;
-          hitCeiling = true;
-        } else if (dy <= 0 && box.min.y >= b.max.y - 0.05 && box.min.y + dy <= b.max.y) {
-          dy = b.max.y - box.min.y;
-          onGround = true;
+          const candidate = b.min.y - box.max.y;
+          if (candidate < dy) {
+            dy = candidate;
+            hitCeiling = true;
+          }
+        } else if (dy <= 0 && box.min.y >= b.max.y - 0.08 && box.min.y + dy <= b.max.y + eps) {
+          const candidate = b.max.y - box.min.y;
+          if (candidate >= dy) {
+            dy = candidate;
+            onGround = true;
+          }
         }
       }
     }
@@ -246,7 +252,7 @@ export class AABB {
             const b = AABB.stepBlockPool[i];
             if (stepBox.min.x < b.max.x - eps && stepBox.max.x > b.min.x + eps &&
                 stepBox.min.z < b.max.z - eps && stepBox.max.z > b.min.z + eps) {
-              if (stepBox.min.y >= b.max.y - 0.05 && stepBox.min.y + dropDy <= b.max.y) {
+              if (stepBox.min.y >= b.max.y - 0.08 && stepBox.min.y + dropDy <= b.max.y + eps) {
                 const candidate = b.max.y - stepBox.min.y;
                 if (candidate > dropDy) {
                   dropDy = candidate;

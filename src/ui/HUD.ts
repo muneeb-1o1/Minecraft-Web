@@ -24,13 +24,30 @@ const HUNGER_SVG_EMPTY = `<span class="stat-icon-svg"><svg viewBox="0 0 9 9" ari
 const AIR_SVG_FULL = `<span class="stat-icon-svg"><svg viewBox="0 0 9 9" aria-hidden="true"><path fill="#0b3a66" d="M2 0h5v1h1v1h1v5H8v1H7v1H2V8H1V7H0V2h1V1h1V0z"/><path fill="#3bb7ff" d="M2 1h5v1h1v5H7v1H2V7H1V2h1V1z"/><rect x="2" y="2" width="2" height="2" fill="#d9f6ff"/><rect x="5" y="5" width="1" height="1" fill="#8ce0ff"/></svg></span>`;
 const AIR_SVG_POPPED = `<span class="stat-icon-svg"><svg viewBox="0 0 9 9" aria-hidden="true"><rect x="2" y="1" width="1" height="1" fill="#8ce0ff"/><rect x="6" y="1" width="1" height="1" fill="#8ce0ff"/><rect x="1" y="4" width="1" height="1" fill="#8ce0ff"/><rect x="7" y="4" width="1" height="1" fill="#8ce0ff"/><rect x="3" y="7" width="1" height="1" fill="#8ce0ff"/><rect x="5" y="7" width="1" height="1" fill="#8ce0ff"/></svg></span>`;
 
+interface HotbarSlotCache {
+  el: HTMLElement;
+  img: HTMLImageElement;
+  countSpan: HTMLSpanElement;
+  durContainer: HTMLDivElement;
+  durFill: HTMLDivElement;
+  signature: string;
+  itemId: number;
+  active: boolean;
+  enchanted: boolean;
+}
+
 export class HUD {
   public player: Player;
   public inventory: Inventory;
   public atlas: TextureAtlas;
 
+  public onDropItem?: () => void;
+  public onToggleFullscreen?: () => void;
+  public onToggleOrientation?: () => void;
+
   private hudElement: HTMLElement;
   private hotbarSlots: HTMLElement[] = [];
+  private slotCaches: HotbarSlotCache[] = [];
   private itemLabel: HTMLElement;
   private heldItemNameEl: HTMLElement | null;
   private armorBar: HTMLElement;
@@ -43,10 +60,22 @@ export class HUD {
   private xpLevelEl: HTMLElement | null;
   private photoModeToastEl: HTMLElement | null;
   private fpsPillEl: HTMLElement | null;
+  private touchFullscreenBtn: HTMLElement | null = null;
+  private touchRotateBtn: HTMLElement | null = null;
 
   private itemLabelTimer: number | null = null;
   private lastSelectedSlot: number = -1;
   private hudVisible: boolean = true;
+
+  // Status bar caches to prevent 60Hz DOM churn
+  private lastGameMode: string = '';
+  private lastArmorDefense: number = -1;
+  private lastHealth: number = -1;
+  private lastHunger: number = -1;
+  private lastAirBubbles: number = -1;
+  private lastAirVisible: boolean = false;
+  private lastXpPct: string = '';
+  private lastLevel: string = '';
 
   constructor(player: Player, inventory: Inventory, atlas: TextureAtlas) {
     this.player = player;
@@ -68,6 +97,7 @@ export class HUD {
     this.fpsPillEl = document.getElementById('fps-pill');
 
     this.initHotbar();
+    this.initTouchQuickButtons();
     this.inventory.onChange = () => this.updateHotbar();
   }
 
@@ -102,6 +132,48 @@ export class HUD {
     this.fpsPillEl?.classList.toggle('hidden', !visible);
   }
 
+  public syncFullscreenState(active: boolean) {
+    if (!this.touchFullscreenBtn) {
+      this.touchFullscreenBtn = document.getElementById('touch-fullscreen-btn');
+    }
+    this.touchFullscreenBtn?.classList.toggle('active', active);
+  }
+
+  public syncOrientationState(locked: boolean) {
+    if (!this.touchRotateBtn) {
+      this.touchRotateBtn = document.getElementById('touch-rotate-btn');
+    }
+    this.touchRotateBtn?.classList.toggle('active', locked);
+  }
+
+  private initTouchQuickButtons() {
+    const bindAction = (id: string, getCb: () => (() => void) | undefined) => {
+      const btn = document.getElementById(id);
+      if (!btn) return;
+      let lastTouchTs = 0;
+
+      btn.addEventListener('touchstart', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        lastTouchTs = performance.now();
+        getCb()?.();
+      }, { passive: false });
+
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        if (performance.now() - lastTouchTs < 400) return;
+        getCb()?.();
+      });
+    };
+
+    this.touchFullscreenBtn = document.getElementById('touch-fullscreen-btn');
+    this.touchRotateBtn = document.getElementById('touch-rotate-btn');
+
+    bindAction('touch-drop-btn', () => this.onDropItem);
+    bindAction('touch-fullscreen-btn', () => this.onToggleFullscreen);
+    bindAction('touch-rotate-btn', () => this.onToggleOrientation);
+  }
+
   private isStackEnchanted(stack: EnchantableStack | null | undefined): boolean {
     if (!stack) return false;
     return Boolean(
@@ -114,8 +186,43 @@ export class HUD {
   private initHotbar() {
     const slots = document.querySelectorAll('.hotbar-slot');
     this.hotbarSlots = Array.from(slots) as HTMLElement[];
+    this.slotCaches = [];
 
     this.hotbarSlots.forEach((slot, idx) => {
+      slot.innerHTML = '';
+
+      const img = document.createElement('img');
+      img.className = 'slot-icon';
+      img.style.display = 'none';
+
+      const countSpan = document.createElement('span');
+      countSpan.className = 'slot-count';
+      countSpan.style.display = 'none';
+
+      const durContainer = document.createElement('div');
+      durContainer.className = 'durability-bar-container';
+      durContainer.style.display = 'none';
+
+      const durFill = document.createElement('div');
+      durFill.className = 'durability-bar-fill';
+      durContainer.appendChild(durFill);
+
+      slot.appendChild(img);
+      slot.appendChild(countSpan);
+      slot.appendChild(durContainer);
+
+      this.slotCaches.push({
+        el: slot,
+        img,
+        countSpan,
+        durContainer,
+        durFill,
+        signature: '__uninit__',
+        itemId: -1,
+        active: slot.classList.contains('active'),
+        enchanted: false
+      });
+
       let lastTouchSelectAt = 0;
       slot.addEventListener('touchstart', (e) => {
         e.stopPropagation();
@@ -139,50 +246,73 @@ export class HUD {
     const selectedIdx = this.inventory.getSelectedSlot();
 
     for (let i = 0; i < 9; i++) {
-      const slotEl = this.hotbarSlots[i];
-      if (!slotEl) continue;
+      const cache = this.slotCaches[i];
+      if (!cache) continue;
 
-      if (i === selectedIdx) {
-        slotEl.classList.add('active');
-      } else {
-        slotEl.classList.remove('active');
+      const isActive = i === selectedIdx;
+      if (isActive !== cache.active) {
+        cache.active = isActive;
+        cache.el.classList.toggle('active', isActive);
       }
 
-      slotEl.innerHTML = '';
-      slotEl.classList.remove('enchanted-glow');
       const stack = this.inventory.getSlot(i);
-      if (stack) {
-        const iconUrl = this.atlas.getItemIconDataUrl(stack.id);
-        const img = document.createElement('img');
-        img.className = 'slot-icon';
-        img.src = iconUrl;
-        img.alt = getItemName(stack.id);
-        slotEl.appendChild(img);
-
-        if (stack.count > 1) {
-          const countSpan = document.createElement('span');
-          countSpan.className = 'slot-count';
-          countSpan.textContent = stack.count.toString();
-          slotEl.appendChild(countSpan);
+      if (!stack) {
+        if (cache.signature !== '') {
+          cache.signature = '';
+          cache.itemId = -1;
+          cache.img.style.display = 'none';
+          cache.img.removeAttribute('src');
+          cache.img.alt = '';
+          cache.countSpan.style.display = 'none';
+          cache.durContainer.style.display = 'none';
+          if (cache.enchanted) {
+            cache.enchanted = false;
+            cache.el.classList.remove('enchanted-glow');
+          }
         }
+        continue;
+      }
 
-        if (stack.durability !== undefined && stack.maxDurability !== undefined && stack.durability < stack.maxDurability) {
-          const durPercent = Math.max(0, Math.min(1, stack.durability / stack.maxDurability));
-          const durBarContainer = document.createElement('div');
-          durBarContainer.className = 'durability-bar-container';
-          const durBarFill = document.createElement('div');
-          durBarFill.className = 'durability-bar-fill';
-          durBarFill.style.width = `${durPercent * 100}%`;
-          if (durPercent > 0.5) durBarFill.style.backgroundColor = '#55ff55';
-          else if (durPercent > 0.2) durBarFill.style.backgroundColor = '#ffff55';
-          else durBarFill.style.backgroundColor = '#ff5555';
-          durBarContainer.appendChild(durBarFill);
-          slotEl.appendChild(durBarContainer);
-        }
+      const enchanted = this.isStackEnchanted(stack as EnchantableStack);
+      const hasDur =
+        stack.durability !== undefined &&
+        stack.maxDurability !== undefined &&
+        stack.durability < stack.maxDurability;
+      const durPct = hasDur
+        ? Math.round(Math.max(0, Math.min(1, stack.durability! / stack.maxDurability!)) * 100)
+        : -1;
+      const sig = `${stack.id}|${stack.count}|${durPct}|${enchanted ? 1 : 0}`;
 
-        if (this.isStackEnchanted(stack as EnchantableStack)) {
-          slotEl.classList.add('enchanted-glow');
-        }
+      if (sig === cache.signature) continue;
+      cache.signature = sig;
+
+      if (cache.itemId !== stack.id) {
+        cache.itemId = stack.id;
+        cache.img.src = this.atlas.getItemIconDataUrl(stack.id);
+        cache.img.alt = getItemName(stack.id);
+      }
+      cache.img.style.display = '';
+
+      if (stack.count > 1) {
+        cache.countSpan.textContent = stack.count.toString();
+        cache.countSpan.style.display = '';
+      } else {
+        cache.countSpan.style.display = 'none';
+      }
+
+      if (durPct >= 0) {
+        cache.durContainer.style.display = '';
+        cache.durFill.style.width = `${durPct}%`;
+        if (durPct > 50) cache.durFill.style.backgroundColor = '#55ff55';
+        else if (durPct > 20) cache.durFill.style.backgroundColor = '#ffff55';
+        else cache.durFill.style.backgroundColor = '#ff5555';
+      } else {
+        cache.durContainer.style.display = 'none';
+      }
+
+      if (enchanted !== cache.enchanted) {
+        cache.enchanted = enchanted;
+        cache.el.classList.toggle('enchanted-glow', enchanted);
       }
     }
 
@@ -232,85 +362,115 @@ export class HUD {
     this.updateHotbar();
   }
 
-  // Render 10 pixel-art SVG hearts, armor shields, drumsticks, and oxygen bubbles
+  // Render 10 pixel-art SVG hearts, armor shields, drumsticks, and oxygen bubbles (cached)
   private updateStatusBars() {
     if (this.player.gameMode === 'creative') {
-      this.armorBar.classList.add('hidden');
-      this.healthBar.innerHTML = '';
-      this.hungerBar.innerHTML = '';
-      this.airBar.classList.add('hidden');
+      if (this.lastGameMode !== 'creative') {
+        this.lastGameMode = 'creative';
+        this.armorBar.classList.add('hidden');
+        this.healthBar.innerHTML = '';
+        this.hungerBar.innerHTML = '';
+        this.airBar.classList.add('hidden');
+        this.lastArmorDefense = -1;
+        this.lastHealth = -1;
+        this.lastHunger = -1;
+        this.lastAirBubbles = -1;
+        this.lastAirVisible = false;
+      }
       return;
     }
 
+    this.lastGameMode = this.player.gameMode;
+
     // Armor: 20 points (10 shields)
     const armorDefense = this.inventory.getArmorDefense();
-    if (armorDefense > 0) {
-      this.armorBar.classList.remove('hidden');
-      let armorHtml = '';
-      for (let i = 0; i < 10; i++) {
-        const val = i * 2;
-        if (armorDefense <= val) {
-          armorHtml += ARMOR_SVG_EMPTY;
-        } else if (armorDefense === val + 1) {
-          armorHtml += ARMOR_SVG_HALF;
-        } else {
-          armorHtml += ARMOR_SVG_FULL;
+    if (armorDefense !== this.lastArmorDefense) {
+      this.lastArmorDefense = armorDefense;
+      if (armorDefense > 0) {
+        this.armorBar.classList.remove('hidden');
+        let armorHtml = '';
+        for (let i = 0; i < 10; i++) {
+          const val = i * 2;
+          if (armorDefense <= val) {
+            armorHtml += ARMOR_SVG_EMPTY;
+          } else if (armorDefense === val + 1) {
+            armorHtml += ARMOR_SVG_HALF;
+          } else {
+            armorHtml += ARMOR_SVG_FULL;
+          }
         }
+        this.armorBar.innerHTML = armorHtml;
+      } else {
+        this.armorBar.classList.add('hidden');
       }
-      this.armorBar.innerHTML = armorHtml;
-    } else {
-      this.armorBar.classList.add('hidden');
     }
 
     // Health: 20 points (10 hearts)
-    let healthHtml = '';
     const currentHealth = Math.round(this.player.health);
-    for (let i = 0; i < 10; i++) {
-      const heartValue = i * 2;
-      if (currentHealth <= heartValue) {
-        healthHtml += HEART_SVG_EMPTY;
-      } else if (currentHealth === heartValue + 1) {
-        healthHtml += HEART_SVG_HALF;
-      } else {
-        healthHtml += HEART_SVG_FULL;
+    if (currentHealth !== this.lastHealth) {
+      this.lastHealth = currentHealth;
+      let healthHtml = '';
+      for (let i = 0; i < 10; i++) {
+        const heartValue = i * 2;
+        if (currentHealth <= heartValue) {
+          healthHtml += HEART_SVG_EMPTY;
+        } else if (currentHealth === heartValue + 1) {
+          healthHtml += HEART_SVG_HALF;
+        } else {
+          healthHtml += HEART_SVG_FULL;
+        }
       }
+      this.healthBar.innerHTML = healthHtml;
     }
-    this.healthBar.innerHTML = healthHtml;
 
     // Hunger: 20 points (10 drumsticks)
-    let hungerHtml = '';
     const currentHunger = Math.round(this.player.hunger);
-    for (let i = 0; i < 10; i++) {
-      const val = i * 2;
-      if (currentHunger <= val) {
-        hungerHtml += HUNGER_SVG_EMPTY;
-      } else if (currentHunger === val + 1) {
-        hungerHtml += HUNGER_SVG_HALF;
-      } else {
-        hungerHtml += HUNGER_SVG_FULL;
+    if (currentHunger !== this.lastHunger) {
+      this.lastHunger = currentHunger;
+      let hungerHtml = '';
+      for (let i = 0; i < 10; i++) {
+        const val = i * 2;
+        if (currentHunger <= val) {
+          hungerHtml += HUNGER_SVG_EMPTY;
+        } else if (currentHunger === val + 1) {
+          hungerHtml += HUNGER_SVG_HALF;
+        } else {
+          hungerHtml += HUNGER_SVG_FULL;
+        }
       }
+      this.hungerBar.innerHTML = hungerHtml;
     }
-    this.hungerBar.innerHTML = hungerHtml;
 
     // Air: show bubbles whenever head is underwater or while air is recovering back to full
-    if (this.player.isHeadUnderwater || this.player.air < this.player.maxAir) {
-      this.airBar.classList.remove('hidden');
-      let airHtml = '';
-      const bubbles = Math.ceil((this.player.air / this.player.maxAir) * 10);
-      for (let i = 0; i < 10; i++) {
-        airHtml += i < bubbles ? AIR_SVG_FULL : AIR_SVG_POPPED;
+    const showAir = this.player.isHeadUnderwater || this.player.air < this.player.maxAir;
+    const bubbles = showAir ? Math.ceil((this.player.air / this.player.maxAir) * 10) : -1;
+    if (showAir !== this.lastAirVisible || bubbles !== this.lastAirBubbles) {
+      this.lastAirVisible = showAir;
+      this.lastAirBubbles = bubbles;
+      if (showAir) {
+        this.airBar.classList.remove('hidden');
+        let airHtml = '';
+        for (let i = 0; i < 10; i++) {
+          airHtml += i < bubbles ? AIR_SVG_FULL : AIR_SVG_POPPED;
+        }
+        this.airBar.innerHTML = airHtml;
+      } else {
+        this.airBar.classList.add('hidden');
       }
-      this.airBar.innerHTML = airHtml;
-    } else {
-      this.airBar.classList.add('hidden');
     }
 
     // Exp bar
     const xpPct = `${this.player.xp % 100}%`;
     const lvlStr = this.player.level.toString();
-    this.expBarFill.style.width = xpPct;
-    this.expLevel.textContent = lvlStr;
-    if (this.xpBarFillEl) this.xpBarFillEl.style.width = xpPct;
-    if (this.xpLevelEl) this.xpLevelEl.textContent = lvlStr;
+    if (xpPct !== this.lastXpPct) {
+      this.lastXpPct = xpPct;
+      this.expBarFill.style.width = xpPct;
+      if (this.xpBarFillEl) this.xpBarFillEl.style.width = xpPct;
+    }
+    if (lvlStr !== this.lastLevel) {
+      this.lastLevel = lvlStr;
+      this.expLevel.textContent = lvlStr;
+      if (this.xpLevelEl) this.xpLevelEl.textContent = lvlStr;
+    }
   }
 }

@@ -25,10 +25,15 @@ export class SoundManager {
   private musicPhraseStep: number = 0;
 
   constructor() {
-    // AudioContext will be initialized on first user interaction
+    // AudioContext will be initialized on first user interaction.
+    // Include touchstart & pointerdown because touch controls call preventDefault() on touchstart,
+    // which suppresses synthetic click events on mobile browsers.
     if (typeof window !== 'undefined') {
-      window.addEventListener('click', () => this.ensureContext(), { once: true });
-      window.addEventListener('keydown', () => this.ensureContext(), { once: true });
+      const unlock = () => this.ensureContext();
+      window.addEventListener('touchstart', unlock, { once: true, passive: true });
+      window.addEventListener('pointerdown', unlock, { once: true, passive: true });
+      window.addEventListener('click', unlock, { once: true });
+      window.addEventListener('keydown', unlock, { once: true });
     }
   }
 
@@ -65,7 +70,12 @@ export class SoundManager {
     }
 
     if (this.ctx.state === 'suspended') {
-      this.ctx.resume();
+      try {
+        const resumePromise = this.ctx.resume?.();
+        if (resumePromise && typeof resumePromise.catch === 'function') {
+          resumePromise.catch(() => {});
+        }
+      } catch (_) {}
     }
 
     return this.ctx;

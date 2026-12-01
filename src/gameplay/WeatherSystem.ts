@@ -1,6 +1,8 @@
 import * as THREE from 'three';
 import { DayNightCycle } from './DayNightCycle';
 import { SoundManager } from '../audio/SoundManager';
+import { World } from '../world/World';
+import { Block } from '../world/BlockTypes';
 
 export type WeatherType = 'clear' | 'rain' | 'thunder';
 
@@ -8,6 +10,8 @@ export class WeatherSystem {
   public scene: THREE.Scene;
   public sounds: SoundManager;
   public currentWeather: WeatherType = 'clear';
+  public world?: World;
+  public onRainSplash?: (x: number, y: number, z: number, isWater: boolean) => void;
 
   // Legacy property alias preserved for public API compatibility
   public get weatherType(): WeatherType {
@@ -24,6 +28,7 @@ export class WeatherSystem {
   private rainPoints: THREE.Points;
   private rainVelocities: Float32Array;
   private rainWindOffsets: Float32Array;
+  private rainFloorY: Float32Array;
 
   // High-altitude / cold-biome snow flake particle system
   private snowParticleCount = 900;
@@ -32,6 +37,7 @@ export class WeatherSystem {
   private snowPoints: THREE.Points;
   private snowVelocities: Float32Array;
   private snowSeeds: Float32Array;
+  private snowFloorY: Float32Array;
 
   // Weather state & transitions
   public rainIntensity: number = 0.0; // 0 (clear) to 1 (full storm)
@@ -46,9 +52,10 @@ export class WeatherSystem {
   private currentWindZ: number = 0.9;
   private activeTimeouts: Set<ReturnType<typeof setTimeout>> = new Set();
 
-  constructor(scene: THREE.Scene, sounds: SoundManager) {
+  constructor(scene: THREE.Scene, sounds: SoundManager, world?: World) {
     this.scene = scene;
     this.sounds = sounds;
+    this.world = world;
 
     const radius = 24;
     const height = 24;
@@ -57,6 +64,8 @@ export class WeatherSystem {
     const rainPositions = new Float32Array(this.rainParticleCount * 3);
     this.rainVelocities = new Float32Array(this.rainParticleCount);
     this.rainWindOffsets = new Float32Array(this.rainParticleCount);
+    this.rainFloorY = new Float32Array(this.rainParticleCount);
+    this.rainFloorY.fill(-999);
 
     for (let i = 0; i < this.rainParticleCount; i++) {
       rainPositions[i * 3 + 0] = (Math.random() - 0.5) * radius * 2;
@@ -88,6 +97,8 @@ export class WeatherSystem {
     const snowPositions = new Float32Array(this.snowParticleCount * 3);
     this.snowVelocities = new Float32Array(this.snowParticleCount);
     this.snowSeeds = new Float32Array(this.snowParticleCount);
+    this.snowFloorY = new Float32Array(this.snowParticleCount);
+    this.snowFloorY.fill(-999);
 
     for (let i = 0; i < this.snowParticleCount; i++) {
       snowPositions[i * 3 + 0] = (Math.random() - 0.5) * radius * 2;
@@ -266,6 +277,8 @@ export class WeatherSystem {
 
     const radius = 24;
     const height = 24;
+    const originY = playerPos.y - 4;
+    const worldRef = this.world;
 
     if (isPrecipitating) {
       // Dynamic gusting wind shear
@@ -275,10 +288,11 @@ export class WeatherSystem {
 
       if (showRain) {
         this.rainMaterial.opacity = this.rainIntensity * 0.74;
-        this.rainPoints.position.set(playerPos.x, playerPos.y - 4, playerPos.z);
+        this.rainPoints.position.set(playerPos.x, originY, playerPos.z);
 
         const posAttr = this.rainGeometry.attributes.position as THREE.BufferAttribute;
         const positions = posAttr.array as Float32Array;
+        let splashBudget = 4;
 
         for (let i = 0; i < this.rainParticleCount; i++) {
           const idx = i * 3;
@@ -287,10 +301,31 @@ export class WeatherSystem {
           positions[idx + 0] += this.currentWindX * windScale * dt;
           positions[idx + 2] += this.currentWindZ * windScale * dt;
 
-          if (positions[idx + 1] < -2) {
+          const worldY = originY + positions[idx + 1];
+          const hitRoofOrFloor = worldRef && this.rainFloorY[i] > -900 && worldY <= this.rainFloorY[i];
+
+          if (positions[idx + 1] < -2 || hitRoofOrFloor) {
+            if (hitRoofOrFloor && splashBudget > 0 && worldRef && this.onRainSplash && Math.random() < 0.25) {
+              const wx = playerPos.x + positions[idx + 0];
+              const wz = playerPos.z + positions[idx + 2];
+              const hitBlock = worldRef.getBlock(Math.floor(wx), Math.floor(this.rainFloorY[i] - 0.1), Math.floor(wz));
+              const isWater = hitBlock === Block.WATER;
+              if (isWater || Math.random() < 0.35) {
+                this.onRainSplash(wx, this.rainFloorY[i] + 0.05, wz, isWater);
+                splashBudget--;
+              }
+            }
+
+            const rx = (Math.random() - 0.5) * radius * 2;
+            const rz = (Math.random() - 0.5) * radius * 2;
+            positions[idx + 0] = rx;
             positions[idx + 1] = height;
-            positions[idx + 0] = (Math.random() - 0.5) * radius * 2;
-            positions[idx + 2] = (Math.random() - 0.5) * radius * 2;
+            positions[idx + 2] = rz;
+            if (worldRef) {
+              const colH = worldRef.getColumnHeight(playerPos.x + rx, playerPos.z + rz);
+              const waterCheck = worldRef.getBlock(Math.floor(playerPos.x + rx), 48, Math.floor(playerPos.z + rz)) === Block.WATER ? 48 : colH;
+              this.rainFloorY[i] = Math.max(colH, waterCheck) + 1.0;
+            }
           } else {
             if (positions[idx + 0] > radius) positions[idx + 0] -= radius * 2;
             else if (positions[idx + 0] < -radius) positions[idx + 0] += radius * 2;
@@ -303,7 +338,7 @@ export class WeatherSystem {
 
       if (showSnow) {
         this.snowMaterial.opacity = this.rainIntensity * 0.85;
-        this.snowPoints.position.set(playerPos.x, playerPos.y - 4, playerPos.z);
+        this.snowPoints.position.set(playerPos.x, originY, playerPos.z);
 
         const posAttr = this.snowGeometry.attributes.position as THREE.BufferAttribute;
         const positions = posAttr.array as Float32Array;
@@ -315,10 +350,18 @@ export class WeatherSystem {
           positions[idx + 0] += (this.currentWindX * 0.35 + Math.sin(phase) * 0.9) * dt;
           positions[idx + 2] += (this.currentWindZ * 0.35 + Math.cos(phase * 0.8) * 0.9) * dt;
 
-          if (positions[idx + 1] < -2) {
+          const worldY = originY + positions[idx + 1];
+          const hitFloor = worldRef && this.snowFloorY[i] > -900 && worldY <= this.snowFloorY[i];
+
+          if (positions[idx + 1] < -2 || hitFloor) {
+            const sx = (Math.random() - 0.5) * radius * 2;
+            const sz = (Math.random() - 0.5) * radius * 2;
+            positions[idx + 0] = sx;
             positions[idx + 1] = height;
-            positions[idx + 0] = (Math.random() - 0.5) * radius * 2;
-            positions[idx + 2] = (Math.random() - 0.5) * radius * 2;
+            positions[idx + 2] = sz;
+            if (worldRef) {
+              this.snowFloorY[i] = worldRef.getColumnHeight(playerPos.x + sx, playerPos.z + sz) + 1.0;
+            }
           }
         }
         posAttr.needsUpdate = true;

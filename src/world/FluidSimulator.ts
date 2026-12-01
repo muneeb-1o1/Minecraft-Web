@@ -10,6 +10,13 @@ export interface FluidCell {
   isSource: boolean;
 }
 
+const CARDINALS: readonly [number, number][] = [
+  [1, 0],
+  [-1, 0],
+  [0, 1],
+  [0, -1]
+];
+
 export class FluidSimulator {
   private world: World;
   private updateQueue: { x: number; y: number; z: number }[] = [];
@@ -23,6 +30,7 @@ export class FluidSimulator {
   private lavaTimer: number = 0;
   private readonly WATER_TICK = 0.10; // ~10 ticks/sec
   private readonly LAVA_TICK = 0.30; // ~3 ticks/sec (slower, viscous lava)
+  private readonly eventPosScratch: THREE.Vector3 = new THREE.Vector3();
 
   public onExtinguish?: (pos: THREE.Vector3, resultBlock: Block) => void;
   public onDropItem?: (id: number, count: number, pos: THREE.Vector3) => void;
@@ -180,9 +188,67 @@ export class FluidSimulator {
       this.processFluidAt(coord.x, coord.y, coord.z, dirtyChunks);
     }
 
+    const useAsyncWorkers = typeof this.world.hasActiveWorkers === 'function' && this.world.hasActiveWorkers();
     for (const chunk of dirtyChunks) {
-      this.world.rebuildChunkMesh(chunk);
+      chunk.isDirty = true;
+      chunk.isLightDirty = true;
+      if (useAsyncWorkers) {
+        this.world.enqueueChunkMesh(chunk);
+      } else {
+        this.world.rebuildChunkMesh(chunk);
+      }
     }
+  }
+
+  private countAdjacentWaterSources(x: number, y: number, z: number): number {
+    let sources = 0;
+    for (let i = 0; i < 4; i++) {
+      const nx = x + CARDINALS[i][0];
+      const nz = z + CARDINALS[i][1];
+      if (this.world.getBlock(nx, y, nz) === Block.WATER) {
+        const cell = this.flowMap.get(this.getKey(nx, y, nz));
+        if (!cell || cell.isSource) {
+          sources++;
+        }
+      }
+    }
+    return sources;
+  }
+
+  private findClosestDropSlopeDist(x: number, y: number, z: number, fluidType: Block.WATER | Block.LAVA, maxDepth: number = 3): number {
+    if (y <= 0) return 99;
+    const below = this.world.getBlock(x, y - 1, z);
+    if (below === Block.AIR || below === fluidType || this.isFragile(below)) return 0;
+
+    let best = 99;
+    if (maxDepth <= 0) return best;
+
+    for (let i = 0; i < 4; i++) {
+      const nx = x + CARDINALS[i][0];
+      const nz = z + CARDINALS[i][1];
+      const nb = this.world.getBlock(nx, y, nz);
+      if (nb === Block.AIR || nb === fluidType || this.isFragile(nb)) {
+        const nbBelow = this.world.getBlock(nx, y - 1, nz);
+        if (nbBelow === Block.AIR || nbBelow === fluidType || this.isFragile(nbBelow)) {
+          return 1;
+        }
+        if (maxDepth > 1) {
+          for (let j = 0; j < 4; j++) {
+            const nnx = nx + CARDINALS[j][0];
+            const nnz = nz + CARDINALS[j][1];
+            if (nnx === x && nnz === z) continue;
+            const nnb = this.world.getBlock(nnx, y, nnz);
+            if (nnb === Block.AIR || nnb === fluidType || this.isFragile(nnb)) {
+              const nnbBelow = this.world.getBlock(nnx, y - 1, nnz);
+              if (nnbBelow === Block.AIR || nnbBelow === fluidType || this.isFragile(nnbBelow)) {
+                best = Math.min(best, 2);
+              }
+            }
+          }
+        }
+      }
+    }
+    return best;
   }
 
   private processFluidAt(x: number, y: number, z: number, dirtyChunks: Set<Chunk>) {
@@ -192,24 +258,29 @@ export class FluidSimulator {
 
     // If block is air/fragile, check if neighboring fluid wants to flow into it
     if (block === Block.AIR || this.isFragile(block)) {
-      let bestFluid: { type: Block.WATER | Block.LAVA; dist: number } | null = null;
+      let bestFluid: { type: Block.WATER | Block.LAVA; dist: number; isSource?: boolean } | null = null;
 
       // 1. Check above (waterfall flowing directly down)
       if (y + 1 < TerrainGenerator.CHUNK_HEIGHT) {
         const aboveBlock = this.world.getBlock(x, y + 1, z);
         if (aboveBlock === Block.WATER || aboveBlock === Block.LAVA) {
-          bestFluid = { type: aboveBlock, dist: 1 };
+          bestFluid = { type: aboveBlock, dist: 1, isSource: false };
         }
       }
 
-      // 2. Check 4 horizontal neighbors if no vertical flow from directly above
+      // 2. Check infinite 2x2 water source rule when supported by solid or water underneath
+      if (!bestFluid && y > 0 && this.countAdjacentWaterSources(x, y, z) >= 2) {
+        const below = this.world.getBlock(x, y - 1, z);
+        if (below === Block.WATER || (below !== Block.AIR && below !== Block.LAVA && !this.isFragile(below))) {
+          bestFluid = { type: Block.WATER, dist: 0, isSource: true };
+        }
+      }
+
+      // 3. Check 4 horizontal neighbors if no vertical flow from directly above
       if (!bestFluid) {
-        const cardinals = [
-          [1, 0], [-1, 0], [0, 1], [0, -1]
-        ];
-        for (const [dx, dz] of cardinals) {
-          const nx = x + dx;
-          const nz = z + dz;
+        for (let i = 0; i < 4; i++) {
+          const nx = x + CARDINALS[i][0];
+          const nz = z + CARDINALS[i][1];
           const nb = this.world.getBlock(nx, y, nz);
           if (nb === Block.WATER || nb === Block.LAVA) {
             const nKey = this.getKey(nx, y, nz);
@@ -219,7 +290,7 @@ export class FluidSimulator {
 
             if (nDist < maxDist) {
               if (!bestFluid || nDist + 1 < bestFluid.dist) {
-                bestFluid = { type: nb, dist: nDist + 1 };
+                bestFluid = { type: nb, dist: nDist + 1, isSource: false };
               }
             }
           }
@@ -230,11 +301,12 @@ export class FluidSimulator {
         if (this.isFragile(block)) {
           const drop = this.getFragileDrop(block);
           if (drop) {
-            this.onDropItem?.(drop, 1, new THREE.Vector3(x + 0.5, y + 0.5, z + 0.5));
+            this.eventPosScratch.set(x + 0.5, y + 0.5, z + 0.5);
+            this.onDropItem?.(drop, 1, this.eventPosScratch.clone());
           }
         }
 
-        this.flowMap.set(key, { type: bestFluid.type, dist: bestFluid.dist, isSource: false });
+        this.flowMap.set(key, { type: bestFluid.type, dist: bestFluid.dist, isSource: Boolean(bestFluid.isSource) });
         this.setBlockSilently(x, y, z, bestFluid.type, dirtyChunks);
 
         if (y - 1 >= 0) this.queueUpdate(x, y - 1, z);
@@ -246,12 +318,21 @@ export class FluidSimulator {
       return;
     }
 
-    // If block is water or lava, handle propagation and drainage
+    // If block is water or lava, handle propagation, infinite source promotion, and drainage
     if (block === Block.WATER || block === Block.LAVA) {
       let cell = this.flowMap.get(key);
       if (!cell) {
         cell = { type: block, dist: 0, isSource: true };
         this.flowMap.set(key, cell);
+      }
+
+      // Promote flowing water between >=2 sources into a permanent water source (infinite 2x2 spring)
+      if (block === Block.WATER && !cell.isSource && y > 0 && this.countAdjacentWaterSources(x, y, z) >= 2) {
+        const below = this.world.getBlock(x, y - 1, z);
+        if (below === Block.WATER || (below !== Block.AIR && below !== Block.LAVA && !this.isFragile(below))) {
+          cell.dist = 0;
+          cell.isSource = true;
+        }
       }
 
       // Check drainage for non-source flowing fluids
@@ -262,11 +343,12 @@ export class FluidSimulator {
         if (above === cell.type) {
           hasSourceSupply = true;
         } else {
-          const cardinals = [[1, 0], [-1, 0], [0, 1], [0, -1]];
-          for (const [dx, dz] of cardinals) {
-            const nb = this.world.getBlock(x + dx, y, z + dz);
+          for (let i = 0; i < 4; i++) {
+            const nx = x + CARDINALS[i][0];
+            const nz = z + CARDINALS[i][1];
+            const nb = this.world.getBlock(nx, y, nz);
             if (nb === cell.type) {
-              const nCell = this.flowMap.get(this.getKey(x + dx, y, z + dz));
+              const nCell = this.flowMap.get(this.getKey(nx, y, nz));
               if (nCell && nCell.dist < cell.dist) {
                 hasSourceSupply = true;
                 break;
@@ -302,25 +384,39 @@ export class FluidSimulator {
           const result = isLavaSource ? Block.OBSIDIAN : Block.COBBLESTONE;
           this.flowMap.delete(belowKey);
           this.setBlockSilently(x, y - 1, z, result, dirtyChunks);
-          this.onExtinguish?.(new THREE.Vector3(x + 0.5, y - 0.5, z + 0.5), result);
+          this.eventPosScratch.set(x + 0.5, y - 0.5, z + 0.5);
+          this.onExtinguish?.(this.eventPosScratch.clone(), result);
           return;
         }
       }
 
-      // Horizontal spread check
+      // Horizontal spread check (prefers slopes when a drop-off exists nearby, otherwise spreads uniformly)
       const maxDist = cell.type === Block.WATER ? FluidSimulator.MAX_WATER_DIST : FluidSimulator.MAX_LAVA_DIST;
       if (cell.dist < maxDist) {
-        const cardinals = [[1, 0], [-1, 0], [0, 1], [0, -1]];
-        for (const [dx, dz] of cardinals) {
-          const nx = x + dx;
-          const nz = z + dz;
+        let minSlope = 99;
+        const slopeScores: number[] = [99, 99, 99, 99];
+        for (let i = 0; i < 4; i++) {
+          const nx = x + CARDINALS[i][0];
+          const nz = z + CARDINALS[i][1];
+          const nb = this.world.getBlock(nx, y, nz);
+          if (nb === Block.AIR || this.isFragile(nb)) {
+            const d = this.findClosestDropSlopeDist(nx, y, nz, cell.type, 2);
+            slopeScores[i] = d;
+            if (d < minSlope) minSlope = d;
+          }
+        }
+
+        for (let i = 0; i < 4; i++) {
+          const nx = x + CARDINALS[i][0];
+          const nz = z + CARDINALS[i][1];
           const nb = this.world.getBlock(nx, y, nz);
 
           if (cell.type === Block.WATER && nb === Block.LAVA) {
             const nKey = this.getKey(nx, y, nz);
             this.flowMap.delete(nKey);
             this.setBlockSilently(nx, y, nz, Block.COBBLESTONE, dirtyChunks);
-            this.onExtinguish?.(new THREE.Vector3(nx + 0.5, y + 0.5, nz + 0.5), Block.COBBLESTONE);
+            this.eventPosScratch.set(nx + 0.5, y + 0.5, nz + 0.5);
+            this.onExtinguish?.(this.eventPosScratch.clone(), Block.COBBLESTONE);
             continue;
           }
 
@@ -328,11 +424,16 @@ export class FluidSimulator {
             const nKey = this.getKey(nx, y, nz);
             this.flowMap.delete(nKey);
             this.setBlockSilently(nx, y, nz, Block.STONE, dirtyChunks);
-            this.onExtinguish?.(new THREE.Vector3(nx + 0.5, y + 0.5, nz + 0.5), Block.STONE);
+            this.eventPosScratch.set(nx + 0.5, y + 0.5, nz + 0.5);
+            this.onExtinguish?.(this.eventPosScratch.clone(), Block.STONE);
             continue;
           }
 
           if (nb === Block.AIR || this.isFragile(nb)) {
+            // If a steep cliff/drop is within reach (minSlope < 99), funnel preferentially toward lowest slope(s)
+            if (minSlope < 99 && slopeScores[i] > minSlope) {
+              continue;
+            }
             this.queueUpdate(nx, y, nz);
           }
         }
@@ -383,11 +484,9 @@ export class FluidSimulator {
     const cell = this.flowMap.get(key);
     const currentDist = cell ? cell.dist : 0;
 
-    const cardinals = [
-      [1, 0], [-1, 0], [0, 1], [0, -1]
-    ];
-
-    for (const [dx, dz] of cardinals) {
+    for (let i = 0; i < 4; i++) {
+      const dx = CARDINALS[i][0];
+      const dz = CARDINALS[i][1];
       const nx = bx + dx;
       const nz = bz + dz;
       const nb = this.world.getBlock(nx, by, nz);

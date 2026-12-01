@@ -249,18 +249,15 @@ const SKY_FRAGMENT_SHADER = /* glsl */ `
     );
     baseSky += twilightHaloColor * goldenWindow * horizonBand * (0.28 + 0.72 * forwardScatter) * (1.0 - uRainFactor * 0.72);
 
-    // Smooth Mie forward-scattering solar corona & luminous sun disc
+    // Smooth Mie forward-scattering solar corona & aureole (voxel Sun disc rendered by DayNightCycle)
     float sunAbove = smoothstep(-0.12, 0.06, sunElev);
     float mieWide = miePhase(cosSun, 0.62) * 0.22;
-    float mieTight = miePhase(cosSun, 0.90) * 0.38;
-    float solarDisc = smoothstep(0.9986, 0.9995, cosSun) * 2.2;
-    float solarLimb = smoothstep(0.9955, 0.9990, cosSun) * 0.45;
+    float mieTight = miePhase(cosSun, 0.88) * 0.30;
 
     float weatherMask = 1.0 - uRainFactor * 0.84;
-    vec3 mieContribution = uSunColor * (mieWide + mieTight + solarLimb) * sunAbove * weatherMask;
-    vec3 discContribution = mix(uSunColor, vec3(1.0, 0.99, 0.94), 0.65) * solarDisc * sunAbove * (1.0 - uRainFactor * 0.90);
+    vec3 mieContribution = uSunColor * (mieWide + mieTight) * sunAbove * weatherMask;
 
-    baseSky += mieContribution + discContribution;
+    baseSky += mieContribution;
 
     // Subtle anti-solar lavender/rose Belt of Venus glow during golden hour
     float antiSun = pow(max(-cosSun, 0.0), 2.5);

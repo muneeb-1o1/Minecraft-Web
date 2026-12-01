@@ -199,11 +199,11 @@ const RTXGradingShader = {
 };
 
 export class RTXPipeline {
-  public composer: EffectComposer;
-  public renderPass: RenderPass;
-  public bloomPass: UnrealBloomPass;
-  public godRaysPass: ShaderPass;
-  public gradingPass: ShaderPass;
+  public composer: EffectComposer | null = null;
+  public renderPass: RenderPass | null = null;
+  public bloomPass: UnrealBloomPass | null = null;
+  public godRaysPass: ShaderPass | null = null;
+  public gradingPass: ShaderPass | null = null;
 
   public isEnabled: boolean = false;
   public godRaysEnabled: boolean = false;
@@ -213,9 +213,24 @@ export class RTXPipeline {
   private scene: THREE.Scene;
   private camera: THREE.PerspectiveCamera;
   private renderer: THREE.WebGLRenderer;
+  private hdrRenderTarget: THREE.WebGLRenderTarget | null = null;
   private tempVec: THREE.Vector3 = new THREE.Vector3();
+  private sizeScratch: THREE.Vector2 = new THREE.Vector2();
   private savedToneMapping: THREE.ToneMapping;
   private savedExposure: number;
+
+  private viewportWidth: number = 1280;
+  private viewportHeight: number = 720;
+
+  // Cached preset parameters so switching presets before composer init stays synchronized
+  private bloomStrength: number = 0.15;
+  private bloomRadius: number = 0.35;
+  private bloomThreshold: number = 0.92;
+  private gradingContrast: number = 1.00;
+  private gradingSaturation: number = 1.03;
+  private gradingExposure: number = 1.02;
+  private gradingVignette: number = 0.015;
+  private gradingWarmth: number = 0.08;
 
   constructor(renderer: THREE.WebGLRenderer, scene: THREE.Scene, camera: THREE.PerspectiveCamera) {
     this.renderer = renderer;
@@ -226,13 +241,22 @@ export class RTXPipeline {
       : renderer.toneMapping;
     this.savedExposure = renderer.toneMappingExposure;
 
-    const size = new THREE.Vector2();
-    renderer.getSize(size);
-    const width = Math.max(1, Math.round(size.x));
-    const height = Math.max(1, Math.round(size.y));
+    renderer.getSize(this.sizeScratch);
+    this.viewportWidth = Math.max(1, Math.round(this.sizeScratch.x || 1280));
+    this.viewportHeight = Math.max(1, Math.round(this.sizeScratch.y || 720));
+
+    // Stay lightweight on Balanced (medium) / Performance (fast): do NOT allocate FBOs/composer until enabled
+    this.syncRendererToneMapping();
+  }
+
+  private ensureInitialized() {
+    if (this.composer) return;
+
+    const width = Math.max(1, Math.round(this.viewportWidth));
+    const height = Math.max(1, Math.round(this.viewportHeight));
 
     // Create HalfFloatType HDR render target when WebGL2 supports it (eliminates 8-bit banding)
-    const isWebGL2 = renderer.capabilities?.isWebGL2 ?? true;
+    const isWebGL2 = this.renderer.capabilities?.isWebGL2 ?? true;
     const renderTarget = new THREE.WebGLRenderTarget(width, height, {
       type: isWebGL2 ? THREE.HalfFloatType : THREE.UnsignedByteType,
       minFilter: THREE.LinearFilter,
@@ -240,34 +264,38 @@ export class RTXPipeline {
       format: THREE.RGBAFormat
     });
     renderTarget.texture.name = 'RTXPipeline.HDRTarget';
+    this.hdrRenderTarget = renderTarget;
 
-    this.composer = new EffectComposer(renderer, renderTarget);
+    this.composer = new EffectComposer(this.renderer, renderTarget);
+    this.composer.setSize(width, height);
 
     // 1. Scene render pass
-    this.renderPass = new RenderPass(scene, camera);
+    this.renderPass = new RenderPass(this.scene, this.camera);
     this.composer.addPass(this.renderPass);
 
     // 2. Selective Unreal Bloom pass (high threshold isolates sun, torches, lanterns, lava, amethyst, ores)
     this.bloomPass = new UnrealBloomPass(
       new THREE.Vector2(Math.max(1, Math.round(width / 2)), Math.max(1, Math.round(height / 2))),
-      0.15,
-      0.35,
-      0.92
+      this.bloomStrength,
+      this.bloomRadius,
+      this.bloomThreshold
     );
-    this.bloomPass.enabled = false;
+    this.bloomPass.enabled = this.bloomEnabled;
     this.composer.addPass(this.bloomPass);
 
     // 3. 10-tap dithered Volumetric God Rays pass
     this.godRaysPass = new ShaderPass(GodRaysShader);
-    this.godRaysPass.enabled = false;
+    this.godRaysPass.enabled = this.godRaysEnabled;
     this.composer.addPass(this.godRaysPass);
 
     // 4. Final ACES Filmic Grading & Output pass (handles tonemapping + sRGB once)
     this.gradingPass = new ShaderPass(RTXGradingShader);
+    this.gradingPass.uniforms.contrast.value = this.gradingContrast;
+    this.gradingPass.uniforms.saturation.value = this.gradingSaturation;
+    this.gradingPass.uniforms.exposure.value = this.gradingExposure;
+    this.gradingPass.uniforms.vignetteStrength.value = this.gradingVignette;
+    this.gradingPass.uniforms.warmth.value = this.gradingWarmth;
     this.composer.addPass(this.gradingPass);
-
-    // Ensure renderer tonemapping matches initial single-pass vs composer state
-    this.syncRendererToneMapping();
   }
 
   private syncRendererToneMapping() {
@@ -285,10 +313,17 @@ export class RTXPipeline {
   }
 
   public setSize(width: number, height: number) {
-    const safeW = Math.max(1, Math.round(width));
-    const safeH = Math.max(1, Math.round(height));
-    this.composer.setSize(safeW, safeH);
-    this.bloomPass.setSize(Math.max(1, Math.round(safeW / 2)), Math.max(1, Math.round(safeH / 2)));
+    const safeW = Number.isFinite(width) ? Math.max(1, Math.round(width)) : 1;
+    const safeH = Number.isFinite(height) ? Math.max(1, Math.round(height)) : 1;
+    this.viewportWidth = safeW;
+    this.viewportHeight = safeH;
+
+    if (this.composer) {
+      this.composer.setSize(safeW, safeH);
+    }
+    if (this.bloomPass) {
+      this.bloomPass.setSize(Math.max(1, Math.round(safeW / 2)), Math.max(1, Math.round(safeH / 2)));
+    }
     this.renderer.setSize(safeW, safeH, false);
     if (this.renderer.domElement) {
       this.renderer.domElement.style.width = '100vw';
@@ -297,6 +332,10 @@ export class RTXPipeline {
   }
 
   public updateSun(sunWorldPos: THREE.Vector3, sunElevation: number, timeSeconds: number, isHeadUnderwater: boolean) {
+    if (!this.isEnabled || !this.composer || !this.godRaysPass || !this.gradingPass) {
+      return;
+    }
+
     this.tempVec.copy(sunWorldPos).project(this.camera);
 
     const inFront = this.tempVec.z < 1.0;
@@ -337,27 +376,42 @@ export class RTXPipeline {
     this.bloomEnabled = cfg.bloomEnabled;
     this.godRaysEnabled = cfg.godRaysEnabled;
 
-    this.bloomPass.strength = cfg.bloomStrength;
-    this.bloomPass.radius = cfg.bloomRadius;
-    this.bloomPass.threshold = cfg.bloomThreshold;
+    this.bloomStrength = cfg.bloomStrength;
+    this.bloomRadius = cfg.bloomRadius;
+    this.bloomThreshold = cfg.bloomThreshold;
 
-    this.gradingPass.uniforms.contrast.value = cfg.contrast;
-    this.gradingPass.uniforms.saturation.value = cfg.saturation;
-    this.gradingPass.uniforms.exposure.value = cfg.exposure;
-    this.gradingPass.uniforms.vignetteStrength.value = cfg.vignetteStrength;
-    this.gradingPass.uniforms.warmth.value = normalized === 'ultra' ? 0.12 : normalized === 'high' ? 0.08 : 0.04;
+    this.gradingContrast = cfg.contrast;
+    this.gradingSaturation = cfg.saturation;
+    this.gradingExposure = cfg.exposure;
+    this.gradingVignette = cfg.vignetteStrength;
+    this.gradingWarmth = normalized === 'ultra' ? 0.12 : normalized === 'high' ? 0.08 : 0.04;
 
     if (!cfg.pipelineEnabled) {
       this.isEnabled = false;
-      this.bloomPass.enabled = false;
-      this.godRaysPass.enabled = false;
+      if (this.bloomPass) this.bloomPass.enabled = false;
+      if (this.godRaysPass) this.godRaysPass.enabled = false;
       const directToneMapping = normalized === 'fast' ? THREE.LinearToneMapping : THREE.ACESFilmicToneMapping;
       this.savedToneMapping = directToneMapping;
       this.renderer.toneMapping = directToneMapping;
       this.renderer.toneMappingExposure = cfg.exposure;
     } else {
-      this.bloomPass.enabled = cfg.bloomEnabled;
-      this.godRaysPass.enabled = cfg.godRaysEnabled;
+      this.ensureInitialized();
+      if (this.bloomPass) {
+        this.bloomPass.strength = this.bloomStrength;
+        this.bloomPass.radius = this.bloomRadius;
+        this.bloomPass.threshold = this.bloomThreshold;
+        this.bloomPass.enabled = cfg.bloomEnabled;
+      }
+      if (this.godRaysPass) {
+        this.godRaysPass.enabled = cfg.godRaysEnabled;
+      }
+      if (this.gradingPass) {
+        this.gradingPass.uniforms.contrast.value = this.gradingContrast;
+        this.gradingPass.uniforms.saturation.value = this.gradingSaturation;
+        this.gradingPass.uniforms.exposure.value = this.gradingExposure;
+        this.gradingPass.uniforms.vignetteStrength.value = this.gradingVignette;
+        this.gradingPass.uniforms.warmth.value = this.gradingWarmth;
+      }
       this.syncRendererToneMapping();
     }
   }
@@ -366,12 +420,15 @@ export class RTXPipeline {
     this.godRaysEnabled = !this.godRaysEnabled;
     if (this.godRaysEnabled && !this.isEnabled) {
       this.isEnabled = true;
+      this.ensureInitialized();
       this.syncRendererToneMapping();
     } else if (!this.godRaysEnabled && !this.bloomEnabled && !GRAPHICS_PRESET_CONFIGS[this.currentPreset].pipelineEnabled) {
       this.isEnabled = false;
       this.syncRendererToneMapping();
     }
-    this.godRaysPass.enabled = this.godRaysEnabled && this.isEnabled;
+    if (this.godRaysPass) {
+      this.godRaysPass.enabled = this.godRaysEnabled && this.isEnabled;
+    }
     return this.godRaysEnabled;
   }
 
@@ -379,22 +436,26 @@ export class RTXPipeline {
     this.bloomEnabled = !this.bloomEnabled;
     if (this.bloomEnabled && !this.isEnabled) {
       this.isEnabled = true;
+      this.ensureInitialized();
       this.syncRendererToneMapping();
     } else if (!this.bloomEnabled && !this.godRaysEnabled && !GRAPHICS_PRESET_CONFIGS[this.currentPreset].pipelineEnabled) {
       this.isEnabled = false;
       this.syncRendererToneMapping();
     }
-    this.bloomPass.enabled = this.bloomEnabled && this.isEnabled;
+    if (this.bloomPass) {
+      this.bloomPass.enabled = this.bloomEnabled && this.isEnabled;
+    }
     return this.bloomEnabled;
   }
 
   public render(dt: number) {
     if (this.isEnabled) {
+      this.ensureInitialized();
       if (this.renderer.toneMapping !== THREE.NoToneMapping) {
         this.savedToneMapping = this.renderer.toneMapping;
         this.renderer.toneMapping = THREE.NoToneMapping;
       }
-      this.composer.render(dt);
+      this.composer!.render(dt);
     } else {
       if (this.renderer.toneMapping === THREE.NoToneMapping && this.savedToneMapping !== THREE.NoToneMapping) {
         this.renderer.toneMapping = this.savedToneMapping;
@@ -404,9 +465,16 @@ export class RTXPipeline {
   }
 
   public dispose() {
-    this.composer.dispose();
-    this.bloomPass.dispose();
-    this.godRaysPass.dispose();
-    this.gradingPass.dispose();
+    this.composer?.dispose();
+    this.hdrRenderTarget?.dispose();
+    this.bloomPass?.dispose();
+    this.godRaysPass?.dispose();
+    this.gradingPass?.dispose();
+    this.composer = null;
+    this.hdrRenderTarget = null;
+    this.renderPass = null;
+    this.bloomPass = null;
+    this.godRaysPass = null;
+    this.gradingPass = null;
   }
 }

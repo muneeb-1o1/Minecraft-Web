@@ -60,44 +60,44 @@ export class EnchantingGUI {
     });
 
     // Item slot (DragDropManager)
-    this.itemSlotEl?.addEventListener('mousedown', (e) => {
-      this.dragDrop.handleSlotInteraction(
-        e,
-        () => this.enchantedItem,
-        (s) => {
-          this.enchantedItem = s;
-        },
-        {
-          filter: (s) => this.isEnchantable(s.id),
-          onShiftClick: (stack) => this.moveToInventory(stack, () => {
-            this.enchantedItem = null;
-          })
-        }
-      );
-      this.render();
-    });
     if (this.itemSlotEl) {
+      this.dragDrop.bindSlotPress(this.itemSlotEl, (e) => {
+        this.dragDrop.handleSlotInteraction(
+          e,
+          () => this.enchantedItem,
+          (s) => {
+            this.enchantedItem = s;
+          },
+          {
+            filter: (s) => this.isEnchantable(s.id),
+            onShiftClick: (stack) => this.moveToInventory(stack, () => {
+              this.enchantedItem = null;
+            })
+          }
+        );
+        this.render();
+      });
       this.dragDrop.bindTooltip(this.itemSlotEl, () => this.enchantedItem);
     }
 
     // Lapis slot (DragDropManager)
-    this.lapisSlotEl?.addEventListener('mousedown', (e) => {
-      this.dragDrop.handleSlotInteraction(
-        e,
-        () => this.lapisStack,
-        (s) => {
-          this.lapisStack = s;
-        },
-        {
-          filter: (s) => s.id === ItemId.LAPIS_LAZULI,
-          onShiftClick: (stack) => this.moveToInventory(stack, () => {
-            this.lapisStack = null;
-          })
-        }
-      );
-      this.render();
-    });
     if (this.lapisSlotEl) {
+      this.dragDrop.bindSlotPress(this.lapisSlotEl, (e) => {
+        this.dragDrop.handleSlotInteraction(
+          e,
+          () => this.lapisStack,
+          (s) => {
+            this.lapisStack = s;
+          },
+          {
+            filter: (s) => s.id === ItemId.LAPIS_LAZULI,
+            onShiftClick: (stack) => this.moveToInventory(stack, () => {
+              this.lapisStack = null;
+            })
+          }
+        );
+        this.render();
+      });
       this.dragDrop.bindTooltip(this.lapisSlotEl, () => this.lapisStack);
     }
 
@@ -108,7 +108,7 @@ export class EnchantingGUI {
         const slot = document.createElement('div');
         slot.className = 'slot';
         slot.dataset.slotIndex = i.toString();
-        slot.addEventListener('mousedown', (e) => {
+        this.dragDrop.bindSlotPress(slot, (e) => {
           this.dragDrop.handleSlotInteraction(
             e,
             () => this.inventory.getSlot(i),
@@ -131,7 +131,7 @@ export class EnchantingGUI {
         const slot = document.createElement('div');
         slot.className = 'slot';
         slot.dataset.slotIndex = i.toString();
-        slot.addEventListener('mousedown', (e) => {
+        this.dragDrop.bindSlotPress(slot, (e) => {
           this.dragDrop.handleSlotInteraction(
             e,
             () => this.inventory.getSlot(i),

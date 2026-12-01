@@ -367,40 +367,46 @@ export class TextureAtlas {
       seedOffset: number = 0,
       darker: boolean = false
     ) => {
-      const base = darker ? '#44464b' : '#7b7d80';
-      const dark1 = darker ? '#2c2e33' : '#57595d';
-      const dark2 = darker ? '#36383e' : '#686a6e';
-      const light1 = darker ? '#55585f' : '#8e9094';
-      const light2 = darker ? '#63666e' : '#a1a3a7';
+      const base = darker ? '#43464c' : '#7c7e83';
+      const dark1 = darker ? '#2a2c32' : '#53565b';
+      const dark2 = darker ? '#35383f' : '#67696f';
+      const light1 = darker ? '#565961' : '#91949a';
+      const light2 = darker ? '#666a74' : '#a7aaaf';
       ctx.fillStyle = base;
       ctx.fillRect(x, y, T, T);
 
       for (let py = 0; py < T; py++) {
-        // Subtle horizontal sedimentary stratification bands
-        const strata = Math.sin((py / T) * Math.PI * 4 + seedOffset * 0.3) * 0.08;
+        // Subtle horizontal sedimentary stratification bands + mineral seam
+        const strata = Math.sin((py / T) * Math.PI * 4 + seedOffset * 0.3) * 0.09;
+        const bedSeam = (py & 7) === 3 ? -0.05 : 0;
         for (let px = 0; px < T; px++) {
-          const streak = rnd(px >> 2, py, 303 + seedOffset) * 0.45;
-          const micro = rnd(px, py, 607 + seedOffset) * 0.55;
-          const v = streak + micro + strata;
+          const streak = rnd(px >> 2, py, 303 + seedOffset) * 0.44;
+          const micro = rnd(px, py, 607 + seedOffset) * 0.56;
+          const v = streak + micro + strata + bedSeam;
           let col = base;
           let h = 0.52;
-          if (v > 0.88) {
+          let rough = darker ? 0.77 : 0.81;
+          if (v > 0.89) {
             col = dark1;
-            h = 0.36;
+            h = 0.32;
+            rough = 0.89;
           } else if (v > 0.7) {
             col = dark2;
-            h = 0.45;
+            h = 0.43;
+            rough = 0.85;
           } else if (v < 0.16) {
             col = light2;
-            h = 0.66;
-          } else if (v < 0.32) {
+            h = 0.69;
+            rough = 0.72;
+          } else if (v < 0.33) {
             col = light1;
-            h = 0.58;
+            h = 0.6;
+            rough = 0.76;
           }
           ctx.fillStyle = col;
           ctx.fillRect(x + px, y + py, 1, 1);
           this.setTileHeight(tileIndex, px, py, h);
-          this.setTileRoughness(tileIndex, px, py, (darker ? 0.78 : 0.82) + (micro - 0.5) * 0.08);
+          this.setTileRoughness(tileIndex, px, py, rough + (micro - 0.5) * 0.06);
         }
       }
     };
@@ -421,27 +427,30 @@ export class TextureAtlas {
         for (let py = 0; py < T; py++) {
           const plankRow = py >> 3; // 4 planks of height 8px
           const inPlankY = py & 7;
+          const boardShift = rnd(plankRow, 0, seed + 17);
           for (let px = 0; px < T; px++) {
             const wave = rnd(px >> 2, py, seed + plankRow * 31);
             const fine = rnd(px, py, seed + 500);
             let col = base;
             let h = 0.55;
-            let rough = 0.76;
+            let rough = 0.74 + (boardShift - 0.5) * 0.06;
 
             if (inPlankY === 7) {
               col = seam;
-              h = 0.25;
+              h = 0.22;
               rough = 0.92;
             } else if (inPlankY === 0) {
               col = highlight;
-              h = 0.68;
-              rough = 0.72;
-            } else if (wave > 0.74 || fine > 0.86) {
+              h = 0.72;
+              rough = 0.68;
+            } else if (wave > 0.73 || fine > 0.85) {
               col = grainDark;
-              h = 0.48;
-            } else if (wave < 0.22) {
+              h = 0.45;
+              rough = 0.8;
+            } else if (wave < 0.24 || (boardShift > 0.62 && wave < 0.36)) {
               col = grainLight;
-              h = 0.6;
+              h = 0.62;
+              rough = 0.7;
             }
 
             ctx.fillStyle = col;
@@ -566,32 +575,39 @@ export class TextureAtlas {
           for (let px = 0; px < T; px++) {
             const cluster = rnd(px >> 1, py >> 1, seed + 13);
             const fine = rnd(px, py, seed);
-            const val = cluster * 0.55 + fine * 0.45;
-            if (val <= 0.24) {
-              this.setTileHeight(tileIndex, px, py, 0.2);
-              this.setTileRoughness(tileIndex, px, py, 0.92);
+            const val = cluster * 0.56 + fine * 0.44;
+            if (val <= 0.23) {
+              this.setTileHeight(tileIndex, px, py, 0.16);
+              this.setTileRoughness(tileIndex, px, py, 0.94);
               continue; // transparent pore
             }
+            const subBevel = ((px & 1) === 0 && (py & 1) === 0) ? 0.06 : (((px & 1) === 1 && (py & 1) === 1) ? -0.05 : 0);
+            const shadeVal = val + subBevel;
             let col = colors[1];
-            let h = 0.55;
-            if (val > 0.82) {
+            let h = 0.56;
+            let rough = 0.88;
+            if (shadeVal > 0.8) {
               col = colors[3];
-              h = 0.75;
-            } else if (val > 0.6) {
-              col = colors[2];
-              h = 0.64;
-            } else if (val < 0.36) {
-              col = colors[0];
-              h = 0.42;
-            }
-            if (accentPetal && rnd(px, py, seed + 99) > 0.91) {
-              col = accentPetal;
               h = 0.78;
+              rough = 0.82;
+            } else if (shadeVal > 0.58) {
+              col = colors[2];
+              h = 0.66;
+              rough = 0.86;
+            } else if (shadeVal < 0.37) {
+              col = colors[0];
+              h = 0.4;
+              rough = 0.92;
+            }
+            if (accentPetal && rnd(px, py, seed + 99) > 0.9) {
+              col = accentPetal;
+              h = 0.82;
+              rough = 0.78;
             }
             ctx.fillStyle = col;
             ctx.fillRect(x + px, y + py, 1, 1);
             this.setTileHeight(tileIndex, px, py, h);
-            this.setTileRoughness(tileIndex, px, py, 0.9);
+            this.setTileRoughness(tileIndex, px, py, rough);
           }
         }
       });
@@ -626,18 +642,21 @@ export class TextureAtlas {
               const px = ox + dx;
               const py = oy + dy;
               let col = oreMid;
-              let h = 0.72;
+              let h = 0.75;
+              let facetRough = rough;
               if (dx === 0 || dy === 0 || r > 0.72) {
                 col = oreBright;
-                h = 0.84;
+                h = 0.88;
+                facetRough = Math.max(0.08, rough * 0.68);
               } else if (dx === pw - 1 || dy === ph - 1 || r < 0.36) {
                 col = oreDark;
-                h = 0.6;
+                h = 0.58;
+                facetRough = Math.min(0.88, rough * 1.35);
               }
               ctx.fillStyle = col;
               ctx.fillRect(x + px, y + py, 1, 1);
               this.setTileHeight(tileIndex, px, py, h);
-              this.setTileRoughness(tileIndex, px, py, rough);
+              this.setTileRoughness(tileIndex, px, py, facetRough);
               if (emissiveRGB && r > 0.45) {
                 this.setTileEmissive(tileIndex, px, py, emissiveRGB[0], emissiveRGB[1], emissiveRGB[2], 255);
               }
@@ -650,16 +669,16 @@ export class TextureAtlas {
     // --- 0: GRASS_TOP ---
     drawNoiseTile(
       TextureIndex.GRASS_TOP,
-      '#58912c',
+      '#5b982d',
       [
-        { threshold: 0.85, color: '#3e6e1d', heightOffset: -0.1 },
-        { threshold: 0.64, color: '#4d8225', heightOffset: -0.05 },
-        { threshold: 0.34, color: '#5d9830', heightOffset: 0.04 },
-        { threshold: 0.14, color: '#6fb03b', heightOffset: 0.1 },
-        { threshold: 0.0, color: '#83c44b', heightOffset: 0.14 }
+        { threshold: 0.85, color: '#3b6a1a', heightOffset: -0.14 },
+        { threshold: 0.64, color: '#4d8524', heightOffset: -0.06 },
+        { threshold: 0.34, color: '#619f31', heightOffset: 0.05 },
+        { threshold: 0.14, color: '#75b83f', heightOffset: 0.12 },
+        { threshold: 0.0, color: '#8cd14f', heightOffset: 0.18 }
       ],
       202,
-      0.9
+      0.88
     );
 
     // --- 1: GRASS_SIDE ---
@@ -669,22 +688,22 @@ export class TextureAtlas {
         const overhang = 4 + Math.floor(rnd(px >> 1, 0, 211) * 5);
         for (let py = 0; py < overhang; py++) {
           const r = rnd(px, py, 215);
-          let col = '#58912c';
-          let h = 0.66;
+          let col = '#5b982d';
+          let h = 0.68;
           if (py === overhang - 1) {
-            col = '#3b641c';
+            col = '#386219';
             h = 0.56;
-          } else if (py <= 1 && r > 0.5) {
-            col = '#73b43e';
-            h = 0.72;
+          } else if (py <= 1 && r > 0.45) {
+            col = '#7cc242';
+            h = 0.76;
           } else if (r > 0.72) {
-            col = '#4c8024';
+            col = '#4c8224';
             h = 0.62;
           }
           ctx.fillStyle = col;
           ctx.fillRect(x + px, y + py, 1, 1);
           this.setTileHeight(TextureIndex.GRASS_SIDE, px, py, h);
-          this.setTileRoughness(TextureIndex.GRASS_SIDE, px, py, 0.9);
+          this.setTileRoughness(TextureIndex.GRASS_SIDE, px, py, 0.88);
         }
       }
     });
@@ -932,26 +951,31 @@ export class TextureAtlas {
 
     // --- 19: WATER (seamless 32x32 tileable caustic wave base; shader animates UVs/normals) ---
     this.drawTile(TextureIndex.WATER, (ctx, x, y) => {
-      this.fillTileRoughness(TextureIndex.WATER, 0.08);
+      this.fillTileRoughness(TextureIndex.WATER, 0.06);
       for (let py = 0; py < T; py++) {
         const fy = (py / T) * Math.PI * 2;
         for (let px = 0; px < T; px++) {
           const fx = (px / T) * Math.PI * 2;
           const w =
-            Math.sin(fx + fy) * 0.4 +
-            Math.cos(fx * 2 - fy) * 0.32 +
-            Math.sin(fx - fy * 2) * 0.28;
+            Math.sin(fx + fy) * 0.36 +
+            Math.cos(fx * 2 - fy) * 0.28 +
+            Math.sin(fx - fy * 2) * 0.24 +
+            Math.cos(fx * 3 + fy * 2) * 0.14;
+          const crest = Math.max(0, w - 0.32);
           const col =
-            w > 0.55
-              ? '#5ea9ff'
-              : w > 0.2
-                ? '#3984f5'
-                : w > -0.25
-                  ? '#256ae0'
-                  : '#1850bf';
+            w > 0.6
+              ? '#78c5ff'
+              : w > 0.32
+                ? '#4fa0ff'
+                : w > 0.02
+                  ? '#2e79ed'
+                  : w > -0.32
+                    ? '#1f5fd6'
+                    : '#1447b8';
           ctx.fillStyle = col;
           ctx.fillRect(x + px, y + py, 1, 1);
-          this.setTileHeight(TextureIndex.WATER, px, py, 0.5 + w * 0.14);
+          this.setTileHeight(TextureIndex.WATER, px, py, 0.5 + w * 0.22);
+          this.setTileRoughness(TextureIndex.WATER, px, py, crest > 0.15 ? 0.03 : 0.065);
         }
       }
     });
@@ -1125,25 +1149,29 @@ export class TextureAtlas {
         const offset = (row & 1) * 8;
         for (let px = 0; px < T; px++) {
           const inBrickX = (px + offset) & 15;
+          const brickColIdx = ((px + offset) >> 4) & 1;
+          const brickTint = rnd(row, brickColIdx, 3319);
           const isMortar = inRowY === 7 || inBrickX === 0;
           const r = rnd(px, py, 3300);
-          let col = '#9c4839';
-          let h = 0.62;
-          let rough = 0.74;
+          let col = brickTint > 0.62 ? '#a64d3d' : brickTint < 0.28 ? '#913f32' : '#9c4839';
+          let h = 0.64;
+          let rough = 0.7;
           if (isMortar) {
-            col = '#cfc3b9';
-            h = 0.25;
-            rough = 0.92;
+            col = r > 0.5 ? '#d4c9bf' : '#c7bbb0';
+            h = 0.22;
+            rough = 0.94;
           } else if (inRowY === 0 || inBrickX === 1) {
-            col = '#b85c4b';
-            h = 0.72;
+            col = '#bf6250';
+            h = 0.76;
+            rough = 0.66;
           } else if (inRowY === 6 || inBrickX === 15) {
-            col = '#7b3529';
-            h = 0.5;
-          } else if (r > 0.75) {
-            col = '#8c3d30';
-          } else if (r < 0.18) {
-            col = '#ad5242';
+            col = '#743125';
+            h = 0.48;
+            rough = 0.78;
+          } else if (r > 0.78) {
+            col = '#87392c';
+          } else if (r < 0.16) {
+            col = '#b25646';
           }
           ctx.fillStyle = col;
           ctx.fillRect(x + px, y + py, 1, 1);
@@ -1465,31 +1493,36 @@ export class TextureAtlas {
 
     // --- 51: GLOWSTONE ---
     this.drawTile(TextureIndex.GLOWSTONE, (ctx, x, y) => {
-      this.fillTileRoughness(TextureIndex.GLOWSTONE, 0.42);
+      this.fillTileRoughness(TextureIndex.GLOWSTONE, 0.36);
       for (let py = 0; py < T; py++) {
         for (let px = 0; px < T; px++) {
           const cell = rnd(px >> 2, py >> 2, 1111);
           const fine = rnd(px, py, 1112);
           const v = cell * 0.65 + fine * 0.35;
-          let col = '#d19b2e';
-          let h = 0.55;
-          let emit = 0.75;
-          if (v > 0.76) {
-            col = '#fff099';
-            h = 0.76;
+          let col = '#d49d2a';
+          let h = 0.56;
+          let emit = 0.78;
+          let rough = 0.38;
+          if (v > 0.75) {
+            col = '#fff5b0';
+            h = 0.8;
             emit = 1.0;
-          } else if (v > 0.54) {
-            col = '#f2c84d';
-            h = 0.64;
-            emit = 0.88;
+            rough = 0.18;
+          } else if (v > 0.52) {
+            col = '#f7ce4f';
+            h = 0.66;
+            emit = 0.9;
+            rough = 0.28;
           } else if (v < 0.24) {
-            col = '#825714';
-            h = 0.32;
-            emit = 0.25;
+            col = '#7a4e11';
+            h = 0.28;
+            emit = 0.22;
+            rough = 0.86;
           }
           ctx.fillStyle = col;
           ctx.fillRect(x + px, y + py, 1, 1);
           this.setTileHeight(TextureIndex.GLOWSTONE, px, py, h);
+          this.setTileRoughness(TextureIndex.GLOWSTONE, px, py, rough);
           const [er, eg, eb] = hexToRgb(col);
           this.setTileEmissive(TextureIndex.GLOWSTONE, px, py, er * emit, eg * emit, eb * emit, 255);
         }
@@ -1804,38 +1837,44 @@ export class TextureAtlas {
     });
 
     this.drawTile(TextureIndex.REDSTONE_LAMP, (ctx, x, y) => {
-      this.fillTileRoughness(TextureIndex.REDSTONE_LAMP, 0.45);
+      this.fillTileRoughness(TextureIndex.REDSTONE_LAMP, 0.42);
       for (let py = 0; py < T; py++) {
         for (let px = 0; px < T; px++) {
           const grid = px < 2 || py < 2 || px >= 30 || py >= 30 || px === 15 || px === 16 || py === 15 || py === 16;
-          ctx.fillStyle = grid ? '#26170d' : rnd(px, py, 7301) > 0.55 ? '#6b4123' : '#52321b';
+          const corner = (px < 4 || px >= 28) && (py < 4 || py >= 28);
+          const col = grid
+            ? (corner ? '#3b2416' : '#24150c')
+            : (rnd(px, py, 7301) > 0.55 ? '#754827' : '#57341c');
+          ctx.fillStyle = col;
           ctx.fillRect(x + px, y + py, 1, 1);
-          this.setTileHeight(TextureIndex.REDSTONE_LAMP, px, py, grid ? 0.65 : 0.45);
+          this.setTileHeight(TextureIndex.REDSTONE_LAMP, px, py, grid ? 0.68 : 0.44);
+          this.setTileRoughness(TextureIndex.REDSTONE_LAMP, px, py, grid ? 0.34 : 0.48);
         }
       }
     });
 
     this.drawTile(TextureIndex.REDSTONE_LAMP_LIT, (ctx, x, y) => {
-      this.fillTileRoughness(TextureIndex.REDSTONE_LAMP_LIT, 0.3);
+      this.fillTileRoughness(TextureIndex.REDSTONE_LAMP_LIT, 0.24);
       for (let py = 0; py < T; py++) {
         for (let px = 0; px < T; px++) {
           const grid = px < 2 || py < 2 || px >= 30 || py >= 30 || px === 15 || px === 16 || py === 15 || py === 16;
           const d = Math.min(Math.abs(px - 8), Math.abs(px - 23)) + Math.min(Math.abs(py - 8), Math.abs(py - 23));
-          let col = '#e89d35';
-          let emit = 0.85;
+          let col = '#ea9f35';
+          let emit = 0.86;
           if (grid) {
-            col = '#3b2110';
-            emit = 0.15;
+            col = '#3d2211';
+            emit = 0.16;
           } else if (d < 4) {
-            col = '#ffffff';
+            col = '#fffbe0';
             emit = 1.0;
           } else if (d < 8) {
-            col = '#ffea9d';
-            emit = 0.95;
+            col = '#ffe994';
+            emit = 0.96;
           }
           ctx.fillStyle = col;
           ctx.fillRect(x + px, y + py, 1, 1);
-          this.setTileHeight(TextureIndex.REDSTONE_LAMP_LIT, px, py, grid ? 0.65 : 0.5);
+          this.setTileHeight(TextureIndex.REDSTONE_LAMP_LIT, px, py, grid ? 0.68 : 0.5);
+          this.setTileRoughness(TextureIndex.REDSTONE_LAMP_LIT, px, py, grid ? 0.34 : 0.22);
           const [er, eg, eb] = hexToRgb(col);
           this.setTileEmissive(TextureIndex.REDSTONE_LAMP_LIT, px, py, er * emit, eg * emit, eb * emit, 255);
         }
@@ -2321,15 +2360,15 @@ export class TextureAtlas {
     // --- 109: MOSS_BLOCK ---
     drawNoiseTile(
       TextureIndex.MOSS_BLOCK,
-      '#4d7a26',
+      '#4f7f27',
       [
-        { threshold: 0.8, color: '#395d1b', heightOffset: -0.1 },
-        { threshold: 0.52, color: '#5c8f30', heightOffset: 0.04 },
-        { threshold: 0.2, color: '#72aa3e', heightOffset: 0.1 },
-        { threshold: 0.0, color: '#8ac251', heightOffset: 0.16 }
+        { threshold: 0.8, color: '#355918', heightOffset: -0.14 },
+        { threshold: 0.52, color: '#5d9331', heightOffset: 0.05 },
+        { threshold: 0.2, color: '#75b040', heightOffset: 0.12 },
+        { threshold: 0.0, color: '#94cf55', heightOffset: 0.19 }
       ],
       1090,
-      0.94
+      0.93
     );
 
     // --- 110..111: CAMPFIRE ---
@@ -2389,23 +2428,36 @@ export class TextureAtlas {
     // --- 112..113: COPPER ---
     paintOre(TextureIndex.COPPER_ORE, '#f0946c', '#d16d45', '#3e9278', 112, 0.34);
     this.drawTile(TextureIndex.COPPER_BLOCK, (ctx, x, y) => {
-      this.fillTileRoughness(TextureIndex.COPPER_BLOCK, 0.28);
+      this.fillTileRoughness(TextureIndex.COPPER_BLOCK, 0.26);
       for (let py = 0; py < T; py++) {
         for (let px = 0; px < T; px++) {
           const border = px < 2 || py < 2 || px >= 30 || py >= 30;
+          const quadSeam = px === 15 || py === 15;
           const inner = px === 5 || py === 5 || px === 26 || py === 26;
-          let col = rnd(px, py, 1130) > 0.7 ? '#b55d3d' : '#d2734e';
+          const n = rnd(px, py, 1130);
+          let col = n > 0.72 ? '#b65d3c' : n < 0.2 ? '#de805a' : '#d2734e';
           let h = 0.56;
+          let rough = 0.28;
           if (border) {
-            col = px < 2 || py < 2 ? '#e99672' : '#8d4329';
-            h = 0.72;
+            col = px < 2 || py < 2 ? '#f0a07c' : '#853e24';
+            h = 0.74;
+            rough = px < 2 || py < 2 ? 0.16 : 0.34;
           } else if (inner) {
-            col = '#974a2e';
-            h = 0.4;
+            col = '#94472b';
+            h = 0.38;
+            rough = 0.38;
+          } else if (quadSeam) {
+            col = n > 0.7 ? '#4aa387' : '#8c4227';
+            h = 0.34;
+            rough = n > 0.7 ? 0.56 : 0.42;
+          } else if ((px < 4 || py < 4) && n > 0.88) {
+            col = '#57b094';
+            rough = 0.52;
           }
           ctx.fillStyle = col;
           ctx.fillRect(x + px, y + py, 1, 1);
           this.setTileHeight(TextureIndex.COPPER_BLOCK, px, py, h);
+          this.setTileRoughness(TextureIndex.COPPER_BLOCK, px, py, rough);
         }
       }
     });
@@ -2465,7 +2517,7 @@ export class TextureAtlas {
     const ed = emissiveImg.data;
 
     // Tile-local clamped Sobel-like derivative avoids normal bleeding across neighbor tiles
-    const strength = 2.6;
+    const strength = 3.0;
     for (let ty = 0; ty < TextureAtlas.TILES_PER_ROW; ty++) {
       for (let tx = 0; tx < TextureAtlas.TILES_PER_ROW; tx++) {
         const ox = tx * T;

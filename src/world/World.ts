@@ -4,7 +4,7 @@ import { Chunk, CHUNK_VOLUME, CHUNK_COLUMN_AREA } from './Chunk';
 import { TerrainGenerator } from './TerrainGenerator';
 import { TextureAtlas } from '../textures/TextureAtlas';
 import { FluidSimulator } from './FluidSimulator';
-import { NeighborMeshData } from './ChunkMesher';
+import { NeighborMeshData, ChunkMeshResult } from './ChunkMesher';
 import {
   ChunkWorkerRequest,
   ChunkWorkerResponse,
@@ -64,6 +64,24 @@ export class World {
   private nextRequestId: number = 1;
   private pendingGenRequests: Map<number, { dimension: WorkerDimension; cx: number; cz: number }> = new Map();
   private pendingMeshRequests: Map<number, { dimension: WorkerDimension; cx: number; cz: number; meshVersion: number }> = new Map();
+  private readyMeshQueue: { chunk: Chunk; mesh: ChunkMeshResult; light: Uint8Array; meshVersion: number }[] = [];
+
+  // 1-entry chunk cache & zero-GC scratch state for hot block/raycast lookups
+  private lastChunkCX: number = 999999;
+  private lastChunkCZ: number = 999999;
+  private lastChunkDim: WorkerDimension = 'overworld';
+  private lastChunkRef: Chunk | undefined = undefined;
+  private raycastNoHit: RaycastHit = {
+    hit: false,
+    block: Block.AIR,
+    pos: new THREE.Vector3(),
+    normal: new THREE.Vector3(),
+    distance: 0
+  };
+  private nearestTorchesScratch: { x: number; y: number; z: number; distSq: number }[] = [
+    { x: 0, y: 0, z: 0, distSq: Infinity },
+    { x: 0, y: 0, z: 0, distSq: Infinity }
+  ];
 
   public terrainMaterial: THREE.MeshStandardMaterial;
   public cutoutMaterial: THREE.MeshStandardMaterial;
@@ -78,8 +96,10 @@ export class World {
     uSunDirection: { value: THREE.Vector3 };
     uSunColor: { value: THREE.Color };
     uSkyColor: { value: THREE.Color };
+    uHorizonColor: { value: THREE.Color };
     uSeaLevel: { value: number };
     uWaterShimmer: { value: number };
+    uUnderwater: { value: number };
   };
 
   public terrainUniforms: {
@@ -90,6 +110,7 @@ export class World {
     uSkyColor: { value: THREE.Color };
     uSunIntensity: { value: number };
     uSeaLevel: { value: number };
+    uUnderwater: { value: number };
     uWaterTileRect: { value: THREE.Vector4 };
     uLavaTileRect: { value: THREE.Vector4 };
     uPortalTileRect: { value: THREE.Vector4 };
@@ -103,6 +124,7 @@ export class World {
     worldType: 'default' | 'flat' | 'amplified' = 'default'
   ) {
     this.scene = scene;
+    this.scene.userData.world = this;
     this.atlas = atlas;
     this.generator = new TerrainGenerator(seed, worldType);
     this.fluidSimulator = new FluidSimulator(this);
@@ -121,8 +143,10 @@ export class World {
       uSunDirection: { value: new THREE.Vector3(0.45, 0.85, 0.25).normalize() },
       uSunColor: { value: new THREE.Color(0xfff5dc) },
       uSkyColor: { value: new THREE.Color(0x8cb8ff) },
+      uHorizonColor: { value: new THREE.Color(0xb8d7ff) },
       uSeaLevel: { value: TerrainGenerator.SEA_LEVEL },
-      uWaterShimmer: { value: 1.0 }
+      uWaterShimmer: { value: 1.0 },
+      uUnderwater: { value: 0.0 }
     };
 
     this.terrainUniforms = {
@@ -133,6 +157,7 @@ export class World {
       uSkyColor: { value: new THREE.Color(0x8cb8ff) },
       uSunIntensity: { value: 1.0 },
       uSeaLevel: { value: TerrainGenerator.SEA_LEVEL },
+      uUnderwater: { value: 0.0 },
       uWaterTileRect: { value: tileRectVec(TextureIndex.WATER) },
       uLavaTileRect: { value: tileRectVec(TextureIndex.LAVA) },
       uPortalTileRect: { value: tileRectVec(TextureIndex.PORTAL) },
@@ -192,7 +217,25 @@ export class World {
     this.setupTerrainMaterialShader(this.terrainMaterial, 'terrain');
     this.setupTerrainMaterialShader(this.cutoutMaterial, 'cutout');
 
+    this.initDynamicTorchLights();
     this.initWorkerPool();
+  }
+
+  private initDynamicTorchLights() {
+    if (this.dynamicTorchLights.length > 0) return;
+    for (let i = 0; i < 2; i++) {
+      // Keep visible = true permanently and modulate intensity = 0 when idle so Three.js never recompiles shaders
+      const light = new THREE.PointLight(0xffaa44, 0.0, 11, 1.6);
+      light.visible = true;
+      this.scene.add(light);
+      this.dynamicTorchLights.push(light);
+    }
+  }
+
+  private invalidateChunkCache() {
+    this.lastChunkRef = undefined;
+    this.lastChunkCX = 999999;
+    this.lastChunkCZ = 999999;
   }
 
   private initWorkerPool() {
@@ -215,6 +258,50 @@ export class World {
     }
   }
 
+  private hasBorderLightEmitter(chunk: Chunk, nb: Chunk, dx: number, dz: number): boolean {
+    const W = TerrainGenerator.CHUNK_WIDTH;
+    const H = TerrainGenerator.CHUNK_HEIGHT;
+    const D = TerrainGenerator.CHUNK_DEPTH;
+    const chunkEdgeX = dx === 1 ? 15 : 0;
+    const nbEdgeX = dx === 1 ? 0 : 15;
+    const chunkEdgeZ = dz === 1 ? 15 : 0;
+    const nbEdgeZ = dz === 1 ? 0 : 15;
+
+    if (dx !== 0) {
+      for (let y = 0; y < H; y++) {
+        const rowBase = y * D * W;
+        for (let z = 0; z < D; z++) {
+          const cIdx = rowBase + z * W + chunkEdgeX;
+          const nIdx = rowBase + z * W + nbEdgeX;
+          if ((chunk.light[cIdx] & 0xf) > 1 || (nb.light[nIdx] & 0xf) > 1) return true;
+          const cb = chunk.data[cIdx];
+          const nbb = nb.data[nIdx];
+          if ((cb !== Block.AIR && (BLOCK_DEFS[cb]?.luminance ?? 0) > 0) ||
+              (nbb !== Block.AIR && (BLOCK_DEFS[nbb]?.luminance ?? 0) > 0)) {
+            return true;
+          }
+        }
+      }
+    } else {
+      for (let y = 0; y < H; y++) {
+        const chunkRow = (y * D + chunkEdgeZ) * W;
+        const nbRow = (y * D + nbEdgeZ) * W;
+        for (let x = 0; x < W; x++) {
+          const cIdx = chunkRow + x;
+          const nIdx = nbRow + x;
+          if ((chunk.light[cIdx] & 0xf) > 1 || (nb.light[nIdx] & 0xf) > 1) return true;
+          const cb = chunk.data[cIdx];
+          const nbb = nb.data[nIdx];
+          if ((cb !== Block.AIR && (BLOCK_DEFS[cb]?.luminance ?? 0) > 0) ||
+              (nbb !== Block.AIR && (BLOCK_DEFS[nbb]?.luminance ?? 0) > 0)) {
+            return true;
+          }
+        }
+      }
+    }
+    return false;
+  }
+
   private handleWorkerMessage(msg: ChunkWorkerResponse) {
     if (msg.type === 'generated') {
       const meta = this.pendingGenRequests.get(msg.requestId);
@@ -229,16 +316,21 @@ export class World {
 
       const chunk = new Chunk(meta.cx, meta.cz, msg.data, msg.biomes, msg.light);
       dimMap.set(key, chunk);
+      this.invalidateChunkCache();
 
-      // Re-mesh neighbors in active dimension so seams & AO update cleanly
+      // Re-mesh neighbors in active dimension for seam AO; only cascade full BFS relight when border has light emitters
       if (meta.dimension === this.currentDimension) {
         this.enqueueChunkMesh(chunk);
-        const dirs = [[-1, 0], [1, 0], [0, -1], [0, 1]];
-        for (const [dx, dz] of dirs) {
+        const dirs = [[-1, 0], [1, 0], [0, -1], [0, 1]] as const;
+        for (let i = 0; i < 4; i++) {
+          const dx = dirs[i][0];
+          const dz = dirs[i][1];
           const nb = dimMap.get(this.getChunkKey(meta.cx + dx, meta.cz + dz));
           if (nb && nb.mesh) {
             nb.isDirty = true;
-            nb.isLightDirty = true;
+            if (this.hasBorderLightEmitter(chunk, nb, dx, dz)) {
+              nb.isLightDirty = true;
+            }
             this.enqueueChunkMesh(nb);
           }
         }
@@ -255,36 +347,35 @@ export class World {
       const chunk = dimMap.get(this.getChunkKey(meta.cx, meta.cz));
       if (!chunk) return;
 
-      chunk.isMeshing = false;
-
       // Discard stale worker mesh if a block edit happened while worker was running
       if (chunk.meshVersion !== meta.meshVersion) {
+        chunk.isMeshing = false;
         chunk.isDirty = true;
-        this.enqueueChunkMesh(chunk);
+        if (meta.dimension === this.currentDimension) {
+          this.enqueueChunkMesh(chunk);
+        }
         return;
       }
 
-      const wasInScene = meta.dimension === this.currentDimension;
-      if (wasInScene) {
-        if (chunk.mesh) this.scene.remove(chunk.mesh);
-        if (chunk.cutoutMesh) this.scene.remove(chunk.cutoutMesh);
-        if (chunk.waterMesh) this.scene.remove(chunk.waterMesh);
+      // If dimension switched while worker was running, mark dirty cleanly instead of uploading to wrong scene
+      if (meta.dimension !== this.currentDimension) {
+        chunk.isMeshing = false;
+        chunk.isDirty = true;
+        return;
       }
 
-      const { solid, cutout, water } = chunk.applyMeshedBuffers(
-        msg.mesh,
-        this.terrainMaterial,
-        this.cutoutMaterial,
-        this.waterMaterial,
-        msg.light,
-        this.cutoutShadows
-      );
-
-      if (wasInScene) {
-        if (solid) this.scene.add(solid);
-        if (cutout) this.scene.add(cutout);
-        if (water) this.scene.add(water);
+      // Deduplicate any older queued mesh for the same chunk and buffer for paced GPU upload (max 2/frame)
+      for (let i = this.readyMeshQueue.length - 1; i >= 0; i--) {
+        if (this.readyMeshQueue[i].chunk === chunk) {
+          this.readyMeshQueue.splice(i, 1);
+        }
       }
+      this.readyMeshQueue.push({
+        chunk,
+        mesh: msg.mesh,
+        light: msg.light,
+        meshVersion: meta.meshVersion
+      });
     }
   }
 
@@ -295,6 +386,7 @@ export class World {
   }
 
   private setupWaterMaterialShader() {
+    this.waterMaterial.customProgramCacheKey = () => 'voxel_water_v3';
     this.waterMaterial.onBeforeCompile = (shader) => {
       shader.uniforms.uTime = this.waterUniforms.uTime;
       shader.uniforms.uShallowColor = this.waterUniforms.uShallowColor;
@@ -304,8 +396,10 @@ export class World {
       shader.uniforms.uSunDirection = this.waterUniforms.uSunDirection;
       shader.uniforms.uSunColor = this.waterUniforms.uSunColor;
       shader.uniforms.uSkyColor = this.waterUniforms.uSkyColor;
+      shader.uniforms.uHorizonColor = this.waterUniforms.uHorizonColor;
       shader.uniforms.uSeaLevel = this.waterUniforms.uSeaLevel;
       shader.uniforms.uWaterShimmer = this.waterUniforms.uWaterShimmer;
+      shader.uniforms.uUnderwater = this.waterUniforms.uUnderwater;
       shader.uniforms.uWaterTileRect = this.terrainUniforms.uWaterTileRect;
       shader.uniforms.uPortalTileRect = this.terrainUniforms.uPortalTileRect;
 
@@ -352,8 +446,10 @@ export class World {
         uniform vec3 uSunDirection;
         uniform vec3 uSunColor;
         uniform vec3 uSkyColor;
+        uniform vec3 uHorizonColor;
         uniform float uSeaLevel;
         uniform float uWaterShimmer;
+        uniform float uUnderwater;
         uniform vec4 uWaterTileRect;
         uniform vec4 uPortalTileRect;
         varying vec3 vCustomWorldPosition;
@@ -405,13 +501,13 @@ export class World {
             vec3 depthWaterCol = mix(uShallowColor, uDeepColor, depthFactor);
             float skyFade = mix(0.22, 1.0, vVoxelLight.x);
 
-            if (uWaterShimmer < 0.05) {
-              // Fast lightweight water tint + Fresnel without double trig caustics/foam loops
+            if (uWaterShimmer < 0.05 && uUnderwater < 0.5) {
+              // Fast lightweight water tint + Fresnel horizon reflection
               float cosTheta = clamp(dot(V, N), 0.0, 1.0);
               float fresnel = pow(1.0 - cosTheta, 3.2);
               vec3 litWater = mix(gl_FragColor.rgb, depthWaterCol * skyFade, 0.62);
-              vec3 skyRefl = mix(uFresnelColor, uSkyColor, 0.45);
-              litWater = mix(litWater, skyRefl, fresnel * 0.40);
+              vec3 skyRefl = mix(uHorizonColor, uSkyColor, 0.45);
+              litWater = mix(litWater, skyRefl, fresnel * 0.42);
               litWater += vec3(1.0, 0.58, 0.24) * (vVoxelLight.y * 0.35);
 
               gl_FragColor.rgb = litWater;
@@ -419,30 +515,42 @@ export class World {
             } else {
               float waveA = sin(vCustomWorldPosition.x * 2.4 + uTime * 2.5) * cos(vCustomWorldPosition.z * 2.4 + uTime * 2.0);
               float waveB = cos(vCustomWorldPosition.x * 4.1 - vCustomWorldPosition.z * 3.6 + uTime * 3.2);
-              vec3 waveNormal = normalize(N + vec3(waveA * 0.10, 0.0, waveB * 0.10));
+              vec3 waveNormal = normalize(N + vec3(waveA * 0.11, 0.0, waveB * 0.11));
 
-              // Fresnel reflection sheen
+              // Analytic Sky-Horizon Fresnel reflection + warm sunset sheen along solar azimuth
               float cosTheta = clamp(dot(V, waveNormal), 0.0, 1.0);
-              float fresnel = pow(1.0 - cosTheta, 3.8);
+              float fresnel = pow(1.0 - cosTheta, 3.5);
+              vec3 reflDir = reflect(-V, waveNormal);
+              vec3 sunD = normalize(uSunDirection);
+              float reflElev = clamp(reflDir.y, 0.0, 1.0);
+              vec3 gradSky = mix(uHorizonColor, uSkyColor, pow(reflElev, 0.65));
+              float sunAzimuthGlow = pow(max(dot(reflDir, sunD), 0.0), 10.0) * smoothstep(-0.18, 0.35, sunD.y);
+              vec3 skyRefl = mix(gradSky, uSunColor, clamp(sunAzimuthGlow * 0.68, 0.0, 0.8));
 
-              // Sun specular glint
-              vec3 H = normalize(normalize(uSunDirection) + V);
-              float sunSpec = pow(max(dot(waveNormal, H), 0.0), 72.0) * max(0.0, uSunDirection.y) * uWaterShimmer;
+              // Sharp solar path glitter & specular glint across surface ripples
+              vec3 H = normalize(sunD + V);
+              float sunSpec = pow(max(dot(waveNormal, H), 0.0), 84.0) * max(0.0, sunD.y) * uWaterShimmer;
 
-              // Animated caustics + subtle shoreline foam
+              // Animated caustics + delicate shoreline foam
               float c1 = sin(vCustomWorldPosition.x * 2.9 + uTime * 2.3) * cos(vCustomWorldPosition.z * 2.9 + uTime * 1.9);
               float c2 = cos(vCustomWorldPosition.x * 4.4 - vCustomWorldPosition.z * 4.2 - uTime * 2.8);
-              float caustics = pow(clamp((c1 + c2) * 0.5 + 0.5, 0.0, 1.0), 3.0) * uCausticsIntensity;
+              float caustics = pow(clamp((c1 + c2) * 0.5 + 0.5, 0.0, 1.0), 3.0) * max(uCausticsIntensity, uUnderwater * 0.85);
               float foam = smoothstep(0.28, 0.05, vWaterDepth) * (0.25 + 0.2 * sin(vCustomWorldPosition.x * 5.0 + vCustomWorldPosition.z * 5.0 + uTime * 3.0));
 
               // Voxel sky/block illumination modulation
               vec3 litWater = mix(gl_FragColor.rgb, depthWaterCol * skyFade, 0.62);
-              vec3 skyRefl = mix(uFresnelColor, uSkyColor, 0.45);
-              litWater = mix(litWater, skyRefl, fresnel * (0.45 + 0.2 * uWaterShimmer));
+              litWater = mix(litWater, skyRefl, fresnel * (0.48 + 0.22 * uWaterShimmer) * skyFade);
               litWater += vec3(0.42, 0.85, 0.98) * caustics * 0.18 * skyFade;
-              litWater += uSunColor * sunSpec * 0.85;
+              litWater += uSunColor * sunSpec * 0.92;
               litWater = mix(litWater, vec3(0.92, 0.97, 1.0), clamp(foam, 0.0, 0.45) * skyFade);
               litWater += vec3(1.0, 0.58, 0.24) * (vVoxelLight.y * 0.35);
+
+              if (uUnderwater > 0.5) {
+                float viewDist = distance(cameraPosition, vCustomWorldPosition);
+                float absorb = 1.0 - exp(-viewDist * 0.055);
+                litWater = mix(litWater * vec3(0.75, 0.95, 1.05), vec3(0.07, 0.38, 0.52) * skyFade, absorb * 0.72);
+                litWater += vec3(0.28, 0.82, 0.95) * caustics * 0.22 * skyFade;
+              }
 
               gl_FragColor.rgb = litWater;
               gl_FragColor.a = clamp(0.46 + depthFactor * 0.26 + fresnel * 0.26 + foam * 0.2, 0.45, 0.94);
@@ -455,7 +563,7 @@ export class World {
   }
 
   private setupTerrainMaterialShader(mat: THREE.MeshStandardMaterial, variant: 'terrain' | 'cutout') {
-    mat.customProgramCacheKey = () => `voxel_pbr_${variant}_v2`;
+    mat.customProgramCacheKey = () => `voxel_pbr_${variant}_v3`;
     mat.onBeforeCompile = (shader) => {
       shader.uniforms.uTime = this.terrainUniforms.uTime;
       shader.uniforms.uCausticsIntensity = this.terrainUniforms.uCausticsIntensity;
@@ -464,6 +572,7 @@ export class World {
       shader.uniforms.uSkyColor = this.terrainUniforms.uSkyColor;
       shader.uniforms.uSunIntensity = this.terrainUniforms.uSunIntensity;
       shader.uniforms.uSeaLevel = this.terrainUniforms.uSeaLevel;
+      shader.uniforms.uUnderwater = this.terrainUniforms.uUnderwater;
       shader.uniforms.uLavaTileRect = this.terrainUniforms.uLavaTileRect;
 
       shader.vertexShader = `
@@ -529,6 +638,7 @@ export class World {
         uniform vec3 uSkyColor;
         uniform float uSunIntensity;
         uniform float uSeaLevel;
+        uniform float uUnderwater;
         uniform vec4 uLavaTileRect;
         varying vec2 vVoxelLight;
         varying vec4 vTileRect;
@@ -646,13 +756,32 @@ export class World {
           vec3 warmBlockLight = vec3(1.0, 0.58, 0.24) * blkPower * 1.15;
           reflectedLight.indirectDiffuse += diffuseColor.rgb * warmBlockLight;
 
-          // Subtle underwater caustics below SEA_LEVEL on terrain floor
-          if (vTerrainWorldPos.y < uSeaLevel - 0.15 && skyAtten > 0.2 && uCausticsIntensity > 0.01) {
-            float wDepth = clamp(1.0 - (uSeaLevel - vTerrainWorldPos.y) / 18.0, 0.08, 1.0);
-            float c1 = sin(vTerrainWorldPos.x * 1.35 + uTime * 1.2) * cos(vTerrainWorldPos.z * 1.35 + uTime * 0.9);
-            float c2 = cos(vTerrainWorldPos.x * 2.1 - vTerrainWorldPos.z * 1.9 - uTime * 1.4);
-            float caust = pow(clamp((c1 + c2) * 0.5 + 0.5, 0.0, 1.0), 3.0);
-            reflectedLight.indirectDiffuse += diffuseColor.rgb * vec3(0.32, 0.78, 0.98) * caust * wDepth * skyAtten * uSunIntensity * uCausticsIntensity * 0.42;
+          // Underwater caustics below SEA_LEVEL or when camera is submerged (works across ALL graphics presets)
+          float causticStr = max(uCausticsIntensity, uUnderwater * 0.72);
+          if ((uUnderwater > 0.5 || vTerrainWorldPos.y < uSeaLevel - 0.15) && skyAtten > 0.16 && causticStr > 0.01) {
+            float subDepth = max(0.0, uSeaLevel - vTerrainWorldPos.y);
+            float wDepth = uUnderwater > 0.5
+              ? clamp(1.0 - subDepth / 22.0, 0.22, 1.0)
+              : clamp(1.0 - subDepth / 18.0, 0.08, 1.0);
+            float c1 = sin(vTerrainWorldPos.x * 1.35 + uTime * 1.35) * cos(vTerrainWorldPos.z * 1.35 + uTime * 1.05);
+            float c2 = cos(vTerrainWorldPos.x * 2.15 - vTerrainWorldPos.z * 1.95 - uTime * 1.55);
+            float caust = pow(clamp((c1 + c2) * 0.5 + 0.5, 0.0, 1.0), 2.8);
+            float sunBoost = mix(0.28, 1.0, clamp(uSunIntensity, 0.0, 1.0));
+            reflectedLight.indirectDiffuse += diffuseColor.rgb * vec3(0.32, 0.82, 0.98) * caust * wDepth * skyAtten * sunBoost * causticStr * (uUnderwater > 0.5 ? 0.58 : 0.42);
+          }
+          `
+        )
+        .replace(
+          '#include <dithering_fragment>',
+          `
+          #include <dithering_fragment>
+          if (uUnderwater > 0.5) {
+            float camDist = distance(cameraPosition, vTerrainWorldPos);
+            // Beer-Lambert wavelength-selective turquoise depth absorption on all graphics presets
+            vec3 transmittance = exp(-vec3(0.072, 0.024, 0.016) * camDist);
+            vec3 waterScatter = vec3(0.05, 0.34, 0.48) * mix(0.25, 1.0, clamp(uSunIntensity, 0.0, 1.0));
+            float scatterMix = 1.0 - exp(-camDist * 0.038);
+            gl_FragColor.rgb = mix(gl_FragColor.rgb * transmittance, waterScatter, scatterMix * 0.68);
           }
           `
         );
@@ -768,7 +897,9 @@ export class World {
     sunDir: THREE.Vector3,
     sunColor: THREE.Color,
     skyColor: THREE.Color,
-    sunIntensity: number
+    sunIntensity: number,
+    isUnderwater: boolean = false,
+    horizonColor?: THREE.Color
   ) {
     this.waterUniforms.uTime.value = timeSeconds;
     this.terrainUniforms.uTime.value = timeSeconds;
@@ -778,7 +909,19 @@ export class World {
     this.terrainUniforms.uSunColor.value.copy(sunColor);
     this.waterUniforms.uSkyColor.value.copy(skyColor);
     this.terrainUniforms.uSkyColor.value.copy(skyColor);
+    if (horizonColor) {
+      this.waterUniforms.uHorizonColor.value.copy(horizonColor);
+    } else {
+      this.waterUniforms.uHorizonColor.value.copy(skyColor);
+    }
     this.terrainUniforms.uSunIntensity.value = sunIntensity;
+    const underwaterVal = isUnderwater ? 1.0 : 0.0;
+    this.waterUniforms.uUnderwater.value = underwaterVal;
+    this.terrainUniforms.uUnderwater.value = underwaterVal;
+  }
+
+  public hasActiveWorkers(): boolean {
+    return this.workers.length > 0;
   }
 
   public getChunkKey(cx: number, cz: number): string {
@@ -786,7 +929,22 @@ export class World {
   }
 
   public getChunk(cx: number, cz: number): Chunk | undefined {
-    return this.chunks.get(this.getChunkKey(cx, cz));
+    if (
+      this.lastChunkRef &&
+      this.lastChunkCX === cx &&
+      this.lastChunkCZ === cz &&
+      this.lastChunkDim === this.currentDimension
+    ) {
+      return this.lastChunkRef;
+    }
+    const found = this.chunks.get(`${cx},${cz}`);
+    if (found) {
+      this.lastChunkCX = cx;
+      this.lastChunkCZ = cz;
+      this.lastChunkDim = this.currentDimension;
+      this.lastChunkRef = found;
+    }
+    return found;
   }
 
   public getOrCreateChunk(cx: number, cz: number): Chunk {
@@ -798,6 +956,10 @@ export class World {
       chunk = new Chunk(cx, cz, data, biomes);
       chunk.computeLighting(this.gatherNeighborLightData(cx, cz), this.hasSkyLight());
       this.chunks.set(key, chunk);
+      this.lastChunkCX = cx;
+      this.lastChunkCZ = cz;
+      this.lastChunkDim = this.currentDimension;
+      this.lastChunkRef = chunk;
 
       const neighbors = [
         this.getChunk(cx - 1, cz),
@@ -840,10 +1002,10 @@ export class World {
   public worldToChunkCoords(wx: number, wz: number): { cx: number; cz: number; lx: number; lz: number } {
     const fx = Math.floor(wx);
     const fz = Math.floor(wz);
-    const cx = Math.floor(fx / TerrainGenerator.CHUNK_WIDTH);
-    const cz = Math.floor(fz / TerrainGenerator.CHUNK_DEPTH);
-    const lx = ((fx % TerrainGenerator.CHUNK_WIDTH) + TerrainGenerator.CHUNK_WIDTH) % TerrainGenerator.CHUNK_WIDTH;
-    const lz = ((fz % TerrainGenerator.CHUNK_DEPTH) + TerrainGenerator.CHUNK_DEPTH) % TerrainGenerator.CHUNK_DEPTH;
+    const cx = fx >> 4;
+    const cz = fz >> 4;
+    const lx = fx & 15;
+    const lz = fz & 15;
     return { cx, cz, lx, lz };
   }
 
@@ -868,19 +1030,25 @@ export class World {
   public getBlock(wx: number, wy: number, wz: number): Block {
     const by = Math.floor(wy);
     if (by < 0 || by >= TerrainGenerator.CHUNK_HEIGHT) return Block.AIR;
-    const { cx, cz, lx, lz } = this.worldToChunkCoords(wx, wz);
-    const chunk = this.chunks.get(this.getChunkKey(cx, cz));
-    if (!chunk) return this.getPredictedBlock(Math.floor(wx), by, Math.floor(wz));
-    return chunk.getBlock(lx, by, lz);
+    const fx = Math.floor(wx);
+    const fz = Math.floor(wz);
+    const cx = fx >> 4;
+    const cz = fz >> 4;
+    const chunk = this.getChunk(cx, cz);
+    if (!chunk) return this.getPredictedBlock(fx, by, fz);
+    return chunk.getBlock(fx & 15, by, fz & 15);
   }
 
   public getLight(wx: number, wy: number, wz: number): { sky: number; block: number } {
     const by = Math.floor(wy);
     if (by >= TerrainGenerator.CHUNK_HEIGHT) return { sky: this.hasSkyLight() ? 15 : 0, block: 0 };
     if (by < 0) return { sky: 0, block: 0 };
-    const { cx, cz, lx, lz } = this.worldToChunkCoords(wx, wz);
-    const chunk = this.chunks.get(this.getChunkKey(cx, cz));
+    const fx = Math.floor(wx);
+    const fz = Math.floor(wz);
+    const chunk = this.getChunk(fx >> 4, fz >> 4);
     if (!chunk) return { sky: this.hasSkyLight() ? 15 : 0, block: 0 };
+    const lx = fx & 15;
+    const lz = fz & 15;
     return {
       sky: chunk.getSkyLight(lx, by, lz),
       block: chunk.getBlockLight(lx, by, lz)
@@ -890,9 +1058,10 @@ export class World {
   public getColumnHeight(wx: number, wz: number): number {
     const fx = Math.floor(wx);
     const fz = Math.floor(wz);
-    const { cx, cz, lx, lz } = this.worldToChunkCoords(fx, fz);
-    const chunk = this.chunks.get(this.getChunkKey(cx, cz));
+    const chunk = this.getChunk(fx >> 4, fz >> 4);
     if (chunk) {
+      const lx = fx & 15;
+      const lz = fz & 15;
       for (let y = TerrainGenerator.CHUNK_HEIGHT - 1; y >= 0; y--) {
         const b = chunk.getBlock(lx, y, lz);
         if (b !== Block.AIR && BLOCK_DEFS[b]?.solid) {
@@ -902,6 +1071,25 @@ export class World {
       return 0;
     }
     return this.generator.getHeight(fx, fz);
+  }
+
+  public getLoadedOrEstimatedHeight(wx: number, wz: number): number {
+    const fx = Math.floor(wx);
+    const fz = Math.floor(wz);
+    const chunk = this.getChunk(fx >> 4, fz >> 4);
+    if (chunk) {
+      const lx = fx & 15;
+      const lz = fz & 15;
+      for (let y = TerrainGenerator.CHUNK_HEIGHT - 1; y >= 1; y--) {
+        const block = chunk.getBlock(lx, y, lz);
+        if (block !== Block.AIR && block !== Block.WATER && block !== Block.LAVA && BLOCK_DEFS[block]?.solid) {
+          return y + 1;
+        }
+      }
+      return TerrainGenerator.SEA_LEVEL + 4;
+    }
+    if (this.currentDimension !== 'overworld') return TerrainGenerator.SEA_LEVEL + 4;
+    return this.generator.getHeight(fx, fz) + 1;
   }
 
   public enqueueChunkMesh(chunk: Chunk) {
@@ -917,7 +1105,10 @@ export class World {
     const by = Math.floor(wy);
     const bz = Math.floor(wz);
     if (by < 0 || by >= TerrainGenerator.CHUNK_HEIGHT) return false;
-    const { cx, cz, lx, lz } = this.worldToChunkCoords(bx, bz);
+    const cx = bx >> 4;
+    const cz = bz >> 4;
+    const lx = bx & 15;
+    const lz = bz & 15;
     const chunk = this.getOrCreateChunk(cx, cz);
     chunk.setBlock(lx, by, lz, block);
     this.fluidSimulator.onBlockChanged(bx, by, bz, block);
@@ -945,10 +1136,12 @@ export class World {
       this.enqueueChunkMesh(nb);
     }
 
-    // Immediate synchronous rebuild for instantaneous player interaction feedback
+    // Immediate synchronous rebuild for edited chunk; neighbors use workers when active
     this.rebuildChunkMesh(chunk);
-    for (const nb of dirtyNeighbors) {
-      this.rebuildChunkMesh(nb);
+    if (this.workers.length === 0) {
+      for (const nb of dirtyNeighbors) {
+        this.rebuildChunkMesh(nb);
+      }
     }
     return true;
   }
@@ -1165,6 +1358,9 @@ export class World {
           }
         }
       }
+
+      // Mount at most 2 ready worker meshes per frame (nearest first) to avoid GPU upload hitches
+      this.flushReadyMeshes(centerCX, centerCZ, 2);
     } else {
       // Synchronous time-budgeted fallback when Workers are unavailable (e.g. Node tests)
       const frameStart = performance.now();
@@ -1202,6 +1398,58 @@ export class World {
     this.updateDynamicTorchLights(playerX, playerZ, dt);
   }
 
+  private flushReadyMeshes(centerCX: number, centerCZ: number, maxUploads: number = 2) {
+    if (this.readyMeshQueue.length === 0) return;
+
+    if (this.readyMeshQueue.length > 1) {
+      this.readyMeshQueue.sort((a, b) => {
+        const aUnmounted = a.chunk.mesh ? 0 : -10000;
+        const bUnmounted = b.chunk.mesh ? 0 : -10000;
+        const distA = aUnmounted + (a.chunk.chunkX - centerCX) ** 2 + (a.chunk.chunkZ - centerCZ) ** 2;
+        const distB = bUnmounted + (b.chunk.chunkX - centerCX) ** 2 + (b.chunk.chunkZ - centerCZ) ** 2;
+        return distA - distB;
+      });
+    }
+
+    // Mount backlog briskly during initial spawn, otherwise strictly cap uploads per frame
+    const effectiveLimit = this.readyMeshQueue.length > 14 ? Math.min(4, this.readyMeshQueue.length) : maxUploads;
+    let mounted = 0;
+
+    while (this.readyMeshQueue.length > 0 && mounted < effectiveLimit) {
+      const entry = this.readyMeshQueue.shift()!;
+      const chunk = entry.chunk;
+      chunk.isMeshing = false;
+
+      if (!this.chunks.has(this.getChunkKey(chunk.chunkX, chunk.chunkZ))) {
+        continue;
+      }
+
+      if (chunk.meshVersion !== entry.meshVersion) {
+        chunk.isDirty = true;
+        this.enqueueChunkMesh(chunk);
+        continue;
+      }
+
+      if (chunk.mesh) this.scene.remove(chunk.mesh);
+      if (chunk.cutoutMesh) this.scene.remove(chunk.cutoutMesh);
+      if (chunk.waterMesh) this.scene.remove(chunk.waterMesh);
+
+      const { solid, cutout, water } = chunk.applyMeshedBuffers(
+        entry.mesh,
+        this.terrainMaterial,
+        this.cutoutMaterial,
+        this.waterMaterial,
+        entry.light,
+        this.cutoutShadows
+      );
+
+      if (solid) this.scene.add(solid);
+      if (cutout) this.scene.add(cutout);
+      if (water) this.scene.add(water);
+      mounted++;
+    }
+  }
+
   private dynamicTorchLights: THREE.PointLight[] = [];
   private torchLightUpdateTimer: number = 0;
 
@@ -1210,20 +1458,16 @@ export class World {
     if (this.torchLightUpdateTimer > 0) return;
     this.torchLightUpdateTimer = 0.25;
 
-    if (this.dynamicTorchLights.length === 0) {
-      for (let i = 0; i < 2; i++) {
-        const light = new THREE.PointLight(0xffaa44, 0.9, 11, 1.6);
-        light.visible = false;
-        this.scene.add(light);
-        this.dynamicTorchLights.push(light);
-      }
-    }
+    this.initDynamicTorchLights();
 
-    const centerCX = Math.floor(playerX / TerrainGenerator.CHUNK_WIDTH);
-    const centerCZ = Math.floor(playerZ / TerrainGenerator.CHUNK_DEPTH);
-
-    const nearestTorches: { pos: THREE.Vector3; distSq: number }[] = [];
+    const centerCX = Math.floor(playerX) >> 4;
+    const centerCZ = Math.floor(playerZ) >> 4;
     const maxRadiusSq = 14 * 14;
+
+    const top0 = this.nearestTorchesScratch[0];
+    const top1 = this.nearestTorchesScratch[1];
+    top0.distSq = Infinity;
+    top1.distSq = Infinity;
 
     for (let dx = -1; dx <= 1; dx++) {
       for (let dz = -1; dz <= 1; dz++) {
@@ -1234,21 +1478,26 @@ export class World {
           const ddz = pos.z - playerZ;
           const dSq = ddx * ddx + ddz * ddz;
           if (dSq < maxRadiusSq) {
-            nearestTorches.push({ pos, distSq: dSq });
+            if (dSq < top0.distSq) {
+              top1.x = top0.x; top1.y = top0.y; top1.z = top0.z; top1.distSq = top0.distSq;
+              top0.x = pos.x; top0.y = pos.y; top0.z = pos.z; top0.distSq = dSq;
+            } else if (dSq < top1.distSq) {
+              top1.x = pos.x; top1.y = pos.y; top1.z = pos.z; top1.distSq = dSq;
+            }
           }
         }
       }
     }
 
-    nearestTorches.sort((a, b) => a.distSq - b.distSq);
-
     for (let i = 0; i < this.dynamicTorchLights.length; i++) {
       const light = this.dynamicTorchLights[i];
-      if (i < nearestTorches.length) {
-        light.position.copy(nearestTorches[i].pos);
-        light.visible = true;
+      const slot = this.nearestTorchesScratch[i];
+      if (slot && slot.distSq < maxRadiusSq) {
+        light.position.set(slot.x, slot.y, slot.z);
+        light.intensity = 0.9;
       } else {
-        light.visible = false;
+        // Keep visible = true permanently and zero intensity so WebGL never recompiles shaders
+        light.intensity = 0.0;
       }
     }
   }
@@ -1276,14 +1525,6 @@ export class World {
 
   // Voxel Digital Differential Analyzer (DDA) raycasting
   public raycast(origin: THREE.Vector3, direction: THREE.Vector3, maxDistance: number = 6, includeFluids: boolean = false): RaycastHit {
-    const noHit: RaycastHit = {
-      hit: false,
-      block: Block.AIR,
-      pos: new THREE.Vector3(),
-      normal: new THREE.Vector3(),
-      distance: 0
-    };
-
     let x = Math.floor(origin.x);
     let y = Math.floor(origin.y);
     let z = Math.floor(origin.z);
@@ -1304,7 +1545,9 @@ export class World {
     let maxY = dy >= 0 ? (Math.floor(origin.y) + 1 - origin.y) * deltaY : (origin.y - Math.floor(origin.y)) * deltaY;
     let maxZ = dz >= 0 ? (Math.floor(origin.z) + 1 - origin.z) * deltaZ : (origin.z - Math.floor(origin.z)) * deltaZ;
 
-    const normal = new THREE.Vector3();
+    let nx = 0;
+    let ny = 0;
+    let nz = 0;
     let dist = 0;
 
     while (dist < maxDistance) {
@@ -1313,24 +1556,24 @@ export class World {
           x += stepX;
           dist = maxX;
           maxX += deltaX;
-          normal.set(-stepX, 0, 0);
+          nx = -stepX; ny = 0; nz = 0;
         } else {
           z += stepZ;
           dist = maxZ;
           maxZ += deltaZ;
-          normal.set(0, 0, -stepZ);
+          nx = 0; ny = 0; nz = -stepZ;
         }
       } else {
         if (maxY < maxZ) {
           y += stepY;
           dist = maxY;
           maxY += deltaY;
-          normal.set(0, -stepY, 0);
+          nx = 0; ny = -stepY; nz = 0;
         } else {
           z += stepZ;
           dist = maxZ;
           maxZ += deltaZ;
-          normal.set(0, 0, -stepZ);
+          nx = 0; ny = 0; nz = -stepZ;
         }
       }
 
@@ -1342,20 +1585,20 @@ export class World {
           hit: true,
           block,
           pos: new THREE.Vector3(x, y, z),
-          normal,
+          normal: new THREE.Vector3(nx, ny, nz),
           distance: dist
         };
       }
     }
 
-    return noHit;
+    return this.raycastNoHit;
   }
 
   public getSafeSpawnHeight(worldX: number, worldZ: number): number {
     const fx = Math.floor(worldX);
     const fz = Math.floor(worldZ);
-    const cx = Math.floor(fx / TerrainGenerator.CHUNK_WIDTH);
-    const cz = Math.floor(fz / TerrainGenerator.CHUNK_DEPTH);
+    const cx = fx >> 4;
+    const cz = fz >> 4;
     this.getOrCreateChunk(cx, cz);
 
     for (let y = TerrainGenerator.CHUNK_HEIGHT - 1; y >= 1; y--) {
@@ -1422,10 +1665,12 @@ export class World {
     }
 
     this.meshQueue = [];
+    this.readyMeshQueue = [];
     this.queuedKeys.clear();
     this.generationQueue = [];
     this.queuedGenKeys.clear();
     this.fluidSimulator.clear();
+    this.invalidateChunkCache();
     this.lastScanCX = 999999;
     this.lastScanCZ = 999999;
 
@@ -1500,6 +1745,8 @@ export class World {
     this.pendingGenRequests.clear();
     this.pendingMeshRequests.clear();
     this.pendingGenKeys.clear();
+    this.readyMeshQueue = [];
+    this.invalidateChunkCache();
     this.fluidSimulator.clear();
 
     for (const light of this.dynamicTorchLights) {

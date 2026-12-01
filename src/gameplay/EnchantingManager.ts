@@ -30,6 +30,21 @@ interface TableBook {
   glyphTimer: number;
 }
 
+interface PooledGlyph {
+  mesh: THREE.Mesh;
+  active: boolean;
+  mode: 'ambient' | 'burst';
+  age: number;
+  maxAge: number;
+  targetX: number;
+  targetZ: number;
+  vx: number;
+  vy: number;
+  vz: number;
+}
+
+const GLYPH_COLORS = [0x9b59b6, 0x3498db, 0x1abc9c, 0xe74c3c, 0xf1c40f] as const;
+
 export class EnchantingManager {
   private player: Player;
   private inventory: Inventory;
@@ -42,6 +57,12 @@ export class EnchantingManager {
   private scanTimer: number = 0;
   private bookMaterials: THREE.Material[] = [];
 
+  // Shared glyph particle pool (zero per-glyph rAF / geometry / material allocation)
+  private glyphGeometry: THREE.BoxGeometry;
+  private glyphMaterials: THREE.MeshBasicMaterial[] = [];
+  private glyphPool: PooledGlyph[] = [];
+  private static readonly MAX_GLYPH_POOL = 48;
+
   constructor(player: Player, inventory: Inventory, sounds: SoundManager, scene: THREE.Scene) {
     this.player = player;
     this.inventory = inventory;
@@ -49,6 +70,29 @@ export class EnchantingManager {
     this.scene = scene;
     this.particleGroup = new THREE.Group();
     scene.add(this.particleGroup);
+
+    this.glyphGeometry = new THREE.BoxGeometry(0.045, 0.045, 0.045);
+    for (let i = 0; i < GLYPH_COLORS.length; i++) {
+      this.glyphMaterials.push(new THREE.MeshBasicMaterial({ color: GLYPH_COLORS[i] }));
+    }
+    for (let i = 0; i < EnchantingManager.MAX_GLYPH_POOL; i++) {
+      const mesh = new THREE.Mesh(this.glyphGeometry, this.glyphMaterials[i % this.glyphMaterials.length]);
+      mesh.visible = false;
+      mesh.frustumCulled = false;
+      this.particleGroup.add(mesh);
+      this.glyphPool.push({
+        mesh,
+        active: false,
+        mode: 'ambient',
+        age: 0,
+        maxAge: 0.85,
+        targetX: 0,
+        targetZ: 0,
+        vx: 0,
+        vy: 0,
+        vz: 0,
+      });
+    }
   }
 
   // --- 3D INTERACTIVE ENCHANTING BOOK ON TABLE ---
@@ -131,10 +175,11 @@ export class EnchantingManager {
   }
 
   public update(dt: number, playerPos: THREE.Vector3, world: World) {
+    const clampedDt = Math.min(dt, 0.05);
     const time = performance.now() * 0.001;
 
     // 1. Periodic scan for nearby placed Enchanting Tables
-    this.scanTimer -= dt;
+    this.scanTimer -= clampedDt;
     if (this.scanTimer <= 0) {
       this.scanTimer = 2.5;
       this.scanNearbyTables(playerPos, world);
@@ -155,24 +200,24 @@ export class EnchantingManager {
       book.group.position.y = book.tablePos.y + 0.96 + Math.sin(time * 2.2 + book.tablePos.x) * 0.035;
 
       if (isPlayerNear) {
-        book.openAngle = THREE.MathUtils.lerp(book.openAngle, 0.72, dt * 5.0);
+        book.openAngle = THREE.MathUtils.lerp(book.openAngle, 0.72, clampedDt * 5.0);
 
         const dx = playerPos.x - book.group.position.x;
         const dz = playerPos.z - book.group.position.z;
         const targetYaw = Math.atan2(dx, dz) + Math.PI / 2;
-        book.currentYaw = THREE.MathUtils.lerp(book.currentYaw, targetYaw, dt * 4.0);
+        book.currentYaw = THREE.MathUtils.lerp(book.currentYaw, targetYaw, clampedDt * 4.0);
 
-        book.flipTime += dt * 3.8;
+        book.flipTime += clampedDt * 3.8;
         book.flippingPage.rotation.z = Math.sin(book.flipTime) * 0.45;
 
-        book.glyphTimer += dt;
+        book.glyphTimer += clampedDt;
         if (book.glyphTimer >= 0.45) {
           book.glyphTimer = 0;
           this.spawnSingleGlyph(book.tablePos);
         }
       } else {
-        book.openAngle = THREE.MathUtils.lerp(book.openAngle, 0.0, dt * 3.0);
-        book.currentYaw += dt * 0.45;
+        book.openAngle = THREE.MathUtils.lerp(book.openAngle, 0.0, clampedDt * 3.0);
+        book.currentYaw += clampedDt * 0.45;
         book.flippingPage.rotation.z = 0;
       }
 
@@ -180,6 +225,42 @@ export class EnchantingManager {
       book.leftCover.rotation.z = book.openAngle;
       book.rightCover.rotation.z = -book.openAngle;
     }
+
+    // 3. Step pooled arcane glyph particles synchronously (no per-glyph rAF / GPU dispose spikes)
+    const pullFactor = 1.0 - Math.exp(-2.45 * clampedDt);
+    for (let i = 0; i < this.glyphPool.length; i++) {
+      const glyph = this.glyphPool[i];
+      if (!glyph.active) continue;
+
+      glyph.age += clampedDt;
+      if (glyph.age >= glyph.maxAge) {
+        glyph.active = false;
+        glyph.mesh.visible = false;
+        continue;
+      }
+
+      const mesh = glyph.mesh;
+      if (glyph.mode === 'ambient') {
+        mesh.position.y += glyph.vy * clampedDt;
+        mesh.position.x += (glyph.targetX - mesh.position.x) * pullFactor;
+        mesh.position.z += (glyph.targetZ - mesh.position.z) * pullFactor;
+        mesh.rotation.x += 4.8 * clampedDt;
+        mesh.rotation.y += 4.8 * clampedDt;
+      } else {
+        mesh.position.x += glyph.vx * clampedDt;
+        mesh.position.y += glyph.vy * clampedDt;
+        mesh.position.z += glyph.vz * clampedDt;
+        mesh.rotation.x += 6.0 * clampedDt;
+        mesh.rotation.y += 6.0 * clampedDt;
+      }
+    }
+  }
+
+  private acquireGlyph(): PooledGlyph | null {
+    for (let i = 0; i < this.glyphPool.length; i++) {
+      if (!this.glyphPool[i].active) return this.glyphPool[i];
+    }
+    return null;
   }
 
   private scanNearbyTables(playerPos: THREE.Vector3, world: World) {
@@ -200,43 +281,30 @@ export class EnchantingManager {
   }
 
   private spawnSingleGlyph(pos: THREE.Vector3) {
-    const colors = [0x9b59b6, 0x3498db, 0x1abc9c, 0xe74c3c, 0xf1c40f];
-    const col = colors[Math.floor(Math.random() * colors.length)];
-    const pGeo = new THREE.BoxGeometry(0.04, 0.04, 0.04);
-    const pMat = new THREE.MeshBasicMaterial({ color: col });
-    const pMesh = new THREE.Mesh(pGeo, pMat);
+    const glyph = this.acquireGlyph();
+    if (!glyph) return;
 
     const angle = Math.random() * Math.PI * 2;
     const r = 0.5 + Math.random() * 0.4;
-    pMesh.position.set(
+    glyph.active = true;
+    glyph.mode = 'ambient';
+    glyph.age = 0;
+    glyph.maxAge = 0.85;
+    glyph.targetX = pos.x + 0.5;
+    glyph.targetZ = pos.z + 0.5;
+    glyph.vx = 0;
+    glyph.vy = 1.08;
+    glyph.vz = 0;
+
+    glyph.mesh.material = this.glyphMaterials[Math.floor(Math.random() * this.glyphMaterials.length)];
+    glyph.mesh.scale.setScalar(0.89);
+    glyph.mesh.position.set(
       pos.x + 0.5 + Math.sin(angle) * r,
       pos.y + 0.3 + Math.random() * 0.4,
       pos.z + 0.5 + Math.cos(angle) * r
     );
-
-    this.particleGroup.add(pMesh);
-
-    const startTime = performance.now();
-    const animate = () => {
-      const elapsed = (performance.now() - startTime) / 1000;
-      if (elapsed > 0.85) {
-        this.particleGroup.remove(pMesh);
-        pGeo.dispose();
-        pMat.dispose();
-        return;
-      }
-      pMesh.position.y += 0.018;
-      pMesh.position.x += (pos.x + 0.5 - pMesh.position.x) * 0.04;
-      pMesh.position.z += (pos.z + 0.5 - pMesh.position.z) * 0.04;
-      pMesh.rotation.x += 0.08;
-      pMesh.rotation.y += 0.08;
-      if (typeof requestAnimationFrame !== 'undefined') {
-        requestAnimationFrame(animate);
-      }
-    };
-    if (typeof requestAnimationFrame !== 'undefined') {
-      requestAnimationFrame(animate);
-    }
+    glyph.mesh.rotation.set(0, 0, 0);
+    glyph.mesh.visible = true;
   }
 
   // --- ENCHANTING LOGIC & OPTIONS ---
@@ -518,46 +586,27 @@ export class EnchantingManager {
 
   // Arcane glowing glyph particles floating around enchanting table on enchant
   public spawnEnchantingParticles(pos: THREE.Vector3) {
-    const colors = [0x9b59b6, 0x3498db, 0x1abc9c, 0xe74c3c, 0xf1c40f];
     for (let i = 0; i < 24; i++) {
-      const col = colors[Math.floor(Math.random() * colors.length)];
-      const pGeo = new THREE.BoxGeometry(0.05, 0.05, 0.05);
-      const pMat = new THREE.MeshBasicMaterial({ color: col });
-      const pMesh = new THREE.Mesh(pGeo, pMat);
+      const glyph = this.acquireGlyph();
+      if (!glyph) break;
 
-      pMesh.position.set(
+      glyph.active = true;
+      glyph.mode = 'burst';
+      glyph.age = 0;
+      glyph.maxAge = 0.8;
+      glyph.vx = (Math.random() - 0.5) * 1.5;
+      glyph.vy = 1.0 + Math.random() * 1.5;
+      glyph.vz = (Math.random() - 0.5) * 1.5;
+
+      glyph.mesh.material = this.glyphMaterials[Math.floor(Math.random() * this.glyphMaterials.length)];
+      glyph.mesh.scale.setScalar(1.11);
+      glyph.mesh.position.set(
         pos.x + 0.5 + (Math.random() - 0.5) * 1.2,
         pos.y + 0.8 + Math.random() * 0.5,
         pos.z + 0.5 + (Math.random() - 0.5) * 1.2
       );
-
-      const vel = new THREE.Vector3(
-        (Math.random() - 0.5) * 1.5,
-        1.0 + Math.random() * 1.5,
-        (Math.random() - 0.5) * 1.5
-      );
-
-      this.particleGroup.add(pMesh);
-
-      const startTime = performance.now();
-      const animate = () => {
-        const elapsed = (performance.now() - startTime) / 1000;
-        if (elapsed > 0.8) {
-          this.particleGroup.remove(pMesh);
-          pGeo.dispose();
-          pMat.dispose();
-          return;
-        }
-        pMesh.position.addScaledVector(vel, 0.016);
-        pMesh.rotation.x += 0.1;
-        pMesh.rotation.y += 0.1;
-        if (typeof requestAnimationFrame !== 'undefined') {
-          requestAnimationFrame(animate);
-        }
-      };
-      if (typeof requestAnimationFrame !== 'undefined') {
-        requestAnimationFrame(animate);
-      }
+      glyph.mesh.rotation.set(0, 0, 0);
+      glyph.mesh.visible = true;
     }
   }
 
@@ -570,6 +619,12 @@ export class EnchantingManager {
       mat.dispose();
     }
     this.bookMaterials = [];
+    this.glyphPool = [];
+    this.glyphGeometry.dispose();
+    for (const mat of this.glyphMaterials) {
+      mat.dispose();
+    }
+    this.glyphMaterials = [];
     this.scene.remove(this.particleGroup);
   }
 }

@@ -14,6 +14,8 @@ export class DebugScreen {
   private frameCount: number = 0;
   private lastFpsUpdate: number = 0;
   private fps: number = 60;
+  private lastRenderedFps: number = -1;
+  private lastPanelUpdate: number = -Infinity;
 
   public preset: string = '1080p';
   public renderScale: number = 1.0;
@@ -40,6 +42,7 @@ export class DebugScreen {
   public toggle() {
     this.isVisible = !this.isVisible;
     if (this.isVisible) {
+      this.lastPanelUpdate = -Infinity;
       this.debugContainer.classList.remove('hidden');
     } else {
       this.debugContainer.classList.add('hidden');
@@ -59,6 +62,8 @@ export class DebugScreen {
     }
 
     if (!this.isVisible) return;
+    if (now - this.lastPanelUpdate < 100) return;
+    this.lastPanelUpdate = now;
 
     const pos = this.player.position;
     const bx = Math.floor(pos.x);
@@ -119,11 +124,13 @@ export class DebugScreen {
   }
 
   private updateFpsPill() {
+    if (this.fps === this.lastRenderedFps) return;
     if (!this.fpsPillEl) {
       this.fpsPillEl = document.getElementById('fps-pill');
     }
     if (!this.fpsPillEl) return;
 
+    this.lastRenderedFps = this.fps;
     this.fpsPillEl.textContent = `${this.fps} FPS`;
     this.fpsPillEl.classList.remove('fps-mid', 'fps-low');
     if (this.fps < 30) {

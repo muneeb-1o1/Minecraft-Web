@@ -67,35 +67,73 @@ const CHUNK_VOL = W * H * D;
 
 const AO_LEVELS = [0.46, 0.66, 0.84, 1.0];
 
-function getBiomeFoliageTint(biomeIdx: number, block: Block): [number, number, number] {
+// Precomputed atlas UV table (256 tiles * 4 floats) to avoid [u0, v0, u1, v1] allocations in hot meshing loops
+const ATLAS_UV_TABLE = new Float32Array(256 * 4);
+for (let i = 0; i < 256; i++) {
+  const tileU = (i % ATLAS_TILES_PER_ROW) * ATLAS_TILE_SIZE;
+  const tileV = Math.floor(i / ATLAS_TILES_PER_ROW) * ATLAS_TILE_SIZE;
+  ATLAS_UV_TABLE[i * 4 + 0] = tileU / ATLAS_SIZE;
+  ATLAS_UV_TABLE[i * 4 + 1] = 1 - (tileV + ATLAS_TILE_SIZE) / ATLAS_SIZE;
+  ATLAS_UV_TABLE[i * 4 + 2] = (tileU + ATLAS_TILE_SIZE) / ATLAS_SIZE;
+  ATLAS_UV_TABLE[i * 4 + 3] = 1 - tileV / ATLAS_SIZE;
+}
+
+// Module-level scratch buffers (safe in both main thread and isolated Web Worker scope)
+const SLICE_SIZE = 16 * 128;
+const maskKey = new Int32Array(SLICE_SIZE);
+const maskTex = new Int16Array(SLICE_SIZE);
+const maskAO0 = new Uint8Array(SLICE_SIZE);
+const maskAO1 = new Uint8Array(SLICE_SIZE);
+const maskAO2 = new Uint8Array(SLICE_SIZE);
+const maskAO3 = new Uint8Array(SLICE_SIZE);
+const maskSky = new Uint8Array(SLICE_SIZE);
+const maskBlk = new Uint8Array(SLICE_SIZE);
+const maskColR = new Float32Array(SLICE_SIZE);
+const maskColG = new Float32Array(SLICE_SIZE);
+const maskColB = new Float32Array(SLICE_SIZE);
+const maskFoliage = new Uint8Array(SLICE_SIZE);
+const scratchTint = new Float32Array(3);
+const scratchBoxUV = new Float32Array(24); // 6 faces * 4 floats
+
+function writeBiomeFoliageTint(biomeIdx: number, block: Block) {
   // Cherry blossom leaves & pink blossoms carry their own rich pink palette -> neutral white tint
   if (block === Block.CHERRY_LEAVES || block === Block.PINK_BLOSSOM) {
-    return [1.0, 1.0, 1.0];
+    scratchTint[0] = 1.0; scratchTint[1] = 1.0; scratchTint[2] = 1.0;
+    return;
   }
   // Flowers/crops keep crisp natural colors
   if (block === Block.DANDELION || block === Block.POPPY || block === Block.BLUE_ORCHID ||
       block === Block.RED_MUSHROOM || block === Block.BROWN_MUSHROOM || block === Block.WHEAT_CROP) {
-    return [1.0, 1.0, 1.0];
+    scratchTint[0] = 1.0; scratchTint[1] = 1.0; scratchTint[2] = 1.0;
+    return;
   }
   const biome = indexToBiome(biomeIdx);
   switch (biome) {
     case BiomeType.PLAINS:
-      return [0.96, 1.02, 0.88];
+      scratchTint[0] = 0.96; scratchTint[1] = 1.02; scratchTint[2] = 0.88;
+      return;
     case BiomeType.FOREST:
-      return [0.88, 0.99, 0.84];
+      scratchTint[0] = 0.88; scratchTint[1] = 0.99; scratchTint[2] = 0.84;
+      return;
     case BiomeType.CHERRY_GROVE:
-      return [0.94, 1.03, 0.90];
+      scratchTint[0] = 0.94; scratchTint[1] = 1.03; scratchTint[2] = 0.90;
+      return;
     case BiomeType.SNOWY_TAIGA:
-      return [0.76, 0.92, 0.86];
+      scratchTint[0] = 0.76; scratchTint[1] = 0.92; scratchTint[2] = 0.86;
+      return;
     case BiomeType.MOUNTAINS:
-      return [0.84, 0.95, 0.86];
+      scratchTint[0] = 0.84; scratchTint[1] = 0.95; scratchTint[2] = 0.86;
+      return;
     case BiomeType.DESERT:
     case BiomeType.BADLANDS:
-      return [1.05, 0.94, 0.72];
+      scratchTint[0] = 1.05; scratchTint[1] = 0.94; scratchTint[2] = 0.72;
+      return;
     case BiomeType.OCEAN:
-      return [0.90, 1.0, 0.90];
+      scratchTint[0] = 0.90; scratchTint[1] = 1.0; scratchTint[2] = 0.90;
+      return;
     default:
-      return [1.0, 1.0, 1.0];
+      scratchTint[0] = 1.0; scratchTint[1] = 1.0; scratchTint[2] = 1.0;
+      return;
   }
 }
 
@@ -176,45 +214,48 @@ function finalizeBuilder(b: DynamicMeshBuilder, extraKey: 'aFoliage' | 'aWaterDe
 
 function pushQuad(
   b: DynamicMeshBuilder,
-  p0: [number, number, number],
-  p1: [number, number, number],
-  p2: [number, number, number],
-  p3: [number, number, number],
-  norm: [number, number, number],
+  x0: number, y0: number, z0: number,
+  x1: number, y1: number, z1: number,
+  x2: number, y2: number, z2: number,
+  x3: number, y3: number, z3: number,
+  nx: number, ny: number, nz: number,
   u0: number, v0: number, u1: number, v1: number,
-  c0: [number, number, number],
-  c1: [number, number, number],
-  c2: [number, number, number],
-  c3: [number, number, number],
-  l0: [number, number],
-  l1: [number, number],
-  l2: [number, number],
-  l3: [number, number],
+  r0: number, g0: number, b0: number,
+  r1: number, g1: number, b1: number,
+  r2: number, g2: number, b2: number,
+  r3: number, g3: number, b3: number,
+  sky0: number, blk0: number,
+  sky1: number, blk1: number,
+  sky2: number, blk2: number,
+  sky3: number, blk3: number,
   ex0: number, ex1: number, ex2: number, ex3: number,
   flipDiag: boolean = false
 ) {
   const v = b.vertexCount;
   b.positions.push(
-    p0[0], p0[1], p0[2],
-    p1[0], p1[1], p1[2],
-    p2[0], p2[1], p2[2],
-    p3[0], p3[1], p3[2]
+    x0, y0, z0,
+    x1, y1, z1,
+    x2, y2, z2,
+    x3, y3, z3
   );
-  for (let i = 0; i < 4; i++) {
-    b.normals.push(norm[0], norm[1], norm[2]);
-  }
+  b.normals.push(
+    nx, ny, nz,
+    nx, ny, nz,
+    nx, ny, nz,
+    nx, ny, nz
+  );
   b.uvs.push(u0, v0, u1, v0, u1, v1, u0, v1);
   b.colors.push(
-    c0[0], c0[1], c0[2],
-    c1[0], c1[1], c1[2],
-    c2[0], c2[1], c2[2],
-    c3[0], c3[1], c3[2]
+    r0, g0, b0,
+    r1, g1, b1,
+    r2, g2, b2,
+    r3, g3, b3
   );
   b.aLight.push(
-    l0[0], l0[1],
-    l1[0], l1[1],
-    l2[0], l2[1],
-    l3[0], l3[1]
+    sky0, blk0,
+    sky1, blk1,
+    sky2, blk2,
+    sky3, blk3
   );
   b.extra.push(ex0, ex1, ex2, ex3);
 
@@ -226,46 +267,96 @@ function pushQuad(
   b.vertexCount += 4;
 }
 
+function pushQuadUniform(
+  b: DynamicMeshBuilder,
+  x0: number, y0: number, z0: number,
+  x1: number, y1: number, z1: number,
+  x2: number, y2: number, z2: number,
+  x3: number, y3: number, z3: number,
+  nx: number, ny: number, nz: number,
+  u0: number, v0: number, u1: number, v1: number,
+  r: number, g: number, bl: number,
+  sky: number, blk: number,
+  ex: number
+) {
+  const v = b.vertexCount;
+  b.positions.push(
+    x0, y0, z0,
+    x1, y1, z1,
+    x2, y2, z2,
+    x3, y3, z3
+  );
+  b.normals.push(
+    nx, ny, nz,
+    nx, ny, nz,
+    nx, ny, nz,
+    nx, ny, nz
+  );
+  b.uvs.push(u0, v0, u1, v0, u1, v1, u0, v1);
+  b.colors.push(
+    r, g, bl,
+    r, g, bl,
+    r, g, bl,
+    r, g, bl
+  );
+  b.aLight.push(
+    sky, blk,
+    sky, blk,
+    sky, blk,
+    sky, blk
+  );
+  b.extra.push(ex, ex, ex, ex);
+  b.indices.push(v + 0, v + 1, v + 2, v + 0, v + 2, v + 3);
+  b.vertexCount += 4;
+}
+
+function setBoxFaceUV(faceIndex: number, u0: number, v0: number, u1: number, v1: number) {
+  const off = faceIndex * 4;
+  scratchBoxUV[off + 0] = u0;
+  scratchBoxUV[off + 1] = v0;
+  scratchBoxUV[off + 2] = u1;
+  scratchBoxUV[off + 3] = v1;
+}
+
+function setBoxUniformTileUV(texIndex: number) {
+  const tOff = texIndex * 4;
+  const u0 = ATLAS_UV_TABLE[tOff];
+  const v0 = ATLAS_UV_TABLE[tOff + 1];
+  const u1 = ATLAS_UV_TABLE[tOff + 2];
+  const v1 = ATLAS_UV_TABLE[tOff + 3];
+  for (let f = 0; f < 6; f++) {
+    setBoxFaceUV(f, u0, v0, u1, v1);
+  }
+}
+
 function pushBox(
   b: DynamicMeshBuilder,
   x0: number, y0: number, z0: number,
   x1: number, y1: number, z1: number,
-  uvs: [number, number, number, number][],
-  col: [number, number, number],
+  cr: number, cg: number, cb: number,
   skyNorm: number,
   blkNorm: number,
   foliage: number = 0
 ) {
   // PX, NX, PY, NY, PZ, NZ
-  const shades = [0.85, 0.85, 1.0, 0.62, 0.92, 0.92];
-  const faces: {
-    norm: [number, number, number];
-    pts: [[number, number, number], [number, number, number], [number, number, number], [number, number, number]];
-  }[] = [
-    { norm: [1, 0, 0], pts: [[x1, y0, z1], [x1, y0, z0], [x1, y1, z0], [x1, y1, z1]] },
-    { norm: [-1, 0, 0], pts: [[x0, y0, z0], [x0, y0, z1], [x0, y1, z1], [x0, y1, z0]] },
-    { norm: [0, 1, 0], pts: [[x0, y1, z1], [x1, y1, z1], [x1, y1, z0], [x0, y1, z0]] },
-    { norm: [0, -1, 0], pts: [[x0, y0, z0], [x1, y0, z0], [x1, y0, z1], [x0, y0, z1]] },
-    { norm: [0, 0, 1], pts: [[x0, y0, z1], [x1, y0, z1], [x1, y1, z1], [x0, y1, z1]] },
-    { norm: [0, 0, -1], pts: [[x1, y0, z0], [x0, y0, z0], [x0, y1, z0], [x1, y1, z0]] }
-  ];
-
-  for (let f = 0; f < 6; f++) {
-    const s = shades[f];
-    const c: [number, number, number] = [col[0] * s, col[1] * s, col[2] * s];
-    const [u0, v0, u1, v1] = uvs[f];
-    const l: [number, number] = [skyNorm, blkNorm];
-    pushQuad(
-      b,
-      faces[f].pts[0], faces[f].pts[1], faces[f].pts[2], faces[f].pts[3],
-      faces[f].norm,
-      u0, v0, u1, v1,
-      c, c, c, c,
-      l, l, l, l,
-      foliage, foliage, foliage, foliage,
-      false
-    );
-  }
+  pushQuadUniform(b, x1, y0, z1, x1, y0, z0, x1, y1, z0, x1, y1, z1, 1, 0, 0,
+    scratchBoxUV[0], scratchBoxUV[1], scratchBoxUV[2], scratchBoxUV[3],
+    cr * 0.85, cg * 0.85, cb * 0.85, skyNorm, blkNorm, foliage);
+  pushQuadUniform(b, x0, y0, z0, x0, y0, z1, x0, y1, z1, x0, y1, z0, -1, 0, 0,
+    scratchBoxUV[4], scratchBoxUV[5], scratchBoxUV[6], scratchBoxUV[7],
+    cr * 0.85, cg * 0.85, cb * 0.85, skyNorm, blkNorm, foliage);
+  pushQuadUniform(b, x0, y1, z1, x1, y1, z1, x1, y1, z0, x0, y1, z0, 0, 1, 0,
+    scratchBoxUV[8], scratchBoxUV[9], scratchBoxUV[10], scratchBoxUV[11],
+    cr, cg, cb, skyNorm, blkNorm, foliage);
+  pushQuadUniform(b, x0, y0, z0, x1, y0, z0, x1, y0, z1, x0, y0, z1, 0, -1, 0,
+    scratchBoxUV[12], scratchBoxUV[13], scratchBoxUV[14], scratchBoxUV[15],
+    cr * 0.62, cg * 0.62, cb * 0.62, skyNorm, blkNorm, foliage);
+  pushQuadUniform(b, x0, y0, z1, x1, y0, z1, x1, y1, z1, x0, y1, z1, 0, 0, 1,
+    scratchBoxUV[16], scratchBoxUV[17], scratchBoxUV[18], scratchBoxUV[19],
+    cr * 0.92, cg * 0.92, cb * 0.92, skyNorm, blkNorm, foliage);
+  pushQuadUniform(b, x1, y0, z0, x0, y0, z0, x0, y1, z0, x1, y1, z0, 0, 0, -1,
+    scratchBoxUV[20], scratchBoxUV[21], scratchBoxUV[22], scratchBoxUV[23],
+    cr * 0.92, cg * 0.92, cb * 0.92, skyNorm, blkNorm, foliage);
 }
 
 export function meshChunkData(
@@ -309,56 +400,26 @@ export function meshChunkData(
     return Block.AIR;
   };
 
-  const getLightLocalOrNeighbor = (lx: number, y: number, lz: number): [number, number] => {
-    if (y >= H) return [15, 0];
-    if (y < 0) return [0, 0];
-    let byte = 0xf0;
+  const getLightByteLocalOrNeighbor = (lx: number, y: number, lz: number): number => {
+    if (y >= H) return 0xf0;
+    if (y < 0) return 0x00;
     if (lx >= 0 && lx < W && lz >= 0 && lz < D) {
-      byte = light[getChunkIdx(lx, y, lz)];
-    } else if (lx === -1 && lz >= 0 && lz < D && neighbors?.nxLight) {
-      byte = neighbors.nxLight[getChunkIdx(15, y, lz)];
-    } else if (lx === W && lz >= 0 && lz < D && neighbors?.pxLight) {
-      byte = neighbors.pxLight[getChunkIdx(0, y, lz)];
-    } else if (lz === -1 && lx >= 0 && lx < W && neighbors?.nzLight) {
-      byte = neighbors.nzLight[getChunkIdx(lx, y, 15)];
-    } else if (lz === D && lx >= 0 && lx < W && neighbors?.pzLight) {
-      byte = neighbors.pzLight[getChunkIdx(lx, y, 0)];
+      return light[getChunkIdx(lx, y, lz)];
     }
-    return [(byte >> 4) & 0xf, byte & 0xf];
+    if (lx === -1 && lz >= 0 && lz < D && neighbors?.nxLight) {
+      return neighbors.nxLight[getChunkIdx(15, y, lz)];
+    }
+    if (lx === W && lz >= 0 && lz < D && neighbors?.pxLight) {
+      return neighbors.pxLight[getChunkIdx(0, y, lz)];
+    }
+    if (lz === -1 && lx >= 0 && lx < W && neighbors?.nzLight) {
+      return neighbors.nzLight[getChunkIdx(lx, y, 15)];
+    }
+    if (lz === D && lx >= 0 && lx < W && neighbors?.pzLight) {
+      return neighbors.pzLight[getChunkIdx(lx, y, 0)];
+    }
+    return 0xf0;
   };
-
-  // Precompute greedy mask workspace (16x16 slice max)
-  // Key encodes: blockId (bits 0..8), ao0..3 (bits 9..16), sky (bits 17..20), blk (bits 21..24), biomeTintFlag (bits 25..28)
-  const SLICE_SIZE = 16 * 128; // max slice size along U*V is 16*128 = 2048
-  const maskKey = new Int32Array(SLICE_SIZE);
-  const maskTex = new Int16Array(SLICE_SIZE);
-  const maskAO0 = new Uint8Array(SLICE_SIZE);
-  const maskAO1 = new Uint8Array(SLICE_SIZE);
-  const maskAO2 = new Uint8Array(SLICE_SIZE);
-  const maskAO3 = new Uint8Array(SLICE_SIZE);
-  const maskSky = new Uint8Array(SLICE_SIZE);
-  const maskBlk = new Uint8Array(SLICE_SIZE);
-  const maskColR = new Float32Array(SLICE_SIZE);
-  const maskColG = new Float32Array(SLICE_SIZE);
-  const maskColB = new Float32Array(SLICE_SIZE);
-  const maskFoliage = new Uint8Array(SLICE_SIZE);
-
-  // Track water depth per column for Beer-Lambert gradient
-  const waterBottomY = new Int16Array(256);
-  waterBottomY.fill(-1);
-  for (let z = 0; z < D; z++) {
-    for (let x = 0; x < W; x++) {
-      let lastSolid = -1;
-      for (let y = 0; y < H; y++) {
-        const b = data[getChunkIdx(x, y, z)] as Block;
-        if (b !== Block.WATER && b !== Block.AIR && b !== Block.KELP && b !== Block.SEAGRASS) {
-          lastSolid = y;
-        }
-      }
-      // Actually find depth down from sea level / surface per water voxel via quick loop
-      waterBottomY[z * 16 + x] = lastSolid;
-    }
-  }
 
   // Compute exact depth of water column beneath (x, y, z)
   const getWaterDepth = (x: number, y: number, z: number): number => {
@@ -388,83 +449,102 @@ export function meshChunkData(
         const wz = worldZ + z;
         const shape = def.renderShape ?? 'cube';
         const biomeIdx = biomes[z * 16 + x] ?? 0;
-        const [skyL, blkL] = getLightLocalOrNeighbor(x, y, z);
-        const skyNorm = skyL / 15;
-        const blkNorm = blkL / 15;
+        const lByte = getLightByteLocalOrNeighbor(x, y, z);
+        const skyNorm = ((lByte >> 4) & 0xf) / 15;
+        const blkNorm = (lByte & 0xf) / 15;
 
         // 1A. Cross geometry (flowers, tall grass, crops, mushrooms, cobwebs, seagrass, kelp, amethyst cluster, end crystal)
         if (shape === 'cross') {
           const texIdx = (block === Block.KELP && getBlockLocalOrNeighbor(x, y + 1, z) !== Block.KELP)
             ? TextureIndex.KELP_TOP
             : def.textures[0];
-          const [u0, v0, u1, v1] = getAtlasUV(texIdx);
-          const tint = def.foliageTint ? getBiomeFoliageTint(biomeIdx, block) : [1.0, 1.0, 1.0];
-          const c: [number, number, number] = [0.92 * tint[0], 0.92 * tint[1], 0.92 * tint[2]];
+          const tOff = texIdx * 4;
+          const u0 = ATLAS_UV_TABLE[tOff];
+          const v0 = ATLAS_UV_TABLE[tOff + 1];
+          const u1 = ATLAS_UV_TABLE[tOff + 2];
+          const v1 = ATLAS_UV_TABLE[tOff + 3];
+
+          let cr = 0.92, cg = 0.92, cb = 0.92;
+          if (def.foliageTint) {
+            writeBiomeFoliageTint(biomeIdx, block);
+            cr *= scratchTint[0];
+            cg *= scratchTint[1];
+            cb *= scratchTint[2];
+          }
           const isEmissive = block === Block.AMETHYST_CLUSTER || block === Block.END_CRYSTAL;
           const bNorm = isEmissive ? Math.max(blkNorm, 0.75) : blkNorm;
           const sway = (block === Block.COBWEB || block === Block.AMETHYST_CLUSTER || block === Block.END_CRYSTAL) ? 0.0 : 1.0;
-          const l: [number, number] = [skyNorm, bNorm];
 
           // Two crossed diagonal planes (front & back rendered because cutoutMaterial is DoubleSide)
-          pushQuad(
+          pushQuadUniform(
             cutout,
-            [wx + 0.1, y, wz + 0.1],
-            [wx + 0.9, y, wz + 0.9],
-            [wx + 0.9, y + 0.95, wz + 0.9],
-            [wx + 0.1, y + 0.95, wz + 0.1],
-            [0, 1, 0],
+            wx + 0.1, y, wz + 0.1,
+            wx + 0.9, y, wz + 0.9,
+            wx + 0.9, y + 0.95, wz + 0.9,
+            wx + 0.1, y + 0.95, wz + 0.1,
+            0, 1, 0,
             u0, v0, u1, v1,
-            c, c, c, c,
-            l, l, l, l,
-            sway, sway, sway, sway,
-            false
+            cr, cg, cb,
+            skyNorm, bNorm,
+            sway
           );
-          pushQuad(
+          pushQuadUniform(
             cutout,
-            [wx + 0.9, y, wz + 0.1],
-            [wx + 0.1, y, wz + 0.9],
-            [wx + 0.1, y + 0.95, wz + 0.9],
-            [wx + 0.9, y + 0.95, wz + 0.1],
-            [0, 1, 0],
+            wx + 0.9, y, wz + 0.1,
+            wx + 0.1, y, wz + 0.9,
+            wx + 0.1, y + 0.95, wz + 0.9,
+            wx + 0.9, y + 0.95, wz + 0.1,
+            0, 1, 0,
             u0, v0, u1, v1,
-            c, c, c, c,
-            l, l, l, l,
-            sway, sway, sway, sway,
-            false
+            cr, cg, cb,
+            skyNorm, bNorm,
+            sway
           );
           continue;
         }
 
         // 1B. Flat attachments (rails, lily pads, redstone wire, end portal)
         if (shape === 'flat') {
-          const [u0, v0, u1, v1] = getAtlasUV(def.textures[0]);
+          const tOff = def.textures[0] * 4;
+          const u0 = ATLAS_UV_TABLE[tOff];
+          const v0 = ATLAS_UV_TABLE[tOff + 1];
+          const u1 = ATLAS_UV_TABLE[tOff + 2];
+          const v1 = ATLAS_UV_TABLE[tOff + 3];
           const yOff = block === Block.END_PORTAL ? y + 0.75 : y + 0.03;
-          const tint = def.foliageTint ? getBiomeFoliageTint(biomeIdx, block) : [1.0, 1.0, 1.0];
-          const c: [number, number, number] = [0.95 * tint[0], 0.95 * tint[1], 0.95 * tint[2]];
+
+          let cr = 0.95, cg = 0.95, cb = 0.95;
+          if (def.foliageTint) {
+            writeBiomeFoliageTint(biomeIdx, block);
+            cr *= scratchTint[0];
+            cg *= scratchTint[1];
+            cb *= scratchTint[2];
+          }
           const bNorm = block === Block.END_PORTAL ? 1.0 : blkNorm;
           const target = block === Block.END_PORTAL ? water : cutout;
           const sway = block === Block.LILY_PAD ? 1.0 : 0.0;
-          const l: [number, number] = [skyNorm, bNorm];
 
-          pushQuad(
+          pushQuadUniform(
             target,
-            [wx, yOff, wz + 1],
-            [wx + 1, yOff, wz + 1],
-            [wx + 1, yOff, wz],
-            [wx, yOff, wz],
-            [0, 1, 0],
+            wx, yOff, wz + 1,
+            wx + 1, yOff, wz + 1,
+            wx + 1, yOff, wz,
+            wx, yOff, wz,
+            0, 1, 0,
             u0, v0, u1, v1,
-            c, c, c, c,
-            l, l, l, l,
-            sway, sway, sway, sway,
-            false
+            cr, cg, cb,
+            skyNorm, bNorm,
+            sway
           );
           continue;
         }
 
         // 1C. Torches (clean slender 3D post, fixing old East face vertex bug!)
         if (shape === 'torch') {
-          const [uMin, vMin, uMax, vMax] = getAtlasUV(def.textures[0]);
+          const tOff = def.textures[0] * 4;
+          const uMin = ATLAS_UV_TABLE[tOff];
+          const vMin = ATLAS_UV_TABLE[tOff + 1];
+          const uMax = ATLAS_UV_TABLE[tOff + 2];
+          const vMax = ATLAS_UV_TABLE[tOff + 3];
           const uSpan = uMax - uMin;
           const vSpan = vMax - vMin;
           const u0 = uMin + uSpan * (7.0 / 16.0);
@@ -481,22 +561,24 @@ export function meshChunkData(
           const y1 = y + 0.625;
 
           const isRedstone = block === Block.REDSTONE_TORCH;
-          const flameCol: [number, number, number] = isRedstone ? [1.5, 0.35, 0.3] : [1.45, 1.25, 0.85];
-          const stickCol: [number, number, number] = [0.92, 0.84, 0.72];
-          const l: [number, number] = [skyNorm, Math.max(blkNorm, isRedstone ? 0.55 : 0.95)];
+          const fr = isRedstone ? 1.5 : 1.45;
+          const fg = isRedstone ? 0.35 : 1.25;
+          const fb = isRedstone ? 0.3 : 0.85;
+          const sr = 0.92, sg = 0.84, sb = 0.72;
+          const bNorm = Math.max(blkNorm, isRedstone ? 0.55 : 0.95);
 
           // Top flame cap
-          pushQuad(cutout, [x0, y1, z1], [x1, y1, z1], [x1, y1, z0], [x0, y1, z0], [0, 1, 0], u0, vFlame, u1, v1, flameCol, flameCol, flameCol, flameCol, l, l, l, l, 0, 0, 0, 0);
+          pushQuadUniform(cutout, x0, y1, z1, x1, y1, z1, x1, y1, z0, x0, y1, z0, 0, 1, 0, u0, vFlame, u1, v1, fr, fg, fb, skyNorm, bNorm, 0);
           // Bottom
-          pushQuad(cutout, [x0, y0, z0], [x1, y0, z0], [x1, y0, z1], [x0, y0, z1], [0, -1, 0], u0, v0, u1, vFlame, [0.5, 0.4, 0.3], [0.5, 0.4, 0.3], [0.5, 0.4, 0.3], [0.5, 0.4, 0.3], l, l, l, l, 0, 0, 0, 0);
+          pushQuadUniform(cutout, x0, y0, z0, x1, y0, z0, x1, y0, z1, x0, y0, z1, 0, -1, 0, u0, v0, u1, vFlame, 0.5, 0.4, 0.3, skyNorm, bNorm, 0);
           // North (NZ)
-          pushQuad(cutout, [x1, y0, z0], [x0, y0, z0], [x0, y1, z0], [x1, y1, z0], [0, 0, -1], u1, v0, u0, v1, stickCol, stickCol, flameCol, flameCol, l, l, l, l, 0, 0, 0, 0);
+          pushQuad(cutout, x1, y0, z0, x0, y0, z0, x0, y1, z0, x1, y1, z0, 0, 0, -1, u1, v0, u0, v1, sr, sg, sb, sr, sg, sb, fr, fg, fb, fr, fg, fb, skyNorm, bNorm, skyNorm, bNorm, skyNorm, bNorm, skyNorm, bNorm, 0, 0, 0, 0);
           // South (PZ)
-          pushQuad(cutout, [x0, y0, z1], [x1, y0, z1], [x1, y1, z1], [x0, y1, z1], [0, 0, 1], u0, v0, u1, v1, stickCol, stickCol, flameCol, flameCol, l, l, l, l, 0, 0, 0, 0);
+          pushQuad(cutout, x0, y0, z1, x1, y0, z1, x1, y1, z1, x0, y1, z1, 0, 0, 1, u0, v0, u1, v1, sr, sg, sb, sr, sg, sb, fr, fg, fb, fr, fg, fb, skyNorm, bNorm, skyNorm, bNorm, skyNorm, bNorm, skyNorm, bNorm, 0, 0, 0, 0);
           // West (NX)
-          pushQuad(cutout, [x0, y0, z0], [x0, y0, z1], [x0, y1, z1], [x0, y1, z0], [-1, 0, 0], u0, v0, u1, v1, stickCol, stickCol, flameCol, flameCol, l, l, l, l, 0, 0, 0, 0);
-          // East (PX) — FIXED y1 on both top corners!
-          pushQuad(cutout, [x1, y0, z1], [x1, y0, z0], [x1, y1, z0], [x1, y1, z1], [1, 0, 0], u1, v0, u0, v1, stickCol, stickCol, flameCol, flameCol, l, l, l, l, 0, 0, 0, 0);
+          pushQuad(cutout, x0, y0, z0, x0, y0, z1, x0, y1, z1, x0, y1, z0, -1, 0, 0, u0, v0, u1, v1, sr, sg, sb, sr, sg, sb, fr, fg, fb, fr, fg, fb, skyNorm, bNorm, skyNorm, bNorm, skyNorm, bNorm, skyNorm, bNorm, 0, 0, 0, 0);
+          // East (PX)
+          pushQuad(cutout, x1, y0, z1, x1, y0, z0, x1, y1, z0, x1, y1, z1, 1, 0, 0, u1, v0, u0, v1, sr, sg, sb, sr, sg, sb, fr, fg, fb, fr, fg, fb, skyNorm, bNorm, skyNorm, bNorm, skyNorm, bNorm, skyNorm, bNorm, 0, 0, 0, 0);
 
           torchPositions.push(wx + 0.5, y + 0.65, wz + 0.5);
           continue;
@@ -504,48 +586,35 @@ export function meshChunkData(
 
         // 1D. Lantern (iron cap + glowing warm cage + optional hanging link)
         if (shape === 'lantern') {
-          const [uMin, vMin, uMax, vMax] = getAtlasUV(def.textures[0]);
+          const tOff = def.textures[0] * 4;
+          const uMin = ATLAS_UV_TABLE[tOff];
+          const vMin = ATLAS_UV_TABLE[tOff + 1];
+          const uMax = ATLAS_UV_TABLE[tOff + 2];
+          const vMax = ATLAS_UV_TABLE[tOff + 3];
           const uSpan = uMax - uMin;
           const vSpan = vMax - vMin;
-          // Body UVs (centered on glowing cage)
-          const bodyUV: [number, number, number, number] = [
-            uMin + uSpan * 0.25, vMin + vSpan * 0.06,
-            uMin + uSpan * 0.75, vMin + vSpan * 0.68
-          ];
-          const capUV: [number, number, number, number] = [
-            uMin + uSpan * 0.28, vMin + vSpan * 0.65,
-            uMin + uSpan * 0.72, vMin + vSpan * 0.85
-          ];
+
+          const bu0 = uMin + uSpan * 0.25, bv0 = vMin + vSpan * 0.06, bu1 = uMin + uSpan * 0.75, bv1 = vMin + vSpan * 0.68;
+          const cu0 = uMin + uSpan * 0.28, cv0 = vMin + vSpan * 0.65, cu1 = uMin + uSpan * 0.72, cv1 = vMin + vSpan * 0.85;
           const bNorm = Math.max(blkNorm, 1.0);
+
           // Main lantern body
-          pushBox(
-            cutout,
-            wx + 0.3125, y, wz + 0.3125,
-            wx + 0.6875, y + 0.4375, wz + 0.6875,
-            [bodyUV, bodyUV, capUV, capUV, bodyUV, bodyUV],
-            [1.15, 1.08, 0.92],
-            skyNorm, bNorm, 0
-          );
+          setBoxFaceUV(0, bu0, bv0, bu1, bv1);
+          setBoxFaceUV(1, bu0, bv0, bu1, bv1);
+          setBoxFaceUV(2, cu0, cv0, cu1, cv1);
+          setBoxFaceUV(3, cu0, cv0, cu1, cv1);
+          setBoxFaceUV(4, bu0, bv0, bu1, bv1);
+          setBoxFaceUV(5, bu0, bv0, bu1, bv1);
+          pushBox(cutout, wx + 0.3125, y, wz + 0.3125, wx + 0.6875, y + 0.4375, wz + 0.6875, 1.15, 1.08, 0.92, skyNorm, bNorm, 0);
+
           // Top iron cap
-          pushBox(
-            cutout,
-            wx + 0.375, y + 0.4375, wz + 0.375,
-            wx + 0.625, y + 0.5625, wz + 0.625,
-            [capUV, capUV, capUV, capUV, capUV, capUV],
-            [0.85, 0.88, 0.92],
-            skyNorm, bNorm, 0
-          );
+          for (let f = 0; f < 6; f++) setBoxFaceUV(f, cu0, cv0, cu1, cv1);
+          pushBox(cutout, wx + 0.375, y + 0.4375, wz + 0.375, wx + 0.625, y + 0.5625, wz + 0.625, 0.85, 0.88, 0.92, skyNorm, bNorm, 0);
+
           // Hanging chain if attached to ceiling
           const above = getBlockLocalOrNeighbor(x, y + 1, z);
           if (above !== Block.AIR && above !== Block.WATER) {
-            pushBox(
-              cutout,
-              wx + 0.45, y + 0.5625, wz + 0.45,
-              wx + 0.55, y + 1.0, wz + 0.55,
-              [capUV, capUV, capUV, capUV, capUV, capUV],
-              [0.7, 0.75, 0.8],
-              skyNorm, bNorm, 0
-            );
+            pushBox(cutout, wx + 0.45, y + 0.5625, wz + 0.45, wx + 0.55, y + 1.0, wz + 0.55, 0.7, 0.75, 0.8, skyNorm, bNorm, 0);
           }
           torchPositions.push(wx + 0.5, y + 0.3, wz + 0.5);
           continue;
@@ -553,80 +622,48 @@ export function meshChunkData(
 
         // 1E. Campfire (crossed logs + glowing ember bed + flame planes)
         if (shape === 'campfire') {
-          const sideUV = getAtlasUV(TextureIndex.OAK_LOG_SIDE);
-          const topUV = getAtlasUV(TextureIndex.CAMPFIRE_TOP);
-          const fireUV = getAtlasUV(TextureIndex.CAMPFIRE_SIDE);
           const bNorm = 1.0;
 
           // 4 stacked logs
-          pushBox(
-            solid,
-            wx + 0.05, y, wz + 0.12,
-            wx + 0.95, y + 0.22, wz + 0.34,
-            [sideUV, sideUV, sideUV, sideUV, sideUV, sideUV],
-            [0.85, 0.82, 0.80],
-            skyNorm, bNorm, 0
-          );
-          pushBox(
-            solid,
-            wx + 0.05, y, wz + 0.66,
-            wx + 0.95, y + 0.22, wz + 0.88,
-            [sideUV, sideUV, sideUV, sideUV, sideUV, sideUV],
-            [0.85, 0.82, 0.80],
-            skyNorm, bNorm, 0
-          );
-          pushBox(
-            solid,
-            wx + 0.12, y + 0.16, wz + 0.05,
-            wx + 0.34, y + 0.38, wz + 0.95,
-            [sideUV, sideUV, sideUV, sideUV, sideUV, sideUV],
-            [0.90, 0.86, 0.82],
-            skyNorm, bNorm, 0
-          );
-          pushBox(
-            solid,
-            wx + 0.66, y + 0.16, wz + 0.05,
-            wx + 0.88, y + 0.38, wz + 0.95,
-            [sideUV, sideUV, sideUV, sideUV, sideUV, sideUV],
-            [0.90, 0.86, 0.82],
-            skyNorm, bNorm, 0
-          );
+          setBoxUniformTileUV(TextureIndex.OAK_LOG_SIDE);
+          pushBox(solid, wx + 0.05, y, wz + 0.12, wx + 0.95, y + 0.22, wz + 0.34, 0.85, 0.82, 0.80, skyNorm, bNorm, 0);
+          pushBox(solid, wx + 0.05, y, wz + 0.66, wx + 0.95, y + 0.22, wz + 0.88, 0.85, 0.82, 0.80, skyNorm, bNorm, 0);
+          pushBox(solid, wx + 0.12, y + 0.16, wz + 0.05, wx + 0.34, y + 0.38, wz + 0.95, 0.90, 0.86, 0.82, skyNorm, bNorm, 0);
+          pushBox(solid, wx + 0.66, y + 0.16, wz + 0.05, wx + 0.88, y + 0.38, wz + 0.95, 0.90, 0.86, 0.82, skyNorm, bNorm, 0);
+
           // Ember bed
-          pushBox(
-            solid,
-            wx + 0.18, y + 0.02, wz + 0.18,
-            wx + 0.82, y + 0.24, wz + 0.82,
-            [topUV, topUV, topUV, topUV, topUV, topUV],
-            [1.35, 1.15, 0.9],
-            skyNorm, bNorm, 0
-          );
+          setBoxUniformTileUV(TextureIndex.CAMPFIRE_TOP);
+          pushBox(solid, wx + 0.18, y + 0.02, wz + 0.18, wx + 0.82, y + 0.24, wz + 0.82, 1.35, 1.15, 0.9, skyNorm, bNorm, 0);
+
           // Crossed flames
-          const fCol: [number, number, number] = [1.4, 1.25, 0.95];
-          const fl: [number, number] = [skyNorm, 1.0];
-          const [fu0, fv0, fu1, fv1] = fireUV;
-          pushQuad(
+          const fOff = TextureIndex.CAMPFIRE_SIDE * 4;
+          const fu0 = ATLAS_UV_TABLE[fOff];
+          const fv0 = ATLAS_UV_TABLE[fOff + 1];
+          const fu1 = ATLAS_UV_TABLE[fOff + 2];
+          const fv1 = ATLAS_UV_TABLE[fOff + 3];
+          pushQuadUniform(
             cutout,
-            [wx + 0.12, y + 0.15, wz + 0.12],
-            [wx + 0.88, y + 0.15, wz + 0.88],
-            [wx + 0.88, y + 0.95, wz + 0.88],
-            [wx + 0.12, y + 0.95, wz + 0.12],
-            [0, 1, 0],
+            wx + 0.12, y + 0.15, wz + 0.12,
+            wx + 0.88, y + 0.15, wz + 0.88,
+            wx + 0.88, y + 0.95, wz + 0.88,
+            wx + 0.12, y + 0.95, wz + 0.12,
+            0, 1, 0,
             fu0, fv0, fu1, fv1,
-            fCol, fCol, fCol, fCol,
-            fl, fl, fl, fl,
-            1.0, 1.0, 1.0, 1.0
+            1.4, 1.25, 0.95,
+            skyNorm, 1.0,
+            1.0
           );
-          pushQuad(
+          pushQuadUniform(
             cutout,
-            [wx + 0.88, y + 0.15, wz + 0.12],
-            [wx + 0.12, y + 0.15, wz + 0.88],
-            [wx + 0.12, y + 0.95, wz + 0.88],
-            [wx + 0.88, y + 0.95, wz + 0.12],
-            [0, 1, 0],
+            wx + 0.88, y + 0.15, wz + 0.12,
+            wx + 0.12, y + 0.15, wz + 0.88,
+            wx + 0.12, y + 0.95, wz + 0.88,
+            wx + 0.88, y + 0.95, wz + 0.12,
+            0, 1, 0,
             fu0, fv0, fu1, fv1,
-            fCol, fCol, fCol, fCol,
-            fl, fl, fl, fl,
-            1.0, 1.0, 1.0, 1.0
+            1.4, 1.25, 0.95,
+            skyNorm, 1.0,
+            1.0
           );
           torchPositions.push(wx + 0.5, y + 0.55, wz + 0.5);
           continue;
@@ -634,12 +671,10 @@ export function meshChunkData(
 
         // 1F. Fences (center post + connected horizontal rails to adjacent fences or solid blocks)
         if (shape === 'fence') {
-          const uv = getAtlasUV(def.textures[0]);
-          const uvs: [number, number, number, number][] = [uv, uv, uv, uv, uv, uv];
-          const col: [number, number, number] = [0.95, 0.95, 0.95];
+          setBoxUniformTileUV(def.textures[0]);
 
           // Center post (0.375 .. 0.625)
-          pushBox(solid, wx + 0.375, y, wz + 0.375, wx + 0.625, y + 1.0, wz + 0.625, uvs, col, skyNorm, blkNorm, 0);
+          pushBox(solid, wx + 0.375, y, wz + 0.375, wx + 0.625, y + 1.0, wz + 0.625, 0.95, 0.95, 0.95, skyNorm, blkNorm, 0);
 
           const connectsTo = (nb: Block) => {
             if (nb === Block.OAK_FENCE || nb === Block.NETHER_BRICK_FENCE) return true;
@@ -648,20 +683,20 @@ export function meshChunkData(
           };
 
           if (connectsTo(getBlockLocalOrNeighbor(x + 1, y, z))) {
-            pushBox(solid, wx + 0.625, y + 0.72, wz + 0.4375, wx + 1.0, y + 0.91, wz + 0.5625, uvs, col, skyNorm, blkNorm, 0);
-            pushBox(solid, wx + 0.625, y + 0.34, wz + 0.4375, wx + 1.0, y + 0.53, wz + 0.5625, uvs, col, skyNorm, blkNorm, 0);
+            pushBox(solid, wx + 0.625, y + 0.72, wz + 0.4375, wx + 1.0, y + 0.91, wz + 0.5625, 0.95, 0.95, 0.95, skyNorm, blkNorm, 0);
+            pushBox(solid, wx + 0.625, y + 0.34, wz + 0.4375, wx + 1.0, y + 0.53, wz + 0.5625, 0.95, 0.95, 0.95, skyNorm, blkNorm, 0);
           }
           if (connectsTo(getBlockLocalOrNeighbor(x - 1, y, z))) {
-            pushBox(solid, wx, y + 0.72, wz + 0.4375, wx + 0.375, y + 0.91, wz + 0.5625, uvs, col, skyNorm, blkNorm, 0);
-            pushBox(solid, wx, y + 0.34, wz + 0.4375, wx + 0.375, y + 0.53, wz + 0.5625, uvs, col, skyNorm, blkNorm, 0);
+            pushBox(solid, wx, y + 0.72, wz + 0.4375, wx + 0.375, y + 0.91, wz + 0.5625, 0.95, 0.95, 0.95, skyNorm, blkNorm, 0);
+            pushBox(solid, wx, y + 0.34, wz + 0.4375, wx + 0.375, y + 0.53, wz + 0.5625, 0.95, 0.95, 0.95, skyNorm, blkNorm, 0);
           }
           if (connectsTo(getBlockLocalOrNeighbor(x, y, z + 1))) {
-            pushBox(solid, wx + 0.4375, y + 0.72, wz + 0.625, wx + 0.5625, y + 0.91, wz + 1.0, uvs, col, skyNorm, blkNorm, 0);
-            pushBox(solid, wx + 0.4375, y + 0.34, wz + 0.625, wx + 0.5625, y + 0.53, wz + 1.0, uvs, col, skyNorm, blkNorm, 0);
+            pushBox(solid, wx + 0.4375, y + 0.72, wz + 0.625, wx + 0.5625, y + 0.91, wz + 1.0, 0.95, 0.95, 0.95, skyNorm, blkNorm, 0);
+            pushBox(solid, wx + 0.4375, y + 0.34, wz + 0.625, wx + 0.5625, y + 0.53, wz + 1.0, 0.95, 0.95, 0.95, skyNorm, blkNorm, 0);
           }
           if (connectsTo(getBlockLocalOrNeighbor(x, y, z - 1))) {
-            pushBox(solid, wx + 0.4375, y + 0.72, wz, wx + 0.5625, y + 0.91, wz + 0.375, uvs, col, skyNorm, blkNorm, 0);
-            pushBox(solid, wx + 0.4375, y + 0.34, wz, wx + 0.5625, y + 0.53, wz + 0.375, uvs, col, skyNorm, blkNorm, 0);
+            pushBox(solid, wx + 0.4375, y + 0.72, wz, wx + 0.5625, y + 0.91, wz + 0.375, 0.95, 0.95, 0.95, skyNorm, blkNorm, 0);
+            pushBox(solid, wx + 0.4375, y + 0.34, wz, wx + 0.5625, y + 0.53, wz + 0.375, 0.95, 0.95, 0.95, skyNorm, blkNorm, 0);
           }
           continue;
         }
@@ -672,6 +707,9 @@ export function meshChunkData(
           const isLava = block === Block.LAVA;
           const target = isLava ? solid : water;
           const wDepth = isWater ? Math.min(1.0, getWaterDepth(x, y, z) / 10.0) : 0.0;
+          const dropAbove = (isWater || isLava) && getBlockLocalOrNeighbor(x, y + 1, z) !== block;
+          const dropAmount = isWater ? -0.12 : isLava ? -0.10 : 0;
+          const extraVal = isWater ? (y < seaLevel - 2 ? Math.max(wDepth, 0.35) : wDepth) : 0.0;
 
           for (let f = 0; f < 6; f++) {
             const face = MESHER_FACES[f];
@@ -692,46 +730,41 @@ export function meshChunkData(
               if (!nDef.transparent && neighbor !== Block.AIR) continue;
             }
 
-            const [u0, v0, u1, v1] = getAtlasUV(def.textures[f]);
-            const [nSky, nBlk] = getLightLocalOrNeighbor(nx, ny, nz);
-            const lVal: [number, number] = [
-              Math.max(skyNorm, nSky / 15),
-              (isLava || block === Block.PORTAL) ? 1.0 : Math.max(blkNorm, nBlk / 15)
-            ];
+            const tOff = def.textures[f] * 4;
+            const u0 = ATLAS_UV_TABLE[tOff];
+            const v0 = ATLAS_UV_TABLE[tOff + 1];
+            const u1 = ATLAS_UV_TABLE[tOff + 2];
+            const v1 = ATLAS_UV_TABLE[tOff + 3];
 
-            const dropAbove = (isWater || isLava) && getBlockLocalOrNeighbor(x, y + 1, z) !== block;
-            const dropAmount = isWater ? -0.12 : isLava ? -0.10 : 0;
+            const nlByte = getLightByteLocalOrNeighbor(nx, ny, nz);
+            const lSky = Math.max(skyNorm, ((nlByte >> 4) & 0xf) / 15);
+            const lBlk = (isLava || block === Block.PORTAL) ? 1.0 : Math.max(blkNorm, (nlByte & 0xf) / 15);
 
             const c0 = face.corners[0];
             const c1 = face.corners[1];
             const c2 = face.corners[2];
             const c3 = face.corners[3];
 
-            const getDrop = (cy: number) => {
-              if (!dropAbove) return 0;
-              if (f === 2) return dropAmount;
-              if (cy === 1) return dropAmount;
-              return 0;
-            };
+            const d0 = dropAbove && (f === 2 || c0[1] === 1) ? dropAmount : 0;
+            const d1 = dropAbove && (f === 2 || c1[1] === 1) ? dropAmount : 0;
+            const d2 = dropAbove && (f === 2 || c2[1] === 1) ? dropAmount : 0;
+            const d3 = dropAbove && (f === 2 || c3[1] === 1) ? dropAmount : 0;
 
-            const tint: [number, number, number] = isLava
-              ? [1.15, 1.05, 0.95]
-              : [face.light, face.light, face.light];
+            const tr = isLava ? 1.15 : face.light;
+            const tg = isLava ? 1.05 : face.light;
+            const tb = isLava ? 0.95 : face.light;
 
-            const extraVal = isWater ? (y < seaLevel - 2 ? Math.max(wDepth, 0.35) : wDepth) : 0.0;
-
-            pushQuad(
+            pushQuadUniform(
               target,
-              [wx + c0[0], y + c0[1] + getDrop(c0[1]), wz + c0[2]],
-              [wx + c1[0], y + c1[1] + getDrop(c1[1]), wz + c1[2]],
-              [wx + c2[0], y + c2[1] + getDrop(c2[1]), wz + c2[2]],
-              [wx + c3[0], y + c3[1] + getDrop(c3[1]), wz + c3[2]],
-              [face.norm[0], face.norm[1], face.norm[2]],
+              wx + c0[0], y + c0[1] + d0, wz + c0[2],
+              wx + c1[0], y + c1[1] + d1, wz + c1[2],
+              wx + c2[0], y + c2[1] + d2, wz + c2[2],
+              wx + c3[0], y + c3[1] + d3, wz + c3[2],
+              face.norm[0], face.norm[1], face.norm[2],
               u0, v0, u1, v1,
-              tint, tint, tint, tint,
-              lVal, lVal, lVal, lVal,
-              extraVal, extraVal, extraVal, extraVal,
-              false
+              tr, tg, tb,
+              lSky, lBlk,
+              extraVal
             );
           }
           continue;
@@ -740,7 +773,11 @@ export function meshChunkData(
         // 1H. Alpha-cutout full cubes (leaves, spawner, brewing stand)
         if (isCutoutCubeBlock(block)) {
           const isLeaves = isLeavesBlock(block);
-          const tint = def.foliageTint ? getBiomeFoliageTint(biomeIdx, block) : [1.0, 1.0, 1.0];
+          let tr = 1.0, tg = 1.0, tb = 1.0;
+          if (def.foliageTint) {
+            writeBiomeFoliageTint(biomeIdx, block);
+            tr = scratchTint[0]; tg = scratchTint[1]; tb = scratchTint[2];
+          }
           const sway = isLeaves ? 1.0 : 0.0;
 
           for (let f = 0; f < 6; f++) {
@@ -754,29 +791,33 @@ export function meshChunkData(
             if (!nDef.transparent) continue;
             if (isLeaves && neighbor === block) continue; // Cull internal faces between same leaf type for huge perf gain
 
-            const [u0, v0, u1, v1] = getAtlasUV(def.textures[f]);
-            const [nSky, nBlk] = getLightLocalOrNeighbor(nx, ny, nz);
-            const lVal: [number, number] = [nSky / 15, nBlk / 15];
+            const tOff = def.textures[f] * 4;
+            const u0 = ATLAS_UV_TABLE[tOff];
+            const v0 = ATLAS_UV_TABLE[tOff + 1];
+            const u1 = ATLAS_UV_TABLE[tOff + 2];
+            const v1 = ATLAS_UV_TABLE[tOff + 3];
+
+            const nlByte = getLightByteLocalOrNeighbor(nx, ny, nz);
+            const lSky = ((nlByte >> 4) & 0xf) / 15;
+            const lBlk = (nlByte & 0xf) / 15;
             const shade = face.light * 0.95;
-            const c: [number, number, number] = [shade * tint[0], shade * tint[1], shade * tint[2]];
 
             const c0 = face.corners[0];
             const c1 = face.corners[1];
             const c2 = face.corners[2];
             const c3 = face.corners[3];
 
-            pushQuad(
+            pushQuadUniform(
               cutout,
-              [wx + c0[0], y + c0[1], wz + c0[2]],
-              [wx + c1[0], y + c1[1], wz + c1[2]],
-              [wx + c2[0], y + c2[1], wz + c2[2]],
-              [wx + c3[0], y + c3[1], wz + c3[2]],
-              [face.norm[0], face.norm[1], face.norm[2]],
+              wx + c0[0], y + c0[1], wz + c0[2],
+              wx + c1[0], y + c1[1], wz + c1[2],
+              wx + c2[0], y + c2[1], wz + c2[2],
+              wx + c3[0], y + c3[1], wz + c3[2],
+              face.norm[0], face.norm[1], face.norm[2],
               u0, v0, u1, v1,
-              c, c, c, c,
-              lVal, lVal, lVal, lVal,
-              sway, sway, sway, sway,
-              false
+              shade * tr, shade * tg, shade * tb,
+              lSky, lBlk,
+              sway
             );
           }
           continue;
@@ -847,15 +888,14 @@ export function meshChunkData(
   };
 
   // Sweep each of the 6 face orientations with AO-aware greedy rectangle extraction
-
   const solidTileRects: number[] = [];
 
   const emitGreedySolidQuad = (
-    p0: [number, number, number],
-    p1: [number, number, number],
-    p2: [number, number, number],
-    p3: [number, number, number],
-    norm: [number, number, number],
+    x0: number, y0: number, z0: number,
+    x1: number, y1: number, z1: number,
+    x2: number, y2: number, z2: number,
+    x3: number, y3: number, z3: number,
+    nx: number, ny: number, nz: number,
     texIndex: number,
     wTiles: number,
     hTiles: number,
@@ -864,8 +904,14 @@ export function meshChunkData(
     tintR: number, tintG: number, tintB: number,
     faceLight: number
   ) => {
-    const [u0, v0, u1, v1] = getAtlasUV(texIndex);
-    const l: [number, number] = [sky / 15, blk / 15];
+    const tOff = texIndex * 4;
+    const u0 = ATLAS_UV_TABLE[tOff];
+    const v0 = ATLAS_UV_TABLE[tOff + 1];
+    const u1 = ATLAS_UV_TABLE[tOff + 2];
+    const v1 = ATLAS_UV_TABLE[tOff + 3];
+
+    const skyNorm = sky / 15;
+    const blkNorm = blk / 15;
     const m0 = faceLight * AO_LEVELS[ao0];
     const m1 = faceLight * AO_LEVELS[ao1];
     const m2 = faceLight * AO_LEVELS[ao2];
@@ -877,42 +923,50 @@ export function meshChunkData(
     if (wTiles === 1 && hTiles === 1) {
       pushQuad(
         solid,
-        p0, p1, p2, p3,
-        norm,
+        x0, y0, z0, x1, y1, z1, x2, y2, z2, x3, y3, z3,
+        nx, ny, nz,
         u0, v0, u1, v1,
-        [m0 * tintR, m0 * tintG, m0 * tintB],
-        [m1 * tintR, m1 * tintG, m1 * tintB],
-        [m2 * tintR, m2 * tintG, m2 * tintB],
-        [m3 * tintR, m3 * tintG, m3 * tintB],
-        l, l, l, l,
+        m0 * tintR, m0 * tintG, m0 * tintB,
+        m1 * tintR, m1 * tintG, m1 * tintB,
+        m2 * tintR, m2 * tintG, m2 * tintB,
+        m3 * tintR, m3 * tintG, m3 * tintB,
+        skyNorm, blkNorm, skyNorm, blkNorm, skyNorm, blkNorm, skyNorm, blkNorm,
         0, 0, 0, 0,
         flipDiag
       );
-      for (let i = 0; i < 4; i++) solidTileRects.push(0, 0, 0, 0);
+      solidTileRects.push(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
     } else {
       // Tile-local coordinates [0..wTiles] x [0..hTiles] paired with atlas tile rect
       pushQuad(
         solid,
-        p0, p1, p2, p3,
-        norm,
+        x0, y0, z0, x1, y1, z1, x2, y2, z2, x3, y3, z3,
+        nx, ny, nz,
         0, 0, wTiles, hTiles,
-        [m0 * tintR, m0 * tintG, m0 * tintB],
-        [m1 * tintR, m1 * tintG, m1 * tintB],
-        [m2 * tintR, m2 * tintG, m2 * tintB],
-        [m3 * tintR, m3 * tintG, m3 * tintB],
-        l, l, l, l,
+        m0 * tintR, m0 * tintG, m0 * tintB,
+        m1 * tintR, m1 * tintG, m1 * tintB,
+        m2 * tintR, m2 * tintG, m2 * tintB,
+        m3 * tintR, m3 * tintG, m3 * tintB,
+        skyNorm, blkNorm, skyNorm, blkNorm, skyNorm, blkNorm, skyNorm, blkNorm,
         0, 0, 0, 0,
         flipDiag
       );
       const uSpan = u1 - u0;
       const vSpan = v1 - v0;
-      for (let i = 0; i < 4; i++) solidTileRects.push(u0, v0, uSpan, vSpan);
+      solidTileRects.push(
+        u0, v0, uSpan, vSpan,
+        u0, v0, uSpan, vSpan,
+        u0, v0, uSpan, vSpan,
+        u0, v0, uSpan, vSpan
+      );
     }
   };
 
   // Run greedy meshing for each of the 6 faces
   for (let f = 0; f < 6; f++) {
     const face = MESHER_FACES[f];
+    const fnx = face.norm[0];
+    const fny = face.norm[1];
+    const fnz = face.norm[2];
     const isX = f === 0 || f === 1;
     const isY = f === 2 || f === 3;
     const dLen = isY ? H : W;
@@ -954,10 +1008,16 @@ export function meshChunkData(
           const ao2 = computeFaceCornerAO(x, y, z, f, 2);
           const ao3 = computeFaceCornerAO(x, y, z, f, 3);
 
-          const [nSky, nBlk] = getLightLocalOrNeighbor(nx, ny, nz);
+          const nlByte = getLightByteLocalOrNeighbor(nx, ny, nz);
+          const nSky = (nlByte >> 4) & 0xf;
+          const nBlk = nlByte & 0xf;
           const biomeIdx = biomes[z * 16 + x] ?? 0;
           const applyTint = Boolean(def.foliageTint && (f === 2 || block === Block.MOSS_BLOCK));
-          const tint = applyTint ? getBiomeFoliageTint(biomeIdx, block) : [1.0, 1.0, 1.0];
+          let tR = 1.0, tG = 1.0, tB = 1.0;
+          if (applyTint) {
+            writeBiomeFoliageTint(biomeIdx, block);
+            tR = scratchTint[0]; tG = scratchTint[1]; tB = scratchTint[2];
+          }
           const tintKey = applyTint ? biomeIdx : 15;
 
           const key =
@@ -975,9 +1035,9 @@ export function meshChunkData(
           maskAO3[mIdx] = ao3;
           maskSky[mIdx] = nSky;
           maskBlk[mIdx] = nBlk;
-          maskColR[mIdx] = tint[0];
-          maskColG[mIdx] = tint[1];
-          maskColB[mIdx] = tint[2];
+          maskColR[mIdx] = tR;
+          maskColG[mIdx] = tG;
+          maskColB[mIdx] = tB;
           maskFoliage[mIdx] = block;
         }
       }
@@ -1034,81 +1094,59 @@ export function meshChunkData(
           const tintG = maskColG[startIdx];
           const tintB = maskColB[startIdx];
 
-          let p0: [number, number, number];
-          let p1: [number, number, number];
-          let p2: [number, number, number];
-          let p3: [number, number, number];
-
           if (f === 0) {
-            // PX: x = d + 1, Z = [u..u+w], Y = [v..v+h]
             const px = worldX + d + 1;
             const z0 = worldZ + u;
             const z1 = z0 + w;
-            p0 = [px, v, z1];
-            p1 = [px, v, z0];
-            p2 = [px, v + h, z0];
-            p3 = [px, v + h, z1];
+            emitGreedySolidQuad(
+              px, v, z1, px, v, z0, px, v + h, z0, px, v + h, z1,
+              fnx, fny, fnz, texIndex, w, h, ao0, ao1, ao2, ao3, sky, blk, tintR, tintG, tintB, face.light
+            );
           } else if (f === 1) {
-            // NX: x = d, Z = [u..u+w], Y = [v..v+h]
             const px = worldX + d;
             const z0 = worldZ + u;
             const z1 = z0 + w;
-            p0 = [px, v, z0];
-            p1 = [px, v, z1];
-            p2 = [px, v + h, z1];
-            p3 = [px, v + h, z0];
+            emitGreedySolidQuad(
+              px, v, z0, px, v, z1, px, v + h, z1, px, v + h, z0,
+              fnx, fny, fnz, texIndex, w, h, ao0, ao1, ao2, ao3, sky, blk, tintR, tintG, tintB, face.light
+            );
           } else if (f === 2) {
-            // PY: y = d + 1, X = [u..u+w], Z = [v..v+h]
             const py = d + 1;
             const x0 = worldX + u;
             const x1 = x0 + w;
             const z0 = worldZ + v;
             const z1 = z0 + h;
-            p0 = [x0, py, z1];
-            p1 = [x1, py, z1];
-            p2 = [x1, py, z0];
-            p3 = [x0, py, z0];
+            emitGreedySolidQuad(
+              x0, py, z1, x1, py, z1, x1, py, z0, x0, py, z0,
+              fnx, fny, fnz, texIndex, w, h, ao0, ao1, ao2, ao3, sky, blk, tintR, tintG, tintB, face.light
+            );
           } else if (f === 3) {
-            // NY: y = d, X = [u..u+w], Z = [v..v+h]
             const py = d;
             const x0 = worldX + u;
             const x1 = x0 + w;
             const z0 = worldZ + v;
             const z1 = z0 + h;
-            p0 = [x0, py, z0];
-            p1 = [x1, py, z0];
-            p2 = [x1, py, z1];
-            p3 = [x0, py, z1];
+            emitGreedySolidQuad(
+              x0, py, z0, x1, py, z0, x1, py, z1, x0, py, z1,
+              fnx, fny, fnz, texIndex, w, h, ao0, ao1, ao2, ao3, sky, blk, tintR, tintG, tintB, face.light
+            );
           } else if (f === 4) {
-            // PZ: z = d + 1, X = [u..u+w], Y = [v..v+h]
             const pz = worldZ + d + 1;
             const x0 = worldX + u;
             const x1 = x0 + w;
-            p0 = [x0, v, pz];
-            p1 = [x1, v, pz];
-            p2 = [x1, v + h, pz];
-            p3 = [x0, v + h, pz];
+            emitGreedySolidQuad(
+              x0, v, pz, x1, v, pz, x1, v + h, pz, x0, v + h, pz,
+              fnx, fny, fnz, texIndex, w, h, ao0, ao1, ao2, ao3, sky, blk, tintR, tintG, tintB, face.light
+            );
           } else {
-            // NZ: z = d, X = [u..u+w], Y = [v..v+h]
             const pz = worldZ + d;
             const x0 = worldX + u;
             const x1 = x0 + w;
-            p0 = [x1, v, pz];
-            p1 = [x0, v, pz];
-            p2 = [x0, v + h, pz];
-            p3 = [x1, v + h, pz];
+            emitGreedySolidQuad(
+              x1, v, pz, x0, v, pz, x0, v + h, pz, x1, v + h, pz,
+              fnx, fny, fnz, texIndex, w, h, ao0, ao1, ao2, ao3, sky, blk, tintR, tintG, tintB, face.light
+            );
           }
-
-          emitGreedySolidQuad(
-            p0, p1, p2, p3,
-            [face.norm[0], face.norm[1], face.norm[2]],
-            texIndex,
-            w, h,
-            ao0, ao1, ao2, ao3,
-            sky, blk,
-            tintR, tintG, tintB,
-            face.light
-          );
 
           // Clear covered cells from mask
           for (let dv = 0; dv < h; dv++) {

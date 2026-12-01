@@ -5,6 +5,46 @@ import { Block, BLOCK_DEFS, ItemEnchantment, isBlockItem } from '../world/BlockT
 import { SoundManager } from '../audio/SoundManager';
 import { TerrainGenerator } from '../world/TerrainGenerator';
 
+const _itemShadowCanvasSize = 32;
+let _sharedItemShadowGeo: THREE.CircleGeometry | null = null;
+let _sharedItemShadowMat: THREE.MeshBasicMaterial | null = null;
+
+function getSharedItemShadowAssets(): { geo: THREE.CircleGeometry; mat: THREE.MeshBasicMaterial } {
+  if (!_sharedItemShadowGeo) {
+    _sharedItemShadowGeo = new THREE.CircleGeometry(0.22, 14);
+    _sharedItemShadowGeo.rotateX(-Math.PI / 2);
+  }
+  if (!_sharedItemShadowMat) {
+    let tex: THREE.CanvasTexture | undefined;
+    if (typeof document !== 'undefined') {
+      const c = document.createElement('canvas');
+      c.width = _itemShadowCanvasSize;
+      c.height = _itemShadowCanvasSize;
+      const ctx = c.getContext('2d');
+      if (ctx) {
+        const g = ctx.createRadialGradient(16, 16, 1, 16, 16, 16);
+        g.addColorStop(0.0, 'rgba(0, 0, 0, 0.55)');
+        g.addColorStop(0.65, 'rgba(0, 0, 0, 0.22)');
+        g.addColorStop(1.0, 'rgba(0, 0, 0, 0.0)');
+        ctx.fillStyle = g;
+        ctx.fillRect(0, 0, 32, 32);
+      }
+      tex = new THREE.CanvasTexture(c);
+    }
+    _sharedItemShadowMat = new THREE.MeshBasicMaterial({
+      map: tex,
+      color: tex ? 0xffffff : 0x000000,
+      transparent: true,
+      opacity: tex ? 0.85 : 0.35,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -2,
+      polygonOffsetUnits: -2
+    });
+  }
+  return { geo: _sharedItemShadowGeo, mat: _sharedItemShadowMat };
+}
+
 export class ItemEntity {
   public id: number;
   public count: number;
@@ -20,6 +60,9 @@ export class ItemEntity {
   private age: number = 0;
   private scene: THREE.Scene;
   private ownsMaterial: boolean = false;
+  private contactShadow: THREE.Mesh;
+  private readonly playerCenterScratch: THREE.Vector3 = new THREE.Vector3();
+  private readonly pullDirScratch: THREE.Vector3 = new THREE.Vector3();
 
   constructor(
     scene: THREE.Scene,
@@ -82,6 +125,11 @@ export class ItemEntity {
 
     this.mesh.position.copy(this.position);
     this.scene.add(this.mesh);
+
+    const shadowAssets = getSharedItemShadowAssets();
+    this.contactShadow = new THREE.Mesh(shadowAssets.geo, shadowAssets.mat);
+    this.contactShadow.position.set(this.position.x, this.position.y + 0.02, this.position.z);
+    this.scene.add(this.contactShadow);
   }
 
   public update(
@@ -160,6 +208,7 @@ export class ItemEntity {
 
     // Simple block ground collision within CHUNK_HEIGHT = 128
     const gy = Math.floor(this.position.y);
+    let isGrounded = false;
     if (gy >= 0 && gy < TerrainGenerator.CHUNK_HEIGHT) {
       const blockBelow = world.getBlock(Math.floor(this.position.x), gy, Math.floor(this.position.z));
       if (blockBelow !== Block.AIR && blockBelow !== Block.WATER && blockBelow !== Block.LAVA && BLOCK_DEFS[blockBelow]?.solid) {
@@ -167,6 +216,7 @@ export class ItemEntity {
         this.velocity.y = 0;
         this.velocity.x *= 0.8;
         this.velocity.z *= 0.8;
+        isGrounded = true;
       }
     }
 
@@ -174,14 +224,20 @@ export class ItemEntity {
     const bob = Math.sin(this.age * 4) * 0.08;
     this.mesh.position.set(this.position.x, this.position.y + 0.16 + bob, this.position.z);
     this.mesh.rotation.y += dt * 2.5;
+    this.contactShadow.visible = isGrounded && !inFluid;
+    if (this.contactShadow.visible) {
+      this.contactShadow.position.set(this.position.x, this.position.y + 0.02, this.position.z);
+      const s = 0.88 - bob * 1.1;
+      this.contactShadow.scale.set(s, 1, s);
+    }
 
     // Magnetic pull towards player if closer than 2.5 blocks
-    const playerCenter = player.position.clone().add(new THREE.Vector3(0, 0.8, 0));
-    const distToPlayer = this.position.distanceTo(playerCenter);
+    this.playerCenterScratch.set(player.position.x, player.position.y + 0.8, player.position.z);
+    const distToPlayer = this.position.distanceTo(this.playerCenterScratch);
 
     if (distToPlayer < 2.5 && this.age > 0.4) {
-      const pullDir = playerCenter.clone().sub(this.position).normalize();
-      this.position.add(pullDir.multiplyScalar(dt * 7.5));
+      this.pullDirScratch.copy(this.playerCenterScratch).sub(this.position).normalize();
+      this.position.addScaledVector(this.pullDirScratch, dt * 7.5);
 
       // Pickup distance
       if (distToPlayer < 0.9) {
@@ -209,6 +265,7 @@ export class ItemEntity {
     if (!this.isAlive && !this.mesh.parent) return;
     this.isAlive = false;
     this.scene.remove(this.mesh);
+    this.scene.remove(this.contactShadow);
     this.mesh.geometry.dispose();
     if (this.ownsMaterial) {
       if (Array.isArray(this.mesh.material)) {

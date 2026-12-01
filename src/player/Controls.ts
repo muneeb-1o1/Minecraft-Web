@@ -37,6 +37,10 @@ export class Controls {
   public onDropItem?: () => void;
   public onPointerLock?: () => void;
   public onPointerUnlock?: () => void;
+  public onFullscreenChange?: (active: boolean) => void;
+  public onFullscreenAttempt?: (result: { active: boolean; supported: boolean }) => void;
+  public onOrientationChange?: (locked: boolean) => void;
+  public onOrientationAttempt?: (result: { locked: boolean; supported: boolean }) => void;
 
   // Touch screen controls settings
   public touchMode: TouchControlMode = 'auto';
@@ -45,12 +49,31 @@ export class Controls {
   public touchInvertPitch: boolean = false;
   public touchTapMode: 'place' | 'mine' = 'place';
   public touchPinchZoom: boolean = true;
+  public hapticsEnabled: boolean = true;
+
+  // Fullscreen & screen orientation state
+  public isLandscapeLocked: boolean = false;
+  public orientationPreference: 'auto' | 'landscape' = 'auto';
 
   // Virtual analog movement & actions
   public moveAxisX: number = 0;
   public moveAxisY: number = 0;
   public virtualSprint: boolean = false;
+  public virtualSprintLock: boolean = false;
   public virtualSneak: boolean = false;
+
+  // Persistent result object to avoid per-frame allocations in consumeMouseLook()
+  private readonly lookDeltaResult: { dx: number; dy: number } = { dx: 0, dy: 0 };
+
+  // Cached DOM references for hot touch handlers
+  private actionPadEl: HTMLElement | null = null;
+  private touchCornerActionsEl: HTMLElement | null = null;
+  private joystickZoneEl: HTMLElement | null = null;
+  private joystickKnobEl: HTMLElement | null = null;
+  private touchSprintBtnEl: HTMLElement | null = null;
+  private touchFullscreenBtnEl: HTMLElement | null = null;
+  private touchRotateBtnEl: HTMLElement | null = null;
+  private titleScreenEl: HTMLElement | null = null;
 
   // Touch tracking internal state
   private activeTouchId: number | null = null;
@@ -73,6 +96,16 @@ export class Controls {
 
   constructor(canvas: HTMLCanvasElement) {
     this.canvas = canvas;
+    if (typeof document !== 'undefined') {
+      this.actionPadEl = document.getElementById('touch-action-pad');
+      this.touchCornerActionsEl = document.getElementById('touch-corner-actions');
+      this.joystickZoneEl = document.getElementById('touch-joystick-zone');
+      this.joystickKnobEl = document.getElementById('touch-joystick-knob');
+      this.touchSprintBtnEl = document.getElementById('touch-sprint-btn');
+      this.touchFullscreenBtnEl = document.getElementById('touch-fullscreen-btn');
+      this.touchRotateBtnEl = document.getElementById('touch-rotate-btn');
+      this.titleScreenEl = document.getElementById('title-screen');
+    }
     this.initEvents();
     this.initTouchListeners();
     this.initTouchDpad();
@@ -103,6 +136,15 @@ export class Controls {
       }
     });
 
+    // Fullscreen state synchronization (handles ESC key exits and browser UI toggles)
+    const handleFullscreenChange = () => {
+      const active = this.isFullscreenActive();
+      this.syncFullscreenButtonState();
+      this.onFullscreenChange?.(active);
+    };
+    document.addEventListener('fullscreenchange', handleFullscreenChange);
+    document.addEventListener('webkitfullscreenchange', handleFullscreenChange);
+
     // Click canvas to automatically lock pointer and focus game
     this.canvas.addEventListener('click', () => {
       if (!this.isLocked) {
@@ -120,9 +162,10 @@ export class Controls {
       this.resetAllTouchStates();
     });
 
-    // Mouse movement
+    // Mouse movement with Chromium pointer-lock warp spike rejection
     window.addEventListener('mousemove', (e) => {
       if (this.isLocked) {
+        if (Math.abs(e.movementX) > 160 || Math.abs(e.movementY) > 160) return;
         this.mouseLook.dx += e.movementX;
         this.mouseLook.dy += e.movementY;
       }
@@ -239,14 +282,146 @@ export class Controls {
     });
   }
 
+  private syncFullscreenButtonState() {
+    if (!this.touchFullscreenBtnEl && typeof document !== 'undefined') {
+      this.touchFullscreenBtnEl = document.getElementById('touch-fullscreen-btn');
+    }
+    this.touchFullscreenBtnEl?.classList.toggle('active', this.isFullscreenActive());
+  }
+
+  private syncRotateButtonState() {
+    if (!this.touchRotateBtnEl && typeof document !== 'undefined') {
+      this.touchRotateBtnEl = document.getElementById('touch-rotate-btn');
+    }
+    this.touchRotateBtnEl?.classList.toggle('active', this.isLandscapeLocked);
+  }
+
+  public triggerHaptic(ms: number = 10) {
+    if (!this.touchEnabled || !this.hapticsEnabled) return;
+    try {
+      if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+        navigator.vibrate(ms);
+      }
+    } catch (_) {}
+  }
+
+  public isFullscreenActive(): boolean {
+    if (typeof document === 'undefined') return false;
+    return Boolean(document.fullscreenElement || (document as unknown as { webkitFullscreenElement?: Element | null }).webkitFullscreenElement);
+  }
+
+  public async toggleFullscreen(): Promise<{ active: boolean; supported: boolean }> {
+    if (typeof document === 'undefined') {
+      return { active: false, supported: false };
+    }
+    const docEl = document.documentElement as HTMLElement & {
+      webkitRequestFullscreen?: () => Promise<void> | void;
+    };
+    const doc = document as Document & {
+      webkitExitFullscreen?: () => Promise<void> | void;
+      webkitFullscreenEnabled?: boolean;
+    };
+    const requestFn = docEl?.requestFullscreen || docEl?.webkitRequestFullscreen;
+    const exitFn = doc.exitFullscreen || doc.webkitExitFullscreen;
+    const supported =
+      typeof requestFn === 'function' &&
+      (doc.fullscreenEnabled ?? doc.webkitFullscreenEnabled ?? true);
+
+    if (!supported) {
+      this.syncFullscreenButtonState();
+      const res = { active: this.isFullscreenActive(), supported: false };
+      this.onFullscreenAttempt?.(res);
+      return res;
+    }
+
+    try {
+      if (this.isFullscreenActive()) {
+        if (typeof exitFn === 'function') {
+          await exitFn.call(doc);
+        }
+      } else {
+        await requestFn.call(docEl);
+      }
+      const active = this.isFullscreenActive();
+      this.syncFullscreenButtonState();
+      const res = { active, supported: true };
+      this.onFullscreenAttempt?.(res);
+      return res;
+    } catch {
+      this.syncFullscreenButtonState();
+      const res = { active: this.isFullscreenActive(), supported: false };
+      this.onFullscreenAttempt?.(res);
+      return res;
+    }
+  }
+
+  public async toggleOrientationLock(): Promise<{ locked: boolean; supported: boolean }> {
+    if (typeof screen === 'undefined' || !screen.orientation) {
+      this.isLandscapeLocked = false;
+      this.orientationPreference = 'auto';
+      this.syncRotateButtonState();
+      this.onOrientationChange?.(false);
+      const res = { locked: false, supported: false };
+      this.onOrientationAttempt?.(res);
+      return res;
+    }
+
+    const orientationAny = screen.orientation as ScreenOrientation & {
+      lock?: (orientation: string) => Promise<void>;
+      unlock?: () => void;
+    };
+
+    if (this.isLandscapeLocked) {
+      try {
+        orientationAny.unlock?.();
+      } catch (_) {}
+      this.isLandscapeLocked = false;
+      this.orientationPreference = 'auto';
+      this.syncRotateButtonState();
+      this.onOrientationChange?.(false);
+      const res = { locked: false, supported: typeof orientationAny.lock === 'function' };
+      this.onOrientationAttempt?.(res);
+      return res;
+    }
+
+    if (typeof orientationAny.lock !== 'function') {
+      this.isLandscapeLocked = false;
+      this.orientationPreference = 'auto';
+      this.syncRotateButtonState();
+      this.onOrientationChange?.(false);
+      const res = { locked: false, supported: false };
+      this.onOrientationAttempt?.(res);
+      return res;
+    }
+
+    try {
+      await orientationAny.lock('landscape');
+      this.isLandscapeLocked = true;
+      this.orientationPreference = 'landscape';
+      this.syncRotateButtonState();
+      this.onOrientationChange?.(true);
+      const res = { locked: true, supported: true };
+      this.onOrientationAttempt?.(res);
+      return res;
+    } catch {
+      this.isLandscapeLocked = false;
+      this.orientationPreference = 'auto';
+      this.syncRotateButtonState();
+      this.onOrientationChange?.(false);
+      const res = { locked: false, supported: false };
+      this.onOrientationAttempt?.(res);
+      return res;
+    }
+  }
+
   private resetJoystickState() {
     this.joystickTouchId = null;
     this.moveAxisX = 0;
     this.moveAxisY = 0;
-    this.virtualSprint = false;
+    this.virtualSprint = this.virtualSprintLock;
     if (typeof document === 'undefined') return;
-    const zone = document.getElementById('touch-joystick-zone');
-    const knob = document.getElementById('touch-joystick-knob');
+    const zone = this.joystickZoneEl ?? (this.joystickZoneEl = document.getElementById('touch-joystick-zone'));
+    const knob = this.joystickKnobEl ?? (this.joystickKnobEl = document.getElementById('touch-joystick-knob'));
     zone?.classList.remove('active');
     if (knob) {
       knob.classList.remove('pressed');
@@ -308,8 +483,23 @@ export class Controls {
 
     this.canvas.addEventListener('touchstart', (e: TouchEvent) => {
       if (!this.touchEnabled) return;
+
+      // Ignore touches originating inside cached virtual pads or corner controls
+      const targetNode = e.target as Node | null;
+      if (
+        targetNode &&
+        (this.actionPadEl?.contains(targetNode) ||
+          this.touchCornerActionsEl?.contains(targetNode) ||
+          this.joystickZoneEl?.contains(targetNode))
+      ) {
+        return;
+      }
+
       // If a modal or title screen is open, do not intercept
-      if (document.querySelector('.screen-modal:not(.hidden), #title-screen:not(.hidden)')) {
+      if (this.titleScreenEl && !this.titleScreenEl.classList.contains('hidden')) {
+        return;
+      }
+      if (document.querySelector('.screen-modal:not(.hidden)')) {
         return;
       }
       e.preventDefault();
@@ -382,11 +572,7 @@ export class Controls {
               this.mouseRightDown = true;
               this.onRightClick?.();
             }
-            try {
-              if (navigator.vibrate) {
-                navigator.vibrate(25);
-              }
-            } catch (_) {}
+            this.triggerHaptic(25);
           }
         }, 260);
       }
@@ -420,13 +606,13 @@ export class Controls {
         }
       }
 
-      // Single-finger look & orbit
+      // Single-finger look & orbit with gentle delta clamping and smooth response curve
       if (this.activeTouchId !== null) {
         const touch = findCanvasTouchById(e.targetTouches, this.activeTouchId);
         if (!touch) return;
 
-        const dx = touch.clientX - this.lastTouchX;
-        const dy = touch.clientY - this.lastTouchY;
+        const rawDx = touch.clientX - this.lastTouchX;
+        const rawDy = touch.clientY - this.lastTouchY;
         const travel = Math.hypot(touch.clientX - this.touchStartX, touch.clientY - this.touchStartY);
 
         if (travel > 8) {
@@ -437,9 +623,19 @@ export class Controls {
           }
         }
 
-        const sens = this.touchSensitivity * 1.5;
-        this.mouseLook.dx += dx * sens;
-        this.mouseLook.dy += (this.touchInvertPitch ? -dy : dy) * sens;
+        // Clamp outlier jumps from finger liftoff / multi-touch handoff
+        const clampedDx = Math.max(-72, Math.min(72, rawDx));
+        const clampedDy = Math.max(-72, Math.min(72, rawDy));
+        const shapeDelta = (d: number) => {
+          const abs = Math.abs(d);
+          if (abs < 0.01) return 0;
+          const gain = abs < 6 ? 0.85 : Math.min(1.35, 0.85 + (abs - 6) * 0.015);
+          return d * gain;
+        };
+
+        const sens = this.touchSensitivity * 1.45;
+        this.mouseLook.dx += shapeDelta(clampedDx) * sens;
+        this.mouseLook.dy += (this.touchInvertPitch ? -shapeDelta(clampedDy) : shapeDelta(clampedDy)) * sens;
 
         this.lastTouchX = touch.clientX;
         this.lastTouchY = touch.clientY;
@@ -498,8 +694,8 @@ export class Controls {
   }
 
   private initTouchJoystick() {
-    const zone = document.getElementById('touch-joystick-zone');
-    const knob = document.getElementById('touch-joystick-knob');
+    const zone = this.joystickZoneEl ?? (this.joystickZoneEl = document.getElementById('touch-joystick-zone'));
+    const knob = this.joystickKnobEl ?? (this.joystickKnobEl = document.getElementById('touch-joystick-knob'));
     if (!zone) return;
 
     const maxRadius = 46;
@@ -528,14 +724,14 @@ export class Controls {
       if (mag < deadzone) {
         this.moveAxisX = 0;
         this.moveAxisY = 0;
-        this.virtualSprint = false;
+        this.virtualSprint = this.virtualSprintLock;
       } else {
         const scaledMag = (mag - deadzone) / (1 - deadzone);
         const dirX = normX / mag;
         const dirY = normY / mag;
         this.moveAxisX = Math.max(-1, Math.min(1, dirX * scaledMag));
         this.moveAxisY = Math.max(-1, Math.min(1, dirY * scaledMag));
-        this.virtualSprint = mag > 0.85 && this.moveAxisY > 0.45;
+        this.virtualSprint = this.virtualSprintLock || (mag > 0.85 && this.moveAxisY > 0.45);
       }
     };
 
@@ -607,6 +803,7 @@ export class Controls {
         e.stopPropagation();
         this.keys.set(code, true);
         btn.classList.add('pressed');
+        this.triggerHaptic(10);
         if (code === 'Space') {
           const now = performance.now();
           if (now - this.lastSpaceTime < 350) {
@@ -643,6 +840,7 @@ export class Controls {
         this.mouseLeftDown = true;
         this.onLeftClick?.();
         mineBtn.classList.add('pressed');
+        this.triggerHaptic(12);
       }, { passive: false });
 
       const releaseMine = (e: Event) => {
@@ -663,6 +861,7 @@ export class Controls {
         this.mouseRightDown = true;
         this.onRightClick?.();
         placeBtn.classList.add('pressed');
+        this.triggerHaptic(10);
       }, { passive: false });
 
       const releasePlace = (e: Event) => {
@@ -683,6 +882,7 @@ export class Controls {
         e.stopPropagation();
         this.virtualSneak = !this.virtualSneak;
         sneakBtn.classList.toggle('pressed', this.virtualSneak);
+        this.triggerHaptic(10);
       }, { passive: false });
 
       const ignoreEnd = (e: Event) => {
@@ -693,7 +893,64 @@ export class Controls {
       sneakBtn.addEventListener('touchcancel', ignoreEnd, { passive: false });
     }
 
-    // Corner touch action buttons
+    // Touch Sprint Lock button
+    const sprintBtn = this.touchSprintBtnEl ?? (this.touchSprintBtnEl = document.getElementById('touch-sprint-btn'));
+    if (sprintBtn) {
+      let lastSprintTouchTs = 0;
+      const toggleSprint = () => {
+        this.virtualSprintLock = !this.virtualSprintLock;
+        this.virtualSprint = this.virtualSprintLock || (this.moveAxisY > 0.45 && Math.hypot(this.moveAxisX, this.moveAxisY) > 0.85);
+        sprintBtn.classList.toggle('active', this.virtualSprintLock);
+        this.triggerHaptic(12);
+      };
+
+      sprintBtn.addEventListener('touchstart', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        lastSprintTouchTs = performance.now();
+        toggleSprint();
+      }, { passive: false });
+
+      sprintBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        if (performance.now() - lastSprintTouchTs < 400) return;
+        toggleSprint();
+      });
+    }
+
+    // Touch Drop Item button
+    const dropBtn = document.getElementById('touch-drop-btn');
+    if (dropBtn) {
+      let lastDropTouchTs = 0;
+      const triggerDrop = () => {
+        this.triggerHaptic(12);
+        this.onDropItem?.();
+      };
+
+      dropBtn.addEventListener('touchstart', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        lastDropTouchTs = performance.now();
+        dropBtn.classList.add('pressed');
+        triggerDrop();
+      }, { passive: false });
+
+      const releaseDrop = (e: Event) => {
+        e.preventDefault();
+        e.stopPropagation();
+        dropBtn.classList.remove('pressed');
+      };
+      dropBtn.addEventListener('touchend', releaseDrop, { passive: false });
+      dropBtn.addEventListener('touchcancel', releaseDrop, { passive: false });
+
+      dropBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        if (performance.now() - lastDropTouchTs < 400) return;
+        triggerDrop();
+      });
+    }
+
+    // Corner / HUD touch action buttons
     const bindCornerBtn = (id: string, getAction: () => (() => void) | undefined) => {
       const btn = document.getElementById(id);
       if (!btn) return;
@@ -703,6 +960,7 @@ export class Controls {
         e.preventDefault();
         e.stopPropagation();
         lastTouchTs = performance.now();
+        this.triggerHaptic(10);
         getAction()?.();
       }, { passive: false });
 
@@ -717,12 +975,20 @@ export class Controls {
     bindCornerBtn('touch-btn-view', () => this.onTogglePerspective);
     bindCornerBtn('touch-btn-inv', () => this.onToggleInventory);
     bindCornerBtn('touch-btn-chat', () => this.onOpenChat);
+    bindCornerBtn('touch-fullscreen-btn', () => () => { void this.toggleFullscreen(); });
+    bindCornerBtn('touch-rotate-btn', () => () => { void this.toggleOrientationLock(); });
+
+    this.syncFullscreenButtonState();
+    this.syncRotateButtonState();
   }
 
   public setTouchMode(mode: TouchControlMode) {
     this.touchMode = mode;
     this.syncTouchActiveClass();
     if (!this.touchEnabled) {
+      this.virtualSprintLock = false;
+      this.virtualSneak = false;
+      this.touchSprintBtnEl?.classList.remove('active');
       this.resetAllTouchStates();
     }
   }
@@ -733,6 +999,10 @@ export class Controls {
 
   public setTouchSensitivity(multiplier: number) {
     this.touchSensitivity = multiplier;
+  }
+
+  public setTouchHaptics(enabled: boolean) {
+    this.hapticsEnabled = enabled;
   }
 
   public setTouchInvertPitch(invert: boolean) {
@@ -768,9 +1038,10 @@ export class Controls {
   }
 
   public consumeMouseLook(): { dx: number; dy: number } {
-    const res = { dx: this.mouseLook.dx, dy: this.mouseLook.dy };
+    this.lookDeltaResult.dx = this.mouseLook.dx;
+    this.lookDeltaResult.dy = this.mouseLook.dy;
     this.mouseLook.dx = 0;
     this.mouseLook.dy = 0;
-    return res;
+    return this.lookDeltaResult;
   }
 }

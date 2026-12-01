@@ -2,7 +2,10 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="theme-color" content="#0d1117">
   <title>Minecraft Web Edition</title>
   <meta name="description" content="A feature-complete 3D voxel sandbox game built with WebGL and modern web technologies.">
   <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -66,48 +69,64 @@
       </div>
     </div>
 
-    <!-- Mobile-Only Touch Corner Actions (Chat, Pause, Perspective, Inventory) -->
+    <!-- Mobile-Only Touch Corner Actions (Fullscreen, Rotate, Chat, View, Inventory, Pause) -->
     <div class="touch-corner-actions" id="touch-corner-actions">
-      <button type="button" class="touch-corner-btn" id="touch-btn-chat" title="Chat (/)">
+      <button type="button" class="touch-corner-btn" id="touch-fullscreen-btn" title="Toggle Fullscreen" aria-label="Toggle Fullscreen">
+        <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true">
+          <path fill="currentColor" d="M2 2h4v2H4v2H2V2zm8 0h4v4h-2V4h-2V2zM2 10h2v2h2v2H2v-4zm10 2v-2h2v4h-4v-2h2z"/>
+        </svg>
+      </button>
+      <button type="button" class="touch-corner-btn" id="touch-rotate-btn" title="Rotate View" aria-label="Rotate View">
+        <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true">
+          <path fill="currentColor" d="M8 2a6 6 0 1 0 5.65 8h-2.16A4 4 0 1 1 8 4c1.1 0 2.1.45 2.82 1.18L9 7h5V2l-1.76 1.76A5.97 5.97 0 0 0 8 2z"/>
+        </svg>
+      </button>
+      <button type="button" class="touch-corner-btn" id="touch-btn-chat" title="Chat (/)" aria-label="Chat">
         <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true">
           <path fill="currentColor" d="M2 2h12v9H7l-3 3v-3H2V2z"/>
           <rect x="4" y="5" width="8" height="1.5" fill="#181818"/>
           <rect x="4" y="7.5" width="5" height="1.5" fill="#181818"/>
         </svg>
       </button>
-      <button type="button" class="touch-corner-btn" id="touch-btn-pause" title="Pause Game">
-        <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true">
-          <rect x="3" y="2" width="3" height="12" fill="currentColor"/>
-          <rect x="10" y="2" width="3" height="12" fill="currentColor"/>
-        </svg>
-      </button>
-      <button type="button" class="touch-corner-btn" id="touch-btn-view" title="Change Perspective (C)">
+      <button type="button" class="touch-corner-btn" id="touch-btn-view" title="Change Perspective (C)" aria-label="Change Perspective">
         <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true">
           <rect x="2" y="4" width="12" height="9" fill="currentColor"/>
           <rect x="5" y="2" width="6" height="2" fill="currentColor"/>
           <rect x="6" y="6" width="4" height="4" fill="#181818"/>
         </svg>
       </button>
-      <button type="button" class="touch-corner-btn" id="touch-btn-inv" title="Inventory (E)">
+      <button type="button" class="touch-corner-btn" id="touch-btn-inv" title="Inventory (E)" aria-label="Inventory">
         <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true">
           <rect x="2" y="4" width="12" height="10" fill="currentColor"/>
           <rect x="5" y="2" width="6" height="2" fill="currentColor"/>
           <rect x="4" y="7" width="8" height="2" fill="#181818"/>
         </svg>
       </button>
+      <button type="button" class="touch-corner-btn" id="touch-btn-pause" title="Pause Game" aria-label="Pause Game">
+        <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true">
+          <rect x="3" y="2" width="3" height="12" fill="currentColor"/>
+          <rect x="10" y="2" width="3" height="12" fill="currentColor"/>
+        </svg>
+      </button>
     </div>
 
     <!-- Mobile-Only Touch Movement Joystick & Action Thumb Cluster -->
     <div id="touch-movement-overlay" class="touch-movement-overlay">
-      <div id="touch-joystick-zone" class="touch-joystick-zone" aria-label="Movement Joystick">
-        <div class="touch-joystick-crosshair"></div>
-        <div id="touch-joystick-knob" class="touch-joystick-knob"></div>
+      <div class="touch-left-cluster">
+        <button type="button" class="touch-pill-btn touch-sprint-btn" id="touch-sprint-btn" aria-label="Sprint Toggle">RUN</button>
+        <div id="touch-joystick-zone" class="touch-joystick-zone" aria-label="Movement Joystick">
+          <div class="touch-joystick-crosshair"></div>
+          <div id="touch-joystick-knob" class="touch-joystick-knob"></div>
+        </div>
       </div>
-      <div id="touch-action-pad" class="touch-action-pad">
-        <button type="button" class="touch-pad-btn touch-pad-mine" id="touch-btn-mine">MINE</button>
-        <button type="button" class="touch-pad-btn touch-pad-place" id="touch-btn-place">USE</button>
-        <button type="button" class="touch-pad-btn touch-pad-jump" id="touch-btn-jump">JUMP</button>
-        <button type="button" class="touch-pad-btn touch-pad-sneak" id="touch-btn-sneak">SNEAK</button>
+      <div class="touch-right-cluster">
+        <button type="button" class="touch-pill-btn touch-drop-btn" id="touch-drop-btn" aria-label="Drop Held Item">DROP</button>
+        <div id="touch-action-pad" class="touch-action-pad">
+          <button type="button" class="touch-pad-btn touch-pad-mine" id="touch-btn-mine">MINE</button>
+          <button type="button" class="touch-pad-btn touch-pad-place" id="touch-btn-place">USE</button>
+          <button type="button" class="touch-pad-btn touch-pad-jump" id="touch-btn-jump">JUMP</button>
+          <button type="button" class="touch-pad-btn touch-pad-sneak" id="touch-btn-sneak">SNEAK</button>
+        </div>
       </div>
     </div>
 
@@ -194,7 +213,7 @@
               <div class="slot armor-slot" data-armor-slot="3" title="Boots"></div>
             </div>
             <div class="player-avatar-preview" id="player-avatar-preview">
-              <svg viewBox="0 0 32 64" width="44" height="96" style="image-rendering: pixelated; filter: drop-shadow(0 2px 4px rgba(0,0,0,0.6));">
+              <svg viewBox="0 0 32 64" width="44" height="96" class="paperdoll-svg">
                 <!-- Head -->
                 <rect x="8" y="4" width="16" height="16" fill="#c68642" />
                 <!-- Hair -->
@@ -223,7 +242,33 @@
                 <!-- Shoes -->
                 <rect x="8" y="58" width="7.5" height="4" fill="#505050" />
                 <rect x="16.5" y="58" width="7.5" height="4" fill="#404040" />
+
+                <!-- Equipped Armor Layers -->
+                <g id="paperdoll-helmet" style="display: none;">
+                  <rect x="7" y="3" width="18" height="6" fill="#d8dfe8" data-armor-tone="main" />
+                  <rect x="7" y="9" width="3" height="5" fill="#8d99a8" data-armor-tone="shade" />
+                  <rect x="22" y="9" width="3" height="5" fill="#8d99a8" data-armor-tone="shade" />
+                  <rect x="14" y="9" width="4" height="2" fill="#8d99a8" data-armor-tone="shade" />
+                </g>
+                <g id="paperdoll-chestplate" style="display: none;">
+                  <rect x="7.5" y="19.5" width="17" height="21" fill="#d8dfe8" data-armor-tone="main" />
+                  <rect x="12" y="20" width="8" height="3" fill="#8d99a8" data-armor-tone="shade" />
+                  <rect x="2.5" y="19.5" width="5.5" height="10" fill="#d8dfe8" data-armor-tone="main" />
+                  <rect x="24" y="19.5" width="5.5" height="10" fill="#d8dfe8" data-armor-tone="main" />
+                </g>
+                <g id="paperdoll-leggings" style="display: none;">
+                  <rect x="7.8" y="40.5" width="16.4" height="4.5" fill="#8d99a8" data-armor-tone="shade" />
+                  <rect x="7.8" y="45" width="7.8" height="12" fill="#d8dfe8" data-armor-tone="main" />
+                  <rect x="16.4" y="45" width="7.8" height="12" fill="#8d99a8" data-armor-tone="shade" />
+                </g>
+                <g id="paperdoll-boots" style="display: none;">
+                  <rect x="7.6" y="56" width="8" height="6.5" fill="#d8dfe8" data-armor-tone="main" />
+                  <rect x="16.4" y="56" width="8" height="6.5" fill="#8d99a8" data-armor-tone="shade" />
+                </g>
               </svg>
+              <div id="paperdoll-held-item" class="paperdoll-held-item hidden">
+                <img id="paperdoll-held-img" alt="" />
+              </div>
             </div>
           </div>
           <div class="crafting-area">
@@ -255,6 +300,13 @@
             <div class="craft-arrow">&rarr;</div>
             <div class="slot craft-output-slot" id="craft-output-3x3"></div>
           </div>
+        </div>
+
+        <!-- Touch Action Mode Switch -->
+        <div class="touch-action-mode-bar" role="group" aria-label="Touch Inventory Mode">
+          <button type="button" class="touch-mode-pill active" data-touch-action-mode="tap">Tap</button>
+          <button type="button" class="touch-mode-pill" data-touch-action-mode="quick">Quick Move</button>
+          <button type="button" class="touch-mode-pill" data-touch-action-mode="split">Split Half</button>
         </div>
 
         <!-- Main 27 Inventory Slots (3 rows of 9) -->
@@ -321,6 +373,11 @@
           <div class="slot furnace-output-slot" id="furnace-output-slot" title="Smelted Output"></div>
         </div>
       </div>
+      <div class="touch-action-mode-bar" role="group" aria-label="Touch Inventory Mode">
+        <button type="button" class="touch-mode-pill active" data-touch-action-mode="tap">Tap</button>
+        <button type="button" class="touch-mode-pill" data-touch-action-mode="quick">Quick Move</button>
+        <button type="button" class="touch-mode-pill" data-touch-action-mode="split">Split Half</button>
+      </div>
       <div class="inventory-title">Inventory</div>
       <div class="slots-grid main-inventory" id="furnace-player-slots"></div>
       <div class="slots-grid hotbar-inventory" id="furnace-hotbar-slots"></div>
@@ -335,6 +392,11 @@
         <button class="close-btn" id="chest-close-btn">&times;</button>
       </div>
       <div class="slots-grid chest-grid" id="chest-storage-slots"></div>
+      <div class="touch-action-mode-bar" role="group" aria-label="Touch Inventory Mode">
+        <button type="button" class="touch-mode-pill active" data-touch-action-mode="tap">Tap</button>
+        <button type="button" class="touch-mode-pill" data-touch-action-mode="quick">Quick Move</button>
+        <button type="button" class="touch-mode-pill" data-touch-action-mode="split">Split Half</button>
+      </div>
       <div class="inventory-title">Inventory</div>
       <div class="slots-grid main-inventory" id="chest-player-slots"></div>
       <div class="slots-grid hotbar-inventory" id="chest-hotbar-slots"></div>
@@ -363,6 +425,11 @@
           </div>
         </div>
       </div>
+      <div class="touch-action-mode-bar" role="group" aria-label="Touch Inventory Mode">
+        <button type="button" class="touch-mode-pill active" data-touch-action-mode="tap">Tap</button>
+        <button type="button" class="touch-mode-pill" data-touch-action-mode="quick">Quick Move</button>
+        <button type="button" class="touch-mode-pill" data-touch-action-mode="split">Split Half</button>
+      </div>
       <div class="inventory-title">Inventory</div>
       <div class="slots-grid main-inventory" id="enchant-player-slots"></div>
       <div class="slots-grid hotbar-inventory" id="enchant-hotbar-slots"></div>
@@ -389,6 +456,10 @@
         <button class="mc-btn" id="options-btn">Options...</button>
         <button class="mc-btn" id="controls-btn">Controls...</button>
         <button class="mc-btn" id="switch-gamemode-btn">Gamemode: Survival</button>
+        <div class="pause-utility-row">
+          <button type="button" class="mc-btn" id="pause-fullscreen-btn">Fullscreen: OFF</button>
+          <button type="button" class="mc-btn" id="pause-rotate-btn">Rotate View</button>
+        </div>
         <button class="mc-btn" id="save-progress-btn">Save Progress</button>
         <button class="mc-btn" id="save-quit-btn">Save and Quit to Title</button>
       </div>
@@ -478,6 +549,9 @@
               <button type="button" class="mc-btn" id="toggle-fullscreen-btn">Fullscreen: OFF</button>
             </div>
             <div class="option-row">
+              <button type="button" class="mc-btn" id="toggle-orientation-btn">Orientation Lock: Auto</button>
+            </div>
+            <div class="option-row">
               <label for="exposure-slider">Brightness: <span id="exposure-val">100%</span></label>
               <input type="range" id="exposure-slider" min="50" max="150" value="100" class="mc-slider">
             </div>
@@ -543,6 +617,9 @@
             <div class="option-row">
               <button type="button" class="mc-btn" id="touch-pinch-zoom-btn">Pinch to Zoom: ON</button>
             </div>
+            <div class="option-row">
+              <button type="button" class="mc-btn" id="toggle-haptics-btn">Touch Vibration: ON</button>
+            </div>
             <div class="option-row option-row-wide">
               <button type="button" class="mc-btn" id="reset-options-btn">Reset to Defaults</button>
             </div>
@@ -588,6 +665,10 @@
   <!-- Main Title Screen -->
   <div id="title-screen" class="title-screen-container">
     <div class="title-panorama-overlay"></div>
+    <div class="title-top-actions">
+      <button type="button" class="title-pill-btn" id="title-fullscreen-btn" title="Toggle Fullscreen">&#x26F6; Fullscreen</button>
+      <button type="button" class="title-pill-btn" id="title-rotate-btn" title="Rotate View">&#x21BB; Rotate</button>
+    </div>
     <div class="title-content">
       <!-- Minecraft Logo & Splash Text -->
       <div class="logo-wrapper">

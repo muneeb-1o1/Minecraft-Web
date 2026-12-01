@@ -2277,6 +2277,445 @@ test('Controls.isEligibleMobileDevice: rejects touchscreen laptops with fine poi
   assert.equal(isEligibleMobileDevice({ win: phoneWin, nav: phoneNav }), true, 'Coarse no-hover phone must enable native mobile touch UI');
 });
 
+import { Controls } from '../src/player/Controls.ts';
+import { Player } from '../src/player/Player.ts';
+import { DragDropManager } from '../src/ui/DragDropManager.ts';
+import { HUD } from '../src/ui/HUD.ts';
 
+function createMock2DContext(w = 32, h = 32) {
+  return {
+    imageSmoothingEnabled: false,
+    fillStyle: '#000',
+    strokeStyle: '#000',
+    lineWidth: 1,
+    globalAlpha: 1,
+    font: '10px monospace',
+    save() {},
+    restore() {},
+    translate() {},
+    scale() {},
+    rotate() {},
+    rect() {},
+    clip() {},
+    arc() {},
+    fill() {},
+    closePath() {},
+    fillRect() {},
+    strokeRect() {},
+    clearRect() {},
+    fillText() {},
+    drawImage() {},
+    beginPath() {},
+    moveTo() {},
+    lineTo() {},
+    stroke() {},
+    createLinearGradient: () => ({ addColorStop() {} }),
+    createRadialGradient: () => ({ addColorStop() {} }),
+    createImageData: (iw: number = w, ih: number = h) => ({
+      width: iw,
+      height: ih,
+      data: new Uint8ClampedArray(iw * ih * 4),
+    }),
+    putImageData() {},
+    getImageData: (_x: number, _y: number, iw: number = w, ih: number = h) => ({
+      width: iw,
+      height: ih,
+      data: new Uint8ClampedArray(iw * ih * 4),
+    }),
+  };
+}
 
+function withMockBrowserEnv<T>(
+  fn: (stats: {
+    innerHtmlWrites: number;
+    textContentWrites: number;
+    hotbarSlots: any[];
+    elementsById: Map<string, any>;
+    fullscreenState: { active: boolean };
+    canvas: HTMLCanvasElement;
+  }) => T
+): T {
+  const g = globalThis as any;
+  const origDoc = g.document;
+  const origWin = g.window;
+  const origScreen = g.screen;
+
+  const stats: any = {
+    innerHtmlWrites: 0,
+    textContentWrites: 0,
+    hotbarSlots: [] as any[],
+    elementsById: new Map<string, any>(),
+    fullscreenState: { active: false },
+    canvas: null,
+  };
+
+  const makeClassList = () => {
+    const classes = new Set<string>();
+    return {
+      add: (...names: string[]) => names.forEach((n) => classes.add(n)),
+      remove: (...names: string[]) => names.forEach((n) => classes.delete(n)),
+      toggle: (name: string, force?: boolean) => {
+        if (force === undefined) {
+          if (classes.has(name)) classes.delete(name);
+          else classes.add(name);
+        } else if (force) {
+          classes.add(name);
+        } else {
+          classes.delete(name);
+        }
+      },
+      contains: (name: string) => classes.has(name),
+    };
+  };
+
+  const makeEl = (tag: string, id?: string) => {
+    let htmlVal = '';
+    let textVal = '';
+    let ctx2d: any = null;
+    const el: any = {
+      tagName: tag.toUpperCase(),
+      id: id || '',
+      width: 32,
+      height: 32,
+      style: {},
+      dataset: {},
+      className: '',
+      classList: makeClassList(),
+      children: [] as any[],
+      listeners: new Map<string, Function[]>(),
+      appendChild(child: any) {
+        this.children.push(child);
+        return child;
+      },
+      setAttribute() {},
+      removeAttribute() {},
+      addEventListener(type: string, cb: Function) {
+        const list = this.listeners.get(type) || [];
+        list.push(cb);
+        this.listeners.set(type, list);
+      },
+      querySelectorAll() {
+        return [];
+      },
+      getBoundingClientRect() {
+        return { left: 0, top: 0, width: 100, height: 100 };
+      },
+      getContext() {
+        if (tag.toLowerCase() === 'canvas') {
+          if (!ctx2d) ctx2d = createMock2DContext(this.width || 32, this.height || 32);
+          return ctx2d;
+        }
+        return null;
+      },
+      toDataURL() {
+        return 'data:image/png;base64,';
+      },
+    };
+    Object.defineProperty(el, 'innerHTML', {
+      get: () => htmlVal,
+      set: (v: string) => {
+        stats.innerHtmlWrites++;
+        htmlVal = String(v);
+      },
+    });
+    Object.defineProperty(el, 'textContent', {
+      get: () => textVal,
+      set: (v: string) => {
+        stats.textContentWrites++;
+        textVal = String(v);
+      },
+    });
+    if (id) stats.elementsById.set(id, el);
+    return el;
+  };
+
+  stats.canvas = makeEl('canvas', 'webgl-canvas');
+
+  const hudIds = [
+    'hud', 'item-label', 'held-item-name', 'armor-bar', 'health-bar', 'hunger-bar',
+    'air-bar', 'exp-bar-fill', 'xp-bar-fill', 'exp-level', 'xp-level',
+    'photo-mode-toast', 'fps-pill', 'touch-drop-btn', 'touch-fullscreen-btn',
+    'touch-rotate-btn', 'water-overlay', 'hurt-overlay', 'dragged-item', 'mc-tooltip',
+  ];
+  for (const id of hudIds) {
+    makeEl('div', id);
+  }
+  for (let i = 0; i < 9; i++) {
+    const slot = makeEl('div');
+    slot.classList.add('hotbar-slot');
+    stats.hotbarSlots.push(slot);
+  }
+
+  const docListeners = new Map<string, Function[]>();
+  const mockDocument: any = {
+    body: makeEl('body'),
+    activeElement: null,
+    fullscreenEnabled: true,
+    get fullscreenElement() {
+      return stats.fullscreenState.active ? mockDocument.documentElement : null;
+    },
+    documentElement: {
+      requestFullscreen: async () => {
+        stats.fullscreenState.active = true;
+      },
+    },
+    exitFullscreen: async () => {
+      stats.fullscreenState.active = false;
+    },
+    getElementById: (id: string) => stats.elementsById.get(id) || null,
+    createElement: (tag: string) => makeEl(tag),
+    querySelectorAll: (selector: string) => {
+      if (selector === '.hotbar-slot') return stats.hotbarSlots;
+      return [];
+    },
+    querySelector: () => null,
+    addEventListener(type: string, cb: Function) {
+      const list = docListeners.get(type) || [];
+      list.push(cb);
+      docListeners.set(type, list);
+    },
+    exitPointerLock: () => {},
+  };
+
+  const mockWindow: any = {
+    innerWidth: 1280,
+    innerHeight: 720,
+    matchMedia: () => ({ matches: false }),
+    addEventListener: () => {},
+    setTimeout: (cb: Function) => {
+      void cb;
+      return 1;
+    },
+    clearTimeout: () => {},
+  };
+
+  const mockScreen: any = {
+    orientation: {
+      lock: async () => {},
+      unlock: () => {},
+    },
+  };
+
+  g.document = mockDocument;
+  g.window = mockWindow;
+  g.screen = mockScreen;
+
+  const restore = () => {
+    g.document = origDoc;
+    g.window = origWin;
+    g.screen = origScreen;
+  };
+
+  try {
+    const result = fn(stats);
+    if (result && typeof (result as unknown as { then?: unknown }).then === 'function') {
+      return (result as unknown as Promise<T>).finally(restore) as unknown as T;
+    }
+    restore();
+    return result;
+  } catch (err) {
+    restore();
+    throw err;
+  }
+}
+
+// 64. FluidSimulator: 2x2 Infinite Water Source, Downhill Flow & Async Worker Dispatch
+test('FluidSimulator: promotes 2x2 infinite water sources, prefers drops, and dispatches async chunk meshes when workers active', () => {
+  const { mockWorld, blocks } = createMockWorld();
+  let syncRebuilds = 0;
+  let asyncEnqueues = 0;
+  let workersActive = false;
+
+  mockWorld.hasActiveWorkers = () => workersActive;
+  mockWorld.rebuildChunkMesh = () => {
+    syncRebuilds++;
+  };
+  mockWorld.enqueueChunkMesh = () => {
+    asyncEnqueues++;
+  };
+
+  const sim = new FluidSimulator(mockWorld);
+
+  // Build sealed 2x2 stone basin at y=5 with solid floor at y=4
+  for (let x = 0; x <= 3; x++) {
+    for (let z = 0; z <= 3; z++) {
+      blocks.set(`${x},4,${z}`, Block.STONE);
+      if (x === 0 || x === 3 || z === 0 || z === 3) {
+        blocks.set(`${x},5,${z}`, Block.STONE);
+      }
+    }
+  }
+
+  // Place diagonal pair of water sources in the 2x2 pocket
+  blocks.set('1,5,1', Block.WATER);
+  blocks.set('2,5,2', Block.WATER);
+  sim.registerSource(1, 5, 1, Block.WATER);
+  sim.registerSource(2, 5, 2, Block.WATER);
+
+  for (let t = 0; t < 4; t++) {
+    sim.update(0.15);
+  }
+
+  assert.equal(mockWorld.getBlock(1, 5, 2), Block.WATER, 'Opposite corner (1,5,2) must fill into source water');
+  assert.equal(mockWorld.getBlock(2, 5, 1), Block.WATER, 'Opposite corner (2,5,1) must fill into source water');
+
+  // Removing (1,5,1) leaves two orthogonal sources (1,5,2) & (2,5,1) -> must self-heal back into infinite source
+  blocks.set('1,5,1', Block.AIR);
+  sim.onBlockChanged(1, 5, 1, Block.AIR);
+  for (let t = 0; t < 3; t++) {
+    sim.update(0.15);
+  }
+  assert.equal(mockWorld.getBlock(1, 5, 1), Block.WATER, '2x2 infinite water source must refill scooped corner');
+
+  // Switch to async worker mode and trigger downhill flow at another test spot
+  workersActive = true;
+  const syncBefore = syncRebuilds;
+  for (let x = 8; x <= 14; x++) {
+    blocks.set(`${x},8,10`, Block.STONE);
+  }
+  blocks.set('11,8,10', Block.AIR); // Drop 1 block away at x=11
+  blocks.set('10,9,10', Block.WATER);
+  sim.registerSource(10, 9, 10, Block.WATER);
+  for (let t = 0; t < 3; t++) {
+    sim.update(0.15);
+  }
+  assert.equal(mockWorld.getBlock(11, 9, 10), Block.WATER, 'Water should flow toward nearby drop at x=11');
+  assert.ok(asyncEnqueues > 0, 'Async worker mode must enqueue fluid chunk meshes off-thread');
+  assert.equal(syncRebuilds, syncBefore, 'Async worker mode must not block on synchronous rebuildChunkMesh');
+});
+
+// 65. World.getLoadedOrEstimatedHeight Non-Blocking Terrain Height Sampling
+test('World.getLoadedOrEstimatedHeight: returns valid surface estimate without generating unloaded chunks', () => {
+  const scene = new THREE.Scene();
+  const world = new World(scene, new TextureAtlas(), 2026, 'default');
+  try {
+    const farX = 96 * 16 + 5;
+    const farZ = 96 * 16 + 11;
+    assert.equal(world.getChunk(96, 96), undefined, 'Far chunk must start unloaded');
+
+    const estY = world.getLoadedOrEstimatedHeight(farX, farZ);
+    assert.ok(Number.isFinite(estY) && estY >= 1 && estY < 256, `Expected finite terrain height estimate, got ${estY}`);
+    assert.equal(world.getChunk(96, 96), undefined, 'getLoadedOrEstimatedHeight must NOT synchronously create unloaded chunks');
+  } finally {
+    world.dispose();
+  }
+});
+
+// 66. Player Fixed-Timestep Interpolation & Permanent Hand Torch Visibility
+test('Player: interpolates renderPosition across substeps and keeps handTorchLight.visible true to avoid shader stalls', () => {
+  const atlas = new TextureAtlas();
+  withMockBrowserEnv(({ canvas }) => {
+    const scene = new THREE.Scene();
+    const world = new World(scene, atlas, 777, 'flat');
+    world.generateImmediateSpawnArea(0, 0);
+    const sounds = new SoundManager();
+    const controls = new Controls(canvas);
+    const cam = new THREE.PerspectiveCamera(75, 16 / 9, 0.1, 1000);
+    const player = new Player(cam, controls, world, sounds, atlas);
+
+    try {
+      player.setPosition(0.5, 6, 0.5);
+      assert.equal(player.handTorchLight.visible, true, 'handTorchLight.visible must stay permanently true');
+      player.setHeldItem(Block.AIR);
+      assert.equal(player.handTorchLight.visible, true, 'Un-equipping torch must zero intensity without toggling visible');
+      assert.equal(player.handTorchLight.intensity, 0);
+
+      player.setHeldItem(Block.TORCH);
+      assert.equal(player.handTorchLight.visible, true);
+      assert.ok(player.handTorchLight.intensity > 0, 'Holding torch must light via intensity > 0');
+
+      // Advance position smoothly with partial fixed timestep dt < PHYSICS_STEP
+      player.velocity.x = 6.0;
+      player.update(0.01);
+      assert.ok(Number.isFinite(player.renderPosition.x), 'renderPosition must stay finite during accumulator interpolation');
+      assert.equal(player.handTorchLight.visible, true);
+    } finally {
+      world.dispose();
+    }
+  });
+});
+
+// 67. Controls Fullscreen/Orientation State & DragDropManager Touch Action Modes
+test('Controls & DragDropManager: toggles fullscreen/orientation cleanly and tracks mobile container modes', async () => {
+  await withMockBrowserEnv(async ({ fullscreenState, canvas }) => {
+    const controls = new Controls(canvas);
+    let lastFullscreenEvent: boolean | null = null;
+    let lastOrientationEvent: boolean | null = null;
+    controls.onFullscreenChange = (active) => {
+      lastFullscreenEvent = active;
+    };
+    controls.onOrientationChange = (locked) => {
+      lastOrientationEvent = locked;
+    };
+
+    const enterRes = await controls.toggleFullscreen();
+    assert.equal(enterRes.supported, true);
+    assert.equal(enterRes.active, true);
+    assert.equal(fullscreenState.active, true);
+
+    const exitRes = await controls.toggleFullscreen();
+    assert.equal(exitRes.active, false);
+    assert.equal(fullscreenState.active, false);
+
+    const lockRes = await controls.toggleOrientationLock();
+    assert.equal(lockRes.supported, true);
+    assert.equal(lockRes.locked, true);
+    assert.equal(lastOrientationEvent, true);
+
+    const unlockRes = await controls.toggleOrientationLock();
+    assert.equal(unlockRes.locked, false);
+    assert.equal(lastOrientationEvent, false);
+    assert.equal(lastFullscreenEvent, null); // Only changed via DOM event listener; explicit helper fires attempt
+
+    controls.setTouchHaptics(false);
+    assert.equal(controls.hapticsEnabled, false);
+
+    const dnd = new DragDropManager(new TextureAtlas(), new SoundManager());
+    assert.equal(dnd.touchActionMode, 'tap');
+    dnd.setTouchActionMode('quick');
+    assert.equal(dnd.touchActionMode, 'quick');
+    dnd.setTouchActionMode('split');
+    assert.equal(dnd.touchActionMode, 'split');
+  });
+});
+
+// 68. HUD Zero-DOM-Churn Signature Cache
+test('HUD: skips redundant innerHTML and textContent DOM mutations when inventory/stats are unchanged', () => {
+  withMockBrowserEnv((stats) => {
+    const atlas = new TextureAtlas();
+    const scene = new THREE.Scene();
+    const world = new World(scene, atlas, 42, 'flat');
+    const sounds = new SoundManager();
+    const controls = new Controls(stats.canvas);
+    const cam = new THREE.PerspectiveCamera(75, 16 / 9, 0.1, 1000);
+    const player = new Player(cam, controls, world, sounds, atlas);
+    const inv = new Inventory();
+
+    try {
+      const hud = new HUD(player, inv, atlas);
+      hud.update(); // Prime initial DOM state
+
+      const writesAfterInit = stats.innerHtmlWrites + stats.textContentWrites;
+      for (let i = 0; i < 10; i++) {
+        hud.update();
+      }
+      const writesAfterIdleFrames = stats.innerHtmlWrites + stats.textContentWrites;
+      assert.equal(
+        writesAfterIdleFrames,
+        writesAfterInit,
+        'Unchanged HUD state must perform zero redundant innerHTML/textContent DOM writes across frames'
+      );
+
+      // Mutate player HP and verify only then does HUD write
+      player.health = 14;
+      hud.update();
+      assert.ok(
+        stats.innerHtmlWrites + stats.textContentWrites > writesAfterIdleFrames,
+        'Health change must trigger HUD update cleanly'
+      );
+    } finally {
+      world.dispose();
+    }
+  });
+});
 
