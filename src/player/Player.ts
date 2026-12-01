@@ -179,6 +179,20 @@ export class Player {
   private readonly _lookTarget = new THREE.Vector3();
   private readonly _camDir = new THREE.Vector3();
   private readonly _camEuler = new THREE.Euler(0, 0, 0, 'YXZ');
+  private readonly _camRayHit: {
+    hit: boolean;
+    block: Block;
+    pos: THREE.Vector3;
+    normal: THREE.Vector3;
+    distance: number;
+  } = {
+    hit: false,
+    block: Block.AIR,
+    pos: new THREE.Vector3(),
+    normal: new THREE.Vector3(),
+    distance: 0
+  };
+  public dynamicTorchEnabled: boolean = true;
 
   constructor(
     camera: THREE.PerspectiveCamera,
@@ -286,6 +300,20 @@ export class Player {
     (el as any)._timeout = setTimeout(() => {
       if (el) el.style.opacity = '0';
     }, 1400);
+  }
+
+  public setDynamicTorchEnabled(enabled: boolean) {
+    this.dynamicTorchEnabled = enabled;
+    if (!this.handTorchLight) return;
+    this.handTorchLight.visible = true;
+    if (!enabled) {
+      this.handTorchLight.intensity = 0;
+      if (this.handTorchLight.parent === this.handContainer) {
+        this.handContainer.remove(this.handTorchLight);
+      }
+    } else if (this.handTorchLight.parent !== this.handContainer) {
+      this.handContainer.add(this.handTorchLight);
+    }
   }
 
   public setRespawnPoint(pos: THREE.Vector3) {
@@ -831,7 +859,7 @@ export class Player {
       const targetDist = 3.5;
 
       let desiredDist = targetDist;
-      const hit = this.world.raycast(eyeBase, backDir, targetDist + 0.3);
+      const hit = this.world.raycast(eyeBase, backDir, targetDist + 0.3, false, this._camRayHit);
       if (hit.hit) {
         desiredDist = Math.max(0.6, hit.distance - 0.25);
       }
@@ -856,7 +884,7 @@ export class Player {
       const targetDist = 3.0;
 
       let desiredDist = targetDist;
-      const hit = this.world.raycast(eyeBase, frontDir, targetDist + 0.3);
+      const hit = this.world.raycast(eyeBase, frontDir, targetDist + 0.3, false, this._camRayHit);
       if (hit.hit) {
         desiredDist = Math.max(0.6, hit.distance - 0.25);
       }
@@ -896,7 +924,7 @@ export class Player {
 
       let targetDist = this.isoDistance;
 
-      const hit = this.world.raycast(eyeBase, orbitDir, targetDist + 0.3);
+      const hit = this.world.raycast(eyeBase, orbitDir, targetDist + 0.3, false, this._camRayHit);
       if (hit.hit) {
         targetDist = Math.max(1.5, hit.distance - 0.3);
       }
@@ -1499,7 +1527,7 @@ export class Player {
         this.handTorchLight.distance = 18;
         isGlowing = true;
       }
-      this.handTorchLight.intensity = isGlowing ? 1.4 : 0;
+      this.handTorchLight.intensity = this.dynamicTorchEnabled && isGlowing ? 1.4 : 0;
     }
 
     if (itemId === Block.AIR || itemId === 0) {

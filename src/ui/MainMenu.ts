@@ -33,6 +33,8 @@ export class MainMenu {
 
   private titleFullscreenBtn: HTMLButtonElement | null = null;
   private titleRotateBtn: HTMLButtonElement | null = null;
+  private quickPlayBtn: HTMLButtonElement | null = null;
+  private vistaWarmingPill: HTMLElement | null = null;
 
   private splashes = [
     '100% Pure WebGL!',
@@ -62,9 +64,37 @@ export class MainMenu {
     this.loadingStatus = document.getElementById('loading-status')!;
     this.titleFullscreenBtn = document.getElementById('title-fullscreen-btn') as HTMLButtonElement | null;
     this.titleRotateBtn = document.getElementById('title-rotate-btn') as HTMLButtonElement | null;
+    this.quickPlayBtn = document.getElementById('quick-play-btn') as HTMLButtonElement | null;
+    this.vistaWarmingPill = document.getElementById('vista-warming-pill');
 
     this.initSplashText();
     this.initButtons();
+    this.syncQuickPlayLabel();
+  }
+
+  public setVistaWarmupStatus(ready: boolean, label?: string) {
+    if (!this.vistaWarmingPill && typeof document !== 'undefined') {
+      this.vistaWarmingPill = document.getElementById('vista-warming-pill');
+    }
+    if (!this.vistaWarmingPill) return;
+    if (label) {
+      this.vistaWarmingPill.textContent = label;
+    }
+    this.vistaWarmingPill.classList.toggle('ready', ready);
+  }
+
+  public syncQuickPlayLabel() {
+    if (!this.quickPlayBtn) {
+      this.quickPlayBtn = document.getElementById('quick-play-btn') as HTMLButtonElement | null;
+    }
+    if (!this.quickPlayBtn) return;
+    const worlds = this.loadWorldsFromStorage();
+    if (worlds.length > 0) {
+      const latest = worlds.slice().sort((a, b) => (b.lastPlayed || 0) - (a.lastPlayed || 0))[0];
+      this.quickPlayBtn.textContent = `Continue: ${latest.name}`;
+    } else {
+      this.quickPlayBtn.textContent = 'Quick Play (Survival)';
+    }
   }
 
   public syncFullscreenState(active: boolean) {
@@ -107,6 +137,29 @@ export class MainMenu {
         this.syncFullscreenState(!!document.fullscreenElement);
       });
     }
+
+    // 0b. 1-Click Quick Play / Resume Last World
+    this.quickPlayBtn?.addEventListener('click', () => {
+      this.sounds.playClick();
+      const worlds = this.loadWorldsFromStorage();
+      let targetWorld: WorldSaveMetadata;
+      if (worlds.length > 0) {
+        const latest = worlds.slice().sort((a, b) => (b.lastPlayed || 0) - (a.lastPlayed || 0))[0];
+        targetWorld = { ...latest, lastPlayed: Date.now() };
+      } else {
+        targetWorld = {
+          id: `world_${Date.now()}`,
+          name: 'Horizon Survival',
+          seed: 2026,
+          gameMode: 'survival',
+          worldType: 'default',
+          lastPlayed: Date.now()
+        };
+      }
+      this.saveWorldToStorage(targetWorld);
+      this.syncQuickPlayLabel();
+      this.launchWorld(targetWorld);
+    });
 
     // 1. Singleplayer
     document.getElementById('singleplayer-btn')?.addEventListener('click', () => {
@@ -338,6 +391,7 @@ export class MainMenu {
     localStorage.setItem('minecraft_worlds', JSON.stringify(worlds));
     this.onDeleteWorld?.(id);
     this.renderWorldList();
+    this.syncQuickPlayLabel();
   }
 
   private loadWorldsFromStorage(): WorldSaveMetadata[] {
@@ -358,33 +412,35 @@ export class MainMenu {
       worlds.unshift(meta);
     }
     localStorage.setItem('minecraft_worlds', JSON.stringify(worlds));
+    this.syncQuickPlayLabel();
   }
 
   public launchWorld(meta: WorldSaveMetadata) {
     this.titleScreenEl.classList.add('hidden');
     this.loadingScreenEl.classList.remove('hidden');
 
-    this.loadingBarFill.style.width = '30%';
+    this.loadingBarFill.style.width = '45%';
     this.loadingStatus.textContent = 'Generating Terrain...';
 
-    setTimeout(() => {
-      this.loadingBarFill.style.width = '75%';
-      this.loadingStatus.textContent = 'Building World Chunks...';
+    const yieldFrame = typeof requestAnimationFrame === 'function'
+      ? requestAnimationFrame
+      : (cb: () => void) => setTimeout(cb, 0);
 
-      setTimeout(() => {
+    yieldFrame(() => {
+      this.loadingBarFill.style.width = '90%';
+      this.loadingStatus.textContent = 'Entering World...';
+
+      yieldFrame(() => {
         this.loadingBarFill.style.width = '100%';
-        this.loadingStatus.textContent = 'Spawning Player...';
-
-        setTimeout(() => {
-          this.loadingScreenEl.classList.add('hidden');
-          this.loadingBarFill.style.width = '0%';
-          this.onStartWorld?.(meta);
-        }, 280);
-      }, 320);
-    }, 280);
+        this.loadingScreenEl.classList.add('hidden');
+        this.loadingBarFill.style.width = '0%';
+        this.onStartWorld?.(meta);
+      });
+    });
   }
 
   public showTitleScreen() {
+    this.syncQuickPlayLabel();
     this.titleScreenEl.classList.remove('hidden');
   }
 

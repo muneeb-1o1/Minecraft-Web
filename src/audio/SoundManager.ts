@@ -24,6 +24,11 @@ export class SoundManager {
   private musicReverbInput: GainNode | null = null;
   private musicPhraseStep: number = 0;
 
+  // Concurrent SFX voice limiter & anti-distortion cooldown tracking
+  private readonly maxConcurrentVoices: number = 16;
+  private activeVoiceUntilMs: number[] = [];
+  private lastSoundTriggerMs: Map<string, number> = new Map();
+
   constructor() {
     // AudioContext will be initialized on first user interaction.
     // Include touchstart & pointerdown because touch controls call preventDefault() on touchstart,
@@ -35,6 +40,56 @@ export class SoundManager {
       window.addEventListener('click', unlock, { once: true });
       window.addEventListener('keydown', unlock, { once: true });
     }
+  }
+
+  private hasWebAudio(): boolean {
+    if (typeof window === 'undefined') return false;
+    const win = window as unknown as {
+      AudioContext?: typeof AudioContext;
+      webkitAudioContext?: typeof AudioContext;
+    };
+    return Boolean(win.AudioContext || win.webkitAudioContext);
+  }
+
+  public getMaxConcurrentVoices(): number {
+    return this.maxConcurrentVoices;
+  }
+
+  public getActiveVoiceCount(
+    nowMs: number = typeof performance !== 'undefined' ? performance.now() : Date.now()
+  ): number {
+    for (let i = this.activeVoiceUntilMs.length - 1; i >= 0; i--) {
+      if (this.activeVoiceUntilMs[i] <= nowMs) {
+        this.activeVoiceUntilMs.splice(i, 1);
+      }
+    }
+    return this.activeVoiceUntilMs.length;
+  }
+
+  public tryAcquireVoice(
+    soundKey: string,
+    durationMs: number = 200,
+    minCooldownMs: number = 25,
+    nowMs: number = typeof performance !== 'undefined' ? performance.now() : Date.now()
+  ): boolean {
+    for (let i = this.activeVoiceUntilMs.length - 1; i >= 0; i--) {
+      if (this.activeVoiceUntilMs[i] <= nowMs) {
+        this.activeVoiceUntilMs.splice(i, 1);
+      }
+    }
+
+    const prevTrigger = this.lastSoundTriggerMs.get(soundKey);
+    if (prevTrigger !== undefined && nowMs - prevTrigger < minCooldownMs) {
+      return false;
+    }
+
+    if (this.activeVoiceUntilMs.length >= this.maxConcurrentVoices) {
+      return false;
+    }
+
+    this.lastSoundTriggerMs.set(soundKey, nowMs);
+    this.activeVoiceUntilMs.push(nowMs + Math.max(10, durationMs));
+    return true;
   }
 
   public ensureContext(): AudioContext {
@@ -238,6 +293,8 @@ export class SoundManager {
 
   // Play footstep sound
   public playFootstep(group: SoundGroup = 'grass') {
+    if (!this.tryAcquireVoice('footstep', 120)) return;
+    if (!this.hasWebAudio()) return;
     const ctx = this.ensureContext();
     const now = ctx.currentTime;
 
@@ -291,6 +348,8 @@ export class SoundManager {
 
   // Block hit / dig sound
   public playDig(group: SoundGroup = 'stone') {
+    if (!this.tryAcquireVoice('dig', 90)) return;
+    if (!this.hasWebAudio()) return;
     const ctx = this.ensureContext();
     const now = ctx.currentTime;
 
@@ -311,6 +370,8 @@ export class SoundManager {
 
   // Block break sound (crunchy burst)
   public playBreak(group: SoundGroup = 'stone') {
+    if (!this.tryAcquireVoice('break', 210)) return;
+    if (!this.hasWebAudio()) return;
     const ctx = this.ensureContext();
     const now = ctx.currentTime;
 
@@ -348,6 +409,8 @@ export class SoundManager {
 
   // Block place sound (solid thud)
   public playPlace(group: SoundGroup = 'stone') {
+    if (!this.tryAcquireVoice('place', 130)) return;
+    if (!this.hasWebAudio()) return;
     const ctx = this.ensureContext();
     const now = ctx.currentTime;
 
@@ -369,6 +432,8 @@ export class SoundManager {
 
   // Classic item pickup "pop"
   public playPop() {
+    if (!this.tryAcquireVoice('pop', 90)) return;
+    if (!this.hasWebAudio()) return;
     const ctx = this.ensureContext();
     const now = ctx.currentTime;
 
@@ -390,6 +455,8 @@ export class SoundManager {
 
   // Player hurt "Oof!"
   public playHurt() {
+    if (!this.tryAcquireVoice('hurt', 190)) return;
+    if (!this.hasWebAudio()) return;
     const ctx = this.ensureContext();
     const now = ctx.currentTime;
 
@@ -411,6 +478,8 @@ export class SoundManager {
 
   // Water splash
   public playSplash() {
+    if (!this.tryAcquireVoice('splash', 350)) return;
+    if (!this.hasWebAudio()) return;
     const ctx = this.ensureContext();
     const now = ctx.currentTime;
 
@@ -432,7 +501,8 @@ export class SoundManager {
 
   // UI Button click
   public playClick() {
-    if (typeof window === 'undefined') return;
+    if (!this.tryAcquireVoice('click', 45)) return;
+    if (!this.hasWebAudio()) return;
     const ctx = this.ensureContext();
     const now = ctx.currentTime;
 
@@ -452,6 +522,8 @@ export class SoundManager {
 
   // Tool Break sound (ceramic/metallic snap + wooden splinter)
   public playItemBreak() {
+    if (!this.tryAcquireVoice('itemBreak', 200)) return;
+    if (!this.hasWebAudio()) return;
     const ctx = this.ensureContext();
     const now = ctx.currentTime;
 
@@ -488,6 +560,8 @@ export class SoundManager {
 
   // Experience Orb pickup chime (harmonic sparkle)
   public playOrb() {
+    if (!this.tryAcquireVoice('orb', 120)) return;
+    if (!this.hasWebAudio()) return;
     const ctx = this.ensureContext();
     const now = ctx.currentTime;
 
@@ -523,7 +597,8 @@ export class SoundManager {
 
   // Level up fanfare (sample-accurate WebAudio scheduled ascending chimes)
   public playLevelUp() {
-    if (typeof window === 'undefined') return;
+    if (!this.tryAcquireVoice('levelUp', 450)) return;
+    if (!this.hasWebAudio()) return;
     const ctx = this.ensureContext();
     const now = ctx.currentTime;
     const notes = [659.25, 830.61, 987.77, 1318.51]; // E5, G#5, B5, E6
@@ -545,6 +620,8 @@ export class SoundManager {
 
   // Gentle water swim stroke
   public playSwim() {
+    if (!this.tryAcquireVoice('swim', 220)) return;
+    if (!this.hasWebAudio()) return;
     const ctx = this.ensureContext();
     const now = ctx.currentTime;
 
@@ -566,6 +643,8 @@ export class SoundManager {
 
   // Drowning damage gasp / impact
   public playDrown() {
+    if (!this.tryAcquireVoice('drown', 240)) return;
+    if (!this.hasWebAudio()) return;
     const ctx = this.ensureContext();
     const now = ctx.currentTime;
 
@@ -587,6 +666,8 @@ export class SoundManager {
 
   // Chest open squeak
   public playChestOpen() {
+    if (!this.tryAcquireVoice('chestOpen', 280)) return;
+    if (!this.hasWebAudio()) return;
     const ctx = this.ensureContext();
     const now = ctx.currentTime;
 
@@ -613,6 +694,8 @@ export class SoundManager {
 
   // Chest close thud
   public playChestClose() {
+    if (!this.tryAcquireVoice('chestClose', 250)) return;
+    if (!this.hasWebAudio()) return;
     const ctx = this.ensureContext();
     const now = ctx.currentTime;
 
@@ -634,6 +717,8 @@ export class SoundManager {
 
   // Dimensional Portal Warp Swoosh
   public playPortalWarp() {
+    if (!this.tryAcquireVoice('portalWarp', 550)) return;
+    if (!this.hasWebAudio()) return;
     const ctx = this.ensureContext();
     const now = ctx.currentTime;
 
@@ -665,6 +750,8 @@ export class SoundManager {
 
   // Mechanical lever / redstone switch toggle
   public playLeverClick() {
+    if (!this.tryAcquireVoice('leverClick', 80)) return;
+    if (!this.hasWebAudio()) return;
     const ctx = this.ensureContext();
     const now = ctx.currentTime;
 
@@ -691,6 +778,8 @@ export class SoundManager {
 
   // Experience orb pickup chime with ascending harmonic pitch
   public playExpOrb(pitchMultiplier: number = 1.0) {
+    if (!this.tryAcquireVoice('expOrb', 120)) return;
+    if (!this.hasWebAudio()) return;
     const ctx = this.ensureContext();
     const now = ctx.currentTime;
 
@@ -714,6 +803,8 @@ export class SoundManager {
 
   // Arcane enchanting chime
   public playEnchant() {
+    if (!this.tryAcquireVoice('enchant', 400)) return;
+    if (!this.hasWebAudio()) return;
     const ctx = this.ensureContext();
     const now = ctx.currentTime;
 
@@ -740,6 +831,8 @@ export class SoundManager {
 
   // Eating crunch sound
   public playEat() {
+    if (!this.tryAcquireVoice('eat', 160)) return;
+    if (!this.hasWebAudio()) return;
     const ctx = this.ensureContext();
     const now = ctx.currentTime;
 
@@ -765,6 +858,8 @@ export class SoundManager {
 
   // Cow Moo
   public playCow() {
+    if (!this.tryAcquireVoice('cow', 350)) return;
+    if (!this.hasWebAudio()) return;
     const ctx = this.ensureContext();
     const now = ctx.currentTime;
 
@@ -793,6 +888,8 @@ export class SoundManager {
 
   // Pig Oink
   public playPig() {
+    if (!this.tryAcquireVoice('pig', 250)) return;
+    if (!this.hasWebAudio()) return;
     const ctx = this.ensureContext();
     const now = ctx.currentTime;
 
@@ -815,6 +912,8 @@ export class SoundManager {
 
   // Sheep Baa
   public playSheep() {
+    if (!this.tryAcquireVoice('sheep', 320)) return;
+    if (!this.hasWebAudio()) return;
     const ctx = this.ensureContext();
     const now = ctx.currentTime;
 
@@ -852,6 +951,8 @@ export class SoundManager {
 
   // Chicken Cluck
   public playChicken() {
+    if (!this.tryAcquireVoice('chicken', 220)) return;
+    if (!this.hasWebAudio()) return;
     const ctx = this.ensureContext();
     const now = ctx.currentTime;
 
@@ -874,6 +975,8 @@ export class SoundManager {
 
   // Villager "Hrmm..."
   public playVillager() {
+    if (!this.tryAcquireVoice('villager', 320)) return;
+    if (!this.hasWebAudio()) return;
     const ctx = this.ensureContext();
     const now = ctx.currentTime;
 
@@ -903,6 +1006,8 @@ export class SoundManager {
 
   // Zombie Groan
   public playZombie() {
+    if (!this.tryAcquireVoice('zombie', 350)) return;
+    if (!this.hasWebAudio()) return;
     const ctx = this.ensureContext();
     const now = ctx.currentTime;
 
@@ -931,6 +1036,8 @@ export class SoundManager {
 
   // Creeper Fuse Hiss
   public playCreeperHiss() {
+    if (!this.tryAcquireVoice('creeperHiss', 650)) return;
+    if (!this.hasWebAudio()) return;
     const ctx = this.ensureContext();
     const now = ctx.currentTime;
 
@@ -953,6 +1060,8 @@ export class SoundManager {
 
   // Steam Hiss (Water extinguishing lava)
   public playExtinguish() {
+    if (!this.tryAcquireVoice('extinguish', 450)) return;
+    if (!this.hasWebAudio()) return;
     const ctx = this.ensureContext();
     const now = ctx.currentTime;
 
@@ -973,6 +1082,8 @@ export class SoundManager {
 
   // Explosion Boom (Creeper / TNT)
   public playExplosion() {
+    if (!this.tryAcquireVoice('explosion', 750)) return;
+    if (!this.hasWebAudio()) return;
     const ctx = this.ensureContext();
     const now = ctx.currentTime;
 
@@ -1009,6 +1120,8 @@ export class SoundManager {
 
   // Mob Hurt / Strike
   public playMobHit() {
+    if (!this.tryAcquireVoice('mobHit', 120)) return;
+    if (!this.hasWebAudio()) return;
     const ctx = this.ensureContext();
     const now = ctx.currentTime;
 
@@ -1031,6 +1144,7 @@ export class SoundManager {
 
   // C418-inspired emotional generative ambient soundtrack (Rhodes harmonic tones + lush pad + stereo reverb/delay)
   public startAmbientMusic() {
+    if (!this.hasWebAudio()) return;
     if (this.isMusicPlaying) return;
     this.isMusicPlaying = true;
     this.musicPhraseStep = 0;
@@ -1261,6 +1375,8 @@ export class SoundManager {
 
   // Deep booming thunder strike accompanied by sharp lightning crack
   public playThunderSound() {
+    if (!this.tryAcquireVoice('thunder', 850)) return;
+    if (!this.hasWebAudio()) return;
     const ctx = this.ensureContext();
     const now = ctx.currentTime;
 
@@ -1310,6 +1426,8 @@ export class SoundManager {
 
   // Critical hit impact sparks sound
   public playCritHit() {
+    if (!this.tryAcquireVoice('critHit', 130)) return;
+    if (!this.hasWebAudio()) return;
     const ctx = this.ensureContext();
     const now = ctx.currentTime;
 
@@ -1331,6 +1449,8 @@ export class SoundManager {
 
   // --- Authentic Mob Vocals ---
   public playCowMoo() {
+    if (!this.tryAcquireVoice('cowMoo', 350)) return;
+    if (!this.hasWebAudio()) return;
     const ctx = this.ensureContext();
     const now = ctx.currentTime;
     const osc = ctx.createOscillator();
@@ -1359,6 +1479,8 @@ export class SoundManager {
   }
 
   public playPigOink() {
+    if (!this.tryAcquireVoice('pigOink', 250)) return;
+    if (!this.hasWebAudio()) return;
     const ctx = this.ensureContext();
     const now = ctx.currentTime;
     const osc = ctx.createOscillator();
@@ -1385,6 +1507,8 @@ export class SoundManager {
   }
 
   public playSheepBaa() {
+    if (!this.tryAcquireVoice('sheepBaa', 320)) return;
+    if (!this.hasWebAudio()) return;
     const ctx = this.ensureContext();
     const now = ctx.currentTime;
     const osc = ctx.createOscillator();
@@ -1409,6 +1533,8 @@ export class SoundManager {
   }
 
   public playZombieGroan() {
+    if (!this.tryAcquireVoice('zombieGroan', 380)) return;
+    if (!this.hasWebAudio()) return;
     const ctx = this.ensureContext();
     const now = ctx.currentTime;
     const osc = ctx.createOscillator();
@@ -1436,6 +1562,8 @@ export class SoundManager {
   }
 
   public playSkeletonRattle() {
+    if (!this.tryAcquireVoice('skeletonRattle', 240)) return;
+    if (!this.hasWebAudio()) return;
     const ctx = this.ensureContext();
     const now = ctx.currentTime;
 
@@ -1460,6 +1588,8 @@ export class SoundManager {
 
 
   public playBurp() {
+    if (!this.tryAcquireVoice('burp', 260)) return;
+    if (!this.hasWebAudio()) return;
     const ctx = this.ensureContext();
     const now = ctx.currentTime;
     const osc = ctx.createOscillator();
@@ -1482,6 +1612,8 @@ export class SoundManager {
 
   // --- Bow & Arrow Combat Audio ---
   public playBowPull() {
+    if (!this.tryAcquireVoice('bowPull', 250)) return;
+    if (!this.hasWebAudio()) return;
     const ctx = this.ensureContext();
     const now = ctx.currentTime;
 
@@ -1504,6 +1636,8 @@ export class SoundManager {
   }
 
   public playBowShoot() {
+    if (!this.tryAcquireVoice('bowShoot', 180)) return;
+    if (!this.hasWebAudio()) return;
     const ctx = this.ensureContext();
     const now = ctx.currentTime;
 
@@ -1526,6 +1660,8 @@ export class SoundManager {
   }
 
   public playArrowHit() {
+    if (!this.tryAcquireVoice('arrowHit', 140)) return;
+    if (!this.hasWebAudio()) return;
     const ctx = this.ensureContext();
     const now = ctx.currentTime;
 
@@ -1549,6 +1685,8 @@ export class SoundManager {
 
   // --- Armor & Gear Audio ---
   public playArmorEquip() {
+    if (!this.tryAcquireVoice('armorEquip', 160)) return;
+    if (!this.hasWebAudio()) return;
     const ctx = this.ensureContext();
     const now = ctx.currentTime;
 
@@ -1572,6 +1710,8 @@ export class SoundManager {
 
   // --- Nether Portal Eerie Drone Audio ---
   public playPortalHum() {
+    if (!this.tryAcquireVoice('portalHum', 400)) return;
+    if (!this.hasWebAudio()) return;
     const ctx = this.ensureContext();
     const now = ctx.currentTime;
 
@@ -1606,6 +1746,8 @@ export class SoundManager {
 
   // Zombie Pigman calm grunt
   public playPigmanGrunt() {
+    if (!this.tryAcquireVoice('pigmanGrunt', 300)) return;
+    if (!this.hasWebAudio()) return;
     const ctx = this.ensureContext();
     const now = ctx.currentTime;
 
@@ -1633,6 +1775,8 @@ export class SoundManager {
 
   // Zombie Pigman furious screech / battle roar
   public playPigmanAngry() {
+    if (!this.tryAcquireVoice('pigmanAngry', 350)) return;
+    if (!this.hasWebAudio()) return;
     const ctx = this.ensureContext();
     const now = ctx.currentTime;
 
@@ -1663,6 +1807,8 @@ export class SoundManager {
 
   // Ghast high sorrowful mournful weep
   public playGhastWeep() {
+    if (!this.tryAcquireVoice('ghastWeep', 500)) return;
+    if (!this.hasWebAudio()) return;
     const ctx = this.ensureContext();
     const now = ctx.currentTime;
 
@@ -1687,6 +1833,8 @@ export class SoundManager {
 
   // Ghast shooting screech
   public playGhastShoot() {
+    if (!this.tryAcquireVoice('ghastShoot', 300)) return;
+    if (!this.hasWebAudio()) return;
     const ctx = this.ensureContext();
     const now = ctx.currentTime;
 
@@ -1710,6 +1858,8 @@ export class SoundManager {
 
   // Blaze breathing crackle
   public playBlazeBreathe() {
+    if (!this.tryAcquireVoice('blazeBreathe', 350)) return;
+    if (!this.hasWebAudio()) return;
     const ctx = this.ensureContext();
     const now = ctx.currentTime;
 
@@ -1731,6 +1881,8 @@ export class SoundManager {
 
   // Potion drinking rhythmic glug-glug sound
   public playDrinkPotion() {
+    if (!this.tryAcquireVoice('drinkPotion', 420)) return;
+    if (!this.hasWebAudio()) return;
     const ctx = this.ensureContext();
     const now = ctx.currentTime;
 
@@ -1760,6 +1912,8 @@ export class SoundManager {
 
   // Potion magic effect activation chime
   public playPotionEffectChime() {
+    if (!this.tryAcquireVoice('potionChime', 380)) return;
+    if (!this.hasWebAudio()) return;
     const ctx = this.ensureContext();
     const now = ctx.currentTime;
 
@@ -1789,6 +1943,8 @@ export class SoundManager {
 
   // Blaze fireball shoot
   public playBlazeShoot() {
+    if (!this.tryAcquireVoice('blazeShoot', 220)) return;
+    if (!this.hasWebAudio()) return;
     const ctx = this.ensureContext();
     const now = ctx.currentTime;
     const osc = ctx.createOscillator();
@@ -1810,6 +1966,8 @@ export class SoundManager {
 
   // --- Iron Golem Guardian Audio ---
   public playIronGolemWalk() {
+    if (!this.tryAcquireVoice('ironGolemWalk', 220)) return;
+    if (!this.hasWebAudio()) return;
     const ctx = this.ensureContext();
     const now = ctx.currentTime;
 
@@ -1830,6 +1988,8 @@ export class SoundManager {
   }
 
   public playIronGolemAttack() {
+    if (!this.tryAcquireVoice('ironGolemAttack', 320)) return;
+    if (!this.hasWebAudio()) return;
     const ctx = this.ensureContext();
     const now = ctx.currentTime;
 
@@ -1863,6 +2023,8 @@ export class SoundManager {
   }
 
   public playIronGolemHit() {
+    if (!this.tryAcquireVoice('ironGolemHit', 240)) return;
+    if (!this.hasWebAudio()) return;
     const ctx = this.ensureContext();
     const now = ctx.currentTime;
 
@@ -1900,6 +2062,8 @@ export class SoundManager {
 
   // --- Subterranean Spooky Cave Ambience Drone ---
   public playCaveDrone() {
+    if (!this.tryAcquireVoice('ambience:cave', 900, 500)) return;
+    if (!this.hasWebAudio()) return;
     const ctx = this.ensureContext();
     const now = ctx.currentTime;
 
@@ -1942,7 +2106,8 @@ export class SoundManager {
 
   // --- High Altitude / Mountain Wind Ambience ---
   public playWindAmbience() {
-    if (typeof window === 'undefined') return;
+    if (!this.tryAcquireVoice('ambience:wind', 900, 500)) return;
+    if (!this.hasWebAudio()) return;
     const ctx = this.ensureContext();
     const now = ctx.currentTime;
     const duration = 4.8;
@@ -1980,7 +2145,8 @@ export class SoundManager {
 
   // --- Ocean Coast & Water Lapping Ambience ---
   public playWaterLapping() {
-    if (typeof window === 'undefined') return;
+    if (!this.tryAcquireVoice('ambience:water', 900, 500)) return;
+    if (!this.hasWebAudio()) return;
     const ctx = this.ensureContext();
     const now = ctx.currentTime;
     const duration = 3.6;
@@ -2022,7 +2188,8 @@ export class SoundManager {
 
   // --- Peaceful Forest Breeze with Bird Chirps ---
   public playForestBreeze() {
-    if (typeof window === 'undefined') return;
+    if (!this.tryAcquireVoice('ambience:forest', 900, 500)) return;
+    if (!this.hasWebAudio()) return;
     const ctx = this.ensureContext();
     const now = ctx.currentTime;
     const duration = 4.2;

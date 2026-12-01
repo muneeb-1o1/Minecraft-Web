@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { World } from '../world/World';
 import { SoundManager } from '../audio/SoundManager';
-import { Mob, MobType } from './Mob';
+import { Mob, MobResourceCache, MobType } from './Mob';
 import { Block, BLOCK_DEFS } from '../world/BlockTypes';
 import { DayNightCycle } from '../gameplay/DayNightCycle';
 import { GhastFireball } from './GhastFireball';
@@ -550,15 +550,15 @@ export class MobManager {
 
       if (data.age >= data.maxAge) {
         this.particleGroup.remove(p);
-        if (p.geometry && !this.sharedGeometriesSet.has(p.geometry)) {
+        if (p.geometry && !this.sharedGeometriesSet.has(p.geometry) && !MobResourceCache.hasGeometry(p.geometry)) {
           p.geometry.dispose();
         }
         if (p.material) {
           if (Array.isArray(p.material)) {
             for (const m of p.material) {
-              if (!this.sharedMaterialsSet.has(m)) m.dispose();
+              if (!this.sharedMaterialsSet.has(m) && !MobResourceCache.hasMaterial(m)) m.dispose();
             }
-          } else if (!this.sharedMaterialsSet.has(p.material)) {
+          } else if (!this.sharedMaterialsSet.has(p.material) && !MobResourceCache.hasMaterial(p.material)) {
             p.material.dispose();
           }
         }
@@ -579,20 +579,31 @@ export class MobManager {
     for (let i = this.particleGroup.children.length - 1; i >= 0; i--) {
       const p = this.particleGroup.children[i] as THREE.Mesh;
       this.particleGroup.remove(p);
-      if (p.geometry && !this.sharedGeometriesSet.has(p.geometry)) {
+      if (p.geometry && !this.sharedGeometriesSet.has(p.geometry) && !MobResourceCache.hasGeometry(p.geometry)) {
         p.geometry.dispose();
       }
-      if (p.material && !Array.isArray(p.material) && !this.sharedMaterialsSet.has(p.material)) {
-        p.material.dispose();
+      if (p.material) {
+        if (Array.isArray(p.material)) {
+          for (const m of p.material) {
+            if (!this.sharedMaterialsSet.has(m) && !MobResourceCache.hasMaterial(m)) m.dispose();
+          }
+        } else if (!this.sharedMaterialsSet.has(p.material) && !MobResourceCache.hasMaterial(p.material)) {
+          p.material.dispose();
+        }
       }
     }
     this.scene.remove(this.particleGroup);
 
+    // Dispose only MobManager's own particle resources; never touch cached MobResourceCache species assets
     for (const geo of this.sharedGeometriesSet) {
-      geo.dispose();
+      if (!MobResourceCache.hasGeometry(geo)) {
+        geo.dispose();
+      }
     }
     for (const mat of this.sharedMaterialsSet) {
-      mat.dispose();
+      if (!MobResourceCache.hasMaterial(mat)) {
+        mat.dispose();
+      }
     }
   }
 }

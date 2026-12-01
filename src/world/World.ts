@@ -4,7 +4,7 @@ import { Chunk, CHUNK_VOLUME, CHUNK_COLUMN_AREA } from './Chunk';
 import { TerrainGenerator } from './TerrainGenerator';
 import { TextureAtlas } from '../textures/TextureAtlas';
 import { FluidSimulator } from './FluidSimulator';
-import { NeighborMeshData, ChunkMeshResult } from './ChunkMesher';
+import { NeighborMeshData, ChunkMeshResult, extractNeighborBoundarySlabs } from './ChunkMesher';
 import {
   ChunkWorkerRequest,
   ChunkWorkerResponse,
@@ -253,10 +253,26 @@ export class World {
     this.initWorkerPool();
   }
 
+  private maxDynamicTorchLights: number = 4;
+
   private initDynamicTorchLights() {
-    if (this.dynamicTorchLights.length > 0) return;
-    for (let i = 0; i < 4; i++) {
-      // Keep visible = true permanently and modulate intensity = 0 when idle so Three.js never recompiles shaders
+    this.setDynamicTorchLightCount(this.maxDynamicTorchLights);
+  }
+
+  public setDynamicTorchLightCount(count: number) {
+    const targetCount = Math.max(0, Math.min(4, count));
+    this.maxDynamicTorchLights = targetCount;
+
+    while (this.dynamicTorchLights.length > targetCount) {
+      const removed = this.dynamicTorchLights.pop();
+      if (removed) {
+        this.scene.remove(removed);
+        removed.dispose();
+      }
+    }
+
+    while (this.dynamicTorchLights.length < targetCount) {
+      // Keep visible = true permanently and modulate intensity = 0 when idle so Three.js never recompiles shaders mid-game
       const light = new THREE.PointLight(0xffaa44, 0.0, 12, 1.55);
       light.visible = true;
       this.scene.add(light);
@@ -943,7 +959,11 @@ export class World {
           `
           #ifdef USE_MAP
             vec2 resolvedMapUv = resolveAtlasUv(vMapUv);
-            #ifdef texture2DGradEXT
+            #if __VERSION__ >= 300
+              vec4 sampledDiffuseColor = vTileRect.z > 0.001
+                ? textureGrad( map, resolvedMapUv, dFdx(vMapUv), dFdy(vMapUv) )
+                : texture2D( map, resolvedMapUv );
+            #elif defined(texture2DGradEXT)
               vec4 sampledDiffuseColor = vTileRect.z > 0.001
                 ? texture2DGradEXT( map, resolvedMapUv, dFdx(vMapUv), dFdy(vMapUv) )
                 : texture2D( map, resolvedMapUv );
@@ -978,7 +998,11 @@ export class World {
           float roughnessFactor = roughness;
           #ifdef USE_ROUGHNESSMAP
             vec2 resolvedRoughUv = resolveAtlasUv(vRoughnessMapUv);
-            #ifdef texture2DGradEXT
+            #if __VERSION__ >= 300
+              vec4 texelRoughness = vTileRect.z > 0.001
+                ? textureGrad( roughnessMap, resolvedRoughUv, dFdx(vRoughnessMapUv), dFdy(vRoughnessMapUv) )
+                : texture2D( roughnessMap, resolvedRoughUv );
+            #elif defined(texture2DGradEXT)
               vec4 texelRoughness = vTileRect.z > 0.001
                 ? texture2DGradEXT( roughnessMap, resolvedRoughUv, dFdx(vRoughnessMapUv), dFdy(vRoughnessMapUv) )
                 : texture2D( roughnessMap, resolvedRoughUv );
@@ -1008,7 +1032,11 @@ export class World {
             normal = normalize( normalMatrix * normal );
           #elif defined( USE_NORMALMAP_TANGENTSPACE )
             vec2 resolvedNormUv = resolveAtlasUv(vNormalMapUv);
-            #ifdef texture2DGradEXT
+            #if __VERSION__ >= 300
+              vec3 mapN = (vTileRect.z > 0.001
+                ? textureGrad( normalMap, resolvedNormUv, dFdx(vNormalMapUv), dFdy(vNormalMapUv) )
+                : texture2D( normalMap, resolvedNormUv )).xyz * 2.0 - 1.0;
+            #elif defined(texture2DGradEXT)
               vec3 mapN = (vTileRect.z > 0.001
                 ? texture2DGradEXT( normalMap, resolvedNormUv, dFdx(vNormalMapUv), dFdy(vNormalMapUv) )
                 : texture2D( normalMap, resolvedNormUv )).xyz * 2.0 - 1.0;
@@ -1038,7 +1066,11 @@ export class World {
           `
           #ifdef USE_EMISSIVEMAP
             vec2 resolvedEmissUv = resolveAtlasUv(vEmissiveMapUv);
-            #ifdef texture2DGradEXT
+            #if __VERSION__ >= 300
+              vec4 emissiveColor = vTileRect.z > 0.001
+                ? textureGrad( emissiveMap, resolvedEmissUv, dFdx(vEmissiveMapUv), dFdy(vEmissiveMapUv) )
+                : texture2D( emissiveMap, resolvedEmissUv );
+            #elif defined(texture2DGradEXT)
               vec4 emissiveColor = vTileRect.z > 0.001
                 ? texture2DGradEXT( emissiveMap, resolvedEmissUv, dFdx(vEmissiveMapUv), dFdy(vEmissiveMapUv) )
                 : texture2D( emissiveMap, resolvedEmissUv );
@@ -1056,12 +1088,16 @@ export class World {
           bool hasVoxelLight = (vVoxelLight.x + vVoxelLight.y) > 0.001;
           float skyAtten = hasVoxelLight ? clamp(vVoxelLight.x, 0.04, 1.0) : 1.0;
           vec3 litSunD = normalize(uSunDirection);
+          vec3 tViewVec = vTerrainWorldPos - cameraPosition;
+          float tCamDist = length(tViewVec);
+          vec3 tViewDir = tViewVec / max(tCamDist, 0.0001);
 
           // Drifting overhead cloud shadows synchronized with DayNightCycle cloud plane
           float cloudShadow = 1.0;
           if (skyAtten > 0.42 && uDetailLevel > 0.5 && uUnderwater < 0.5 && litSunD.y > 0.14) {
             vec2 cloudProj = (vTerrainWorldPos.xz - litSunD.xz * ((104.0 - vTerrainWorldPos.y) / max(litSunD.y, 0.25)) + uCloudOffset) * 0.018;
-            float cloudCov = smoothstep(0.47, 0.78, terrainFbm2(cloudProj));
+            float cloudRaw = uDetailLevel > 1.5 ? terrainFbm2(cloudProj) : terrainNoise2(cloudProj);
+            float cloudCov = smoothstep(0.47, 0.78, cloudRaw);
             cloudShadow = 1.0 - cloudCov * 0.34 * smoothstep(0.14, 0.38, litSunD.y) * (1.0 - uRainIntensity * 0.7);
           }
 
@@ -1077,8 +1113,7 @@ export class World {
 
           // Backlit foliage subsurface scattering (leaves, grass blades, cherry blossoms glow warmly against sun)
           if (vFoliage > 0.5 && uDetailLevel > 0.5) {
-            vec3 viewToCam = normalize(cameraPosition - vTerrainWorldPos);
-            float backLight = pow(max(dot(-viewToCam, litSunD), 0.0), 3.0);
+            float backLight = pow(max(dot(tViewDir, litSunD), 0.0), 3.0);
             float wrapSun = clamp(dot(normalize(vTerrainWorldNormal), litSunD) * 0.5 + 0.5, 0.0, 1.0);
             vec3 sssTint = mix(diffuseColor.rgb, diffuseColor.rgb * vec3(1.18, 1.24, 0.72), 0.55);
             reflectedLight.indirectDiffuse += sssTint * uSunColor * (backLight * 0.58 + wrapSun * 0.14) * skyAtten * cloudShadow * clamp(uSunIntensity, 0.0, 1.2) * (1.0 - uRainIntensity * 0.65);
@@ -1086,9 +1121,7 @@ export class World {
 
           // Specular Fresnel sky & sun reflections inside wet rain puddles
           if (terrainPuddle > 0.02) {
-            vec3 pView = normalize(cameraPosition - vTerrainWorldPos);
-            vec3 puddleN = normalize(vec3(0.0, 1.0, 0.0));
-            float pFresnel = pow(1.0 - max(dot(pView, puddleN), 0.0), 3.4);
+            float pFresnel = pow(1.0 - max(-tViewDir.y, 0.0), 3.4);
             vec3 pSkyRefl = mix(uHorizonColor, uZenithColor, 0.42);
             reflectedLight.indirectSpecular += pSkyRefl * pFresnel * terrainPuddle * 0.68 * skyAtten;
           }
@@ -1131,19 +1164,14 @@ export class World {
           `
           #ifdef USE_FOG
             if (uUnderwater < 0.5) {
-              vec3 viewVec = vTerrainWorldPos - cameraPosition;
-              float camDist = length(viewVec);
-              vec3 viewDir = viewVec / max(camDist, 0.0001);
-
-              float skyElev = pow(1.0 - clamp(max(viewDir.y, 0.0), 0.0, 1.0), 2.5);
+              float skyElev = pow(1.0 - clamp(max(tViewDir.y, 0.0), 0.0, 1.0), 2.5);
               vec3 dirFogCol = mix(uZenithColor, uHorizonColor, skyElev);
-              vec3 fogSunD = normalize(uSunDirection);
-              float sunScatter = pow(max(dot(viewDir, fogSunD), 0.0), 5.0) * smoothstep(-0.18, 0.36, fogSunD.y);
+              float sunScatter = pow(max(dot(tViewDir, litSunD), 0.0), 5.0) * smoothstep(-0.18, 0.36, litSunD.y);
               dirFogCol = mix(dirFogCol, uSunColor, clamp(sunScatter * 0.48 * (1.0 - uRainIntensity * 0.72), 0.0, 0.58));
 
-              float distFog = smoothstep(uFogRange * 0.40, uFogRange * 0.98, camDist);
+              float distFog = smoothstep(uFogRange * 0.40, uFogRange * 0.98, tCamDist);
               float valleyBand = exp(-max(0.0, vTerrainWorldPos.y - (uSeaLevel + 2.0)) * 0.14);
-              float valleyMist = (1.0 - exp(-camDist * 0.015)) * valleyBand * uMistStrength;
+              float valleyMist = (1.0 - exp(-tCamDist * 0.015)) * valleyBand * uMistStrength;
               float totalFog = clamp(max(distFog, valleyMist * 0.62), 0.0, 1.0);
               gl_FragColor.rgb = mix(gl_FragColor.rgb, linearToOutputTexel(vec4(dirFogCol, 1.0)).rgb, totalFog);
             }
@@ -1244,6 +1272,7 @@ export class World {
       this.cutoutMaterial.normalScale.set(0.0, 0.0);
     }
 
+    this.setDynamicTorchLightCount(cfg.dynamicLightCount);
     this.setCutoutShadows(cfg.cutoutShadows);
     this.waterShimmer = cfg.waterShimmer;
     const detailLevel = normalized === 'fast' ? 0.0 : normalized === 'medium' ? 1.0 : 2.0;
@@ -1657,34 +1686,34 @@ export class World {
     const nz = this.getChunk(chunk.chunkX, chunk.chunkZ - 1);
     const pz = this.getChunk(chunk.chunkX, chunk.chunkZ + 1);
 
-    const neighbors: NeighborMeshData = {
-      nx: nx?.data.slice(),
-      px: px?.data.slice(),
-      nz: nz?.data.slice(),
-      pz: pz?.data.slice(),
-      nxLight: nx?.light.slice(),
-      pxLight: px?.light.slice(),
-      nzLight: nz?.light.slice(),
-      pzLight: pz?.light.slice(),
-      nxBiomes: nx?.biomes.slice(),
-      pxBiomes: px?.biomes.slice(),
-      nzBiomes: nz?.biomes.slice(),
-      pzBiomes: pz?.biomes.slice()
-    };
+    const neighbors = extractNeighborBoundarySlabs({
+      nx: nx?.data,
+      px: px?.data,
+      nz: nz?.data,
+      pz: pz?.data,
+      nxLight: nx?.light,
+      pxLight: px?.light,
+      nzLight: nz?.light,
+      pzLight: pz?.light,
+      nxBiomes: nx?.biomes,
+      pxBiomes: px?.biomes,
+      nzBiomes: nz?.biomes,
+      pzBiomes: pz?.biomes
+    });
 
     const transfers: Transferable[] = [dataCopy.buffer, lightCopy.buffer, biomesCopy.buffer];
-    if (neighbors.nx) transfers.push(neighbors.nx.buffer);
-    if (neighbors.px) transfers.push(neighbors.px.buffer);
-    if (neighbors.nz) transfers.push(neighbors.nz.buffer);
-    if (neighbors.pz) transfers.push(neighbors.pz.buffer);
-    if (neighbors.nxLight) transfers.push(neighbors.nxLight.buffer);
-    if (neighbors.pxLight) transfers.push(neighbors.pxLight.buffer);
-    if (neighbors.nzLight) transfers.push(neighbors.nzLight.buffer);
-    if (neighbors.pzLight) transfers.push(neighbors.pzLight.buffer);
-    if (neighbors.nxBiomes) transfers.push(neighbors.nxBiomes.buffer);
-    if (neighbors.pxBiomes) transfers.push(neighbors.pxBiomes.buffer);
-    if (neighbors.nzBiomes) transfers.push(neighbors.nzBiomes.buffer);
-    if (neighbors.pzBiomes) transfers.push(neighbors.pzBiomes.buffer);
+    if (neighbors.nxEdge) transfers.push(neighbors.nxEdge.buffer);
+    if (neighbors.pxEdge) transfers.push(neighbors.pxEdge.buffer);
+    if (neighbors.nzEdge) transfers.push(neighbors.nzEdge.buffer);
+    if (neighbors.pzEdge) transfers.push(neighbors.pzEdge.buffer);
+    if (neighbors.nxEdgeLight) transfers.push(neighbors.nxEdgeLight.buffer);
+    if (neighbors.pxEdgeLight) transfers.push(neighbors.pxEdgeLight.buffer);
+    if (neighbors.nzEdgeLight) transfers.push(neighbors.nzEdgeLight.buffer);
+    if (neighbors.pzEdgeLight) transfers.push(neighbors.pzEdgeLight.buffer);
+    if (neighbors.nxEdgeBiomes) transfers.push(neighbors.nxEdgeBiomes.buffer);
+    if (neighbors.pxEdgeBiomes) transfers.push(neighbors.pxEdgeBiomes.buffer);
+    if (neighbors.nzEdgeBiomes) transfers.push(neighbors.nzEdgeBiomes.buffer);
+    if (neighbors.pzEdgeBiomes) transfers.push(neighbors.pzEdgeBiomes.buffer);
 
     const req: ChunkWorkerRequest = {
       type: 'mesh',
@@ -1981,7 +2010,13 @@ export class World {
   }
 
   // Voxel Digital Differential Analyzer (DDA) raycasting
-  public raycast(origin: THREE.Vector3, direction: THREE.Vector3, maxDistance: number = 6, includeFluids: boolean = false): RaycastHit {
+  public raycast(
+    origin: THREE.Vector3,
+    direction: THREE.Vector3,
+    maxDistance: number = 6,
+    includeFluids: boolean = false,
+    outHit?: RaycastHit
+  ): RaycastHit {
     let x = Math.floor(origin.x);
     let y = Math.floor(origin.y);
     let z = Math.floor(origin.z);
@@ -2038,6 +2073,14 @@ export class World {
 
       const block = this.getBlock(x, y, z);
       if (block !== Block.AIR && (includeFluids || (block !== Block.WATER && block !== Block.LAVA))) {
+        if (outHit) {
+          outHit.hit = true;
+          outHit.block = block;
+          outHit.pos.set(x, y, z);
+          outHit.normal.set(nx, ny, nz);
+          outHit.distance = dist;
+          return outHit;
+        }
         return {
           hit: true,
           block,
@@ -2048,6 +2091,12 @@ export class World {
       }
     }
 
+    if (outHit) {
+      outHit.hit = false;
+      outHit.block = Block.AIR;
+      outHit.distance = 0;
+      return outHit;
+    }
     return this.raycastNoHit;
   }
 

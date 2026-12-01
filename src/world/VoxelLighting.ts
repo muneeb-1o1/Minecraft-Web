@@ -10,12 +10,22 @@ export interface NeighborChunkLightData {
   pxLight?: Uint8Array;
   nzLight?: Uint8Array;
   pzLight?: Uint8Array;
+  nxEdge?: Uint8Array; // 2048 ([z * H + y])
+  pxEdge?: Uint8Array;
+  nzEdge?: Uint8Array; // 2048 ([x * H + y])
+  pzEdge?: Uint8Array;
+  nxEdgeLight?: Uint8Array;
+  pxEdgeLight?: Uint8Array;
+  nzEdgeLight?: Uint8Array;
+  pzEdgeLight?: Uint8Array;
 }
 
 const W = TerrainGenerator.CHUNK_WIDTH;   // 16
 const H = TerrainGenerator.CHUNK_HEIGHT;  // 128
 const D = TerrainGenerator.CHUNK_DEPTH;   // 16
 const CHUNK_VOL = W * H * D;              // 32768
+const X_EDGE_LEN = H * D;                 // 2048
+const Z_EDGE_LEN = W * H;                 // 2048
 
 // Padded 18 x 128 x 18 volume for seamless cross-chunk sky & block light propagation
 const PW = W + 2; // 18
@@ -79,8 +89,8 @@ function getSkyColumnAttenuation(blockId: number): number {
 /**
  * Pure TypedArray BFS voxel lighting engine.
  * Packs `(skyLight << 4) | blockLight` into each voxel byte (0..15 per channel).
- * Supports optional 1-block neighbor chunk data so caves, overhangs, and torches
- * bleed light smoothly across chunk boundaries.
+ * Supports optional 1-block neighbor chunk data or compact 2KB edge slabs so caves, overhangs,
+ * and torches bleed light smoothly across chunk boundaries.
  */
 export function computeChunkLighting(
   data: Uint8Array,
@@ -107,28 +117,41 @@ export function computeChunkLighting(
     }
   }
 
-  // Copy 1-block neighbor borders if provided, otherwise mirror chunk edge column so sealed caves don't leak sky light
-  const nxArr = neighborData?.nx && neighborData.nx.length >= CHUNK_VOL ? neighborData.nx : null;
-  const pxArr = neighborData?.px && neighborData.px.length >= CHUNK_VOL ? neighborData.px : null;
-  const nzArr = neighborData?.nz && neighborData.nz.length >= CHUNK_VOL ? neighborData.nz : null;
-  const pzArr = neighborData?.pz && neighborData.pz.length >= CHUNK_VOL ? neighborData.pz : null;
+  // Copy 1-block neighbor borders if provided (prefer compact 2KB edge slabs, fallback to 32KB full neighbor chunks)
+  const nxEdge = neighborData?.nxEdge && neighborData.nxEdge.length >= X_EDGE_LEN ? neighborData.nxEdge : null;
+  const pxEdge = neighborData?.pxEdge && neighborData.pxEdge.length >= X_EDGE_LEN ? neighborData.pxEdge : null;
+  const nzEdge = neighborData?.nzEdge && neighborData.nzEdge.length >= Z_EDGE_LEN ? neighborData.nzEdge : null;
+  const pzEdge = neighborData?.pzEdge && neighborData.pzEdge.length >= Z_EDGE_LEN ? neighborData.pzEdge : null;
+
+  const nxArr = !nxEdge && neighborData?.nx && neighborData.nx.length >= CHUNK_VOL ? neighborData.nx : null;
+  const pxArr = !pxEdge && neighborData?.px && neighborData.px.length >= CHUNK_VOL ? neighborData.px : null;
+  const nzArr = !nzEdge && neighborData?.nz && neighborData.nz.length >= CHUNK_VOL ? neighborData.nz : null;
+  const pzArr = !pzEdge && neighborData?.pz && neighborData.pz.length >= CHUNK_VOL ? neighborData.pz : null;
 
   for (let y = 0; y < H; y++) {
     for (let z = 0; z < D; z++) {
-      padBlocks[getPadIndex(0, y, z + 1)] = nxArr
-        ? nxArr[getChunkIndex(15, y, z)]
-        : data[getChunkIndex(0, y, z)];
-      padBlocks[getPadIndex(17, y, z + 1)] = pxArr
-        ? pxArr[getChunkIndex(0, y, z)]
-        : data[getChunkIndex(15, y, z)];
+      padBlocks[getPadIndex(0, y, z + 1)] = nxEdge
+        ? nxEdge[z * H + y]
+        : nxArr
+          ? nxArr[getChunkIndex(15, y, z)]
+          : data[getChunkIndex(0, y, z)];
+      padBlocks[getPadIndex(17, y, z + 1)] = pxEdge
+        ? pxEdge[z * H + y]
+        : pxArr
+          ? pxArr[getChunkIndex(0, y, z)]
+          : data[getChunkIndex(15, y, z)];
     }
     for (let x = 0; x < W; x++) {
-      padBlocks[getPadIndex(x + 1, y, 0)] = nzArr
-        ? nzArr[getChunkIndex(x, y, 15)]
-        : data[getChunkIndex(x, y, 0)];
-      padBlocks[getPadIndex(x + 1, y, 17)] = pzArr
-        ? pzArr[getChunkIndex(x, y, 0)]
-        : data[getChunkIndex(x, y, 15)];
+      padBlocks[getPadIndex(x + 1, y, 0)] = nzEdge
+        ? nzEdge[x * H + y]
+        : nzArr
+          ? nzArr[getChunkIndex(x, y, 15)]
+          : data[getChunkIndex(x, y, 0)];
+      padBlocks[getPadIndex(x + 1, y, 17)] = pzEdge
+        ? pzEdge[x * H + y]
+        : pzArr
+          ? pzArr[getChunkIndex(x, y, 0)]
+          : data[getChunkIndex(x, y, 15)];
     }
   }
 
@@ -138,10 +161,10 @@ export function computeChunkLighting(
     let qTail = 0;
 
     // Only drop vertical sky columns inside chunk [1..16] unless neighbor edge blocks exist
-    const hasNX = Boolean(neighborData?.nx && neighborData.nx.length >= CHUNK_VOL);
-    const hasPX = Boolean(neighborData?.px && neighborData.px.length >= CHUNK_VOL);
-    const hasNZ = Boolean(neighborData?.nz && neighborData.nz.length >= CHUNK_VOL);
-    const hasPZ = Boolean(neighborData?.pz && neighborData.pz.length >= CHUNK_VOL);
+    const hasNX = Boolean(nxEdge || nxArr);
+    const hasPX = Boolean(pxEdge || pxArr);
+    const hasNZ = Boolean(nzEdge || nzArr);
+    const hasPZ = Boolean(pzEdge || pzArr);
 
     for (let pz = 0; pz < PD; pz++) {
       for (let px = 0; px < PW; px++) {
@@ -176,12 +199,22 @@ export function computeChunkLighting(
 
     // Seed neighbor sky light on border slices when available (lets overhangs/caves sync across chunks)
     if (neighborData) {
-      const seedBorderSky = (arr: Uint8Array | undefined, isX: boolean, srcCoord: number, dstCoord: number) => {
-        if (!arr || arr.length < CHUNK_VOL) return;
+      const seedBorderSky = (
+        edgeArr: Uint8Array | undefined,
+        fullArr: Uint8Array | undefined,
+        isX: boolean,
+        srcCoord: number,
+        dstCoord: number
+      ) => {
+        const hasEdge = Boolean(edgeArr && edgeArr.length >= (isX ? X_EDGE_LEN : Z_EDGE_LEN));
+        const hasFull = !hasEdge && Boolean(fullArr && fullArr.length >= CHUNK_VOL);
+        if (!hasEdge && !hasFull) return;
         for (let y = 0; y < H; y++) {
           for (let i = 0; i < 16; i++) {
-            const cIdx = isX ? getChunkIndex(srcCoord, y, i) : getChunkIndex(i, y, srcCoord);
-            const s = (arr[cIdx] >> 4) & 0xf;
+            const raw = hasEdge
+              ? edgeArr![i * H + y]
+              : fullArr![isX ? getChunkIndex(srcCoord, y, i) : getChunkIndex(i, y, srcCoord)];
+            const s = (raw >> 4) & 0xf;
             if (s > 1) {
               const pIdx = isX ? getPadIndex(dstCoord, y, i + 1) : getPadIndex(i + 1, y, dstCoord);
               if (s > padSky[pIdx]) {
@@ -192,10 +225,10 @@ export function computeChunkLighting(
           }
         }
       };
-      seedBorderSky(neighborData.nxLight, true, 15, 0);
-      seedBorderSky(neighborData.pxLight, true, 0, 17);
-      seedBorderSky(neighborData.nzLight, false, 15, 0);
-      seedBorderSky(neighborData.pzLight, false, 0, 17);
+      seedBorderSky(neighborData.nxEdgeLight, neighborData.nxLight, true, 15, 0);
+      seedBorderSky(neighborData.pxEdgeLight, neighborData.pxLight, true, 0, 17);
+      seedBorderSky(neighborData.nzEdgeLight, neighborData.nzLight, false, 15, 0);
+      seedBorderSky(neighborData.pzEdgeLight, neighborData.pzLight, false, 0, 17);
     }
 
     const strideY = PD * PW;
@@ -289,12 +322,22 @@ export function computeChunkLighting(
     }
 
     if (neighborData) {
-      const seedBorderBlock = (arr: Uint8Array | undefined, isX: boolean, srcCoord: number, dstCoord: number) => {
-        if (!arr || arr.length < CHUNK_VOL) return;
+      const seedBorderBlock = (
+        edgeArr: Uint8Array | undefined,
+        fullArr: Uint8Array | undefined,
+        isX: boolean,
+        srcCoord: number,
+        dstCoord: number
+      ) => {
+        const hasEdge = Boolean(edgeArr && edgeArr.length >= (isX ? X_EDGE_LEN : Z_EDGE_LEN));
+        const hasFull = !hasEdge && Boolean(fullArr && fullArr.length >= CHUNK_VOL);
+        if (!hasEdge && !hasFull) return;
         for (let y = 0; y < H; y++) {
           for (let i = 0; i < 16; i++) {
-            const cIdx = isX ? getChunkIndex(srcCoord, y, i) : getChunkIndex(i, y, srcCoord);
-            const bl = arr[cIdx] & 0xf;
+            const raw = hasEdge
+              ? edgeArr![i * H + y]
+              : fullArr![isX ? getChunkIndex(srcCoord, y, i) : getChunkIndex(i, y, srcCoord)];
+            const bl = raw & 0xf;
             if (bl > 1) {
               const pIdx = isX ? getPadIndex(dstCoord, y, i + 1) : getPadIndex(i + 1, y, dstCoord);
               if (bl > padBlk[pIdx]) {
@@ -305,10 +348,10 @@ export function computeChunkLighting(
           }
         }
       };
-      seedBorderBlock(neighborData.nxLight, true, 15, 0);
-      seedBorderBlock(neighborData.pxLight, true, 0, 17);
-      seedBorderBlock(neighborData.nzLight, false, 15, 0);
-      seedBorderBlock(neighborData.pzLight, false, 0, 17);
+      seedBorderBlock(neighborData.nxEdgeLight, neighborData.nxLight, true, 15, 0);
+      seedBorderBlock(neighborData.pxEdgeLight, neighborData.pxLight, true, 0, 17);
+      seedBorderBlock(neighborData.nzEdgeLight, neighborData.nzLight, false, 15, 0);
+      seedBorderBlock(neighborData.pzEdgeLight, neighborData.pzLight, false, 0, 17);
     }
 
     const strideY = PD * PW;

@@ -10,11 +10,12 @@ import { Inventory } from '../src/gameplay/Inventory.ts';
 import { CraftingManager } from '../src/gameplay/Crafting.ts';
 import { FurnaceManager, SMELT_RECIPES, FUEL_DURATIONS } from '../src/gameplay/FurnaceManager.ts';
 import { ChestManager } from '../src/gameplay/ChestManager.ts';
-import { Mob, MobType } from '../src/entities/Mob.ts';
+import { Mob, MobResourceCache, MobType } from '../src/entities/Mob.ts';
 import { MobManager } from '../src/entities/MobManager.ts';
 import { FluidSimulator } from '../src/world/FluidSimulator.ts';
 import { SoundManager } from '../src/audio/SoundManager.ts';
 import {
+  AdaptiveFpsGuardian,
   calculateRenderDimensions,
   MAX_RENDER_HEIGHT,
   MAX_RENDER_WIDTH,
@@ -25,8 +26,11 @@ import { DayNightCycle, MOON_PHASE_NAMES } from '../src/gameplay/DayNightCycle.t
 import { TextureAtlas } from '../src/textures/TextureAtlas.ts';
 import { WeatherSystem } from '../src/gameplay/WeatherSystem.ts';
 import { World } from '../src/world/World.ts';
+import { extractNeighborBoundarySlabs } from '../src/world/ChunkMesher.ts';
 import { ParticleEmitterSystem } from '../src/gameplay/ParticleEmitter.ts';
 import { CHUNK_COLUMN_AREA, CHUNK_VOLUME } from '../src/world/Chunk.ts';
+import { ItemEntity } from '../src/gameplay/ItemEntity.ts';
+import { BlockInteraction } from '../src/gameplay/BlockInteraction.ts';
 
 // 1. Noise Generator Tests
 test('PerlinNoise: deterministic output with identical seed', () => {
@@ -2817,21 +2821,24 @@ test('ChunkMesher: 3x3 smooth biome tinting blends adjacent Desert/Plains border
   );
 });
 
-// 72. World: 4 permanent dynamic torch slots & Horizon shader uniform bindings
-test('World: maintains 4 permanently visible dynamic torch lights and binds atmospheric/weather uniforms', () => {
+// 72. World: Preset-tiered dynamic torch counts & Horizon shader uniform bindings
+test('World: scales dynamic torch PointLights per preset and binds atmospheric/weather uniforms', () => {
   const atlas = new TextureAtlas();
   const scene = new THREE.Scene();
   const world = new World(scene, atlas, 2026, 'flat');
 
   try {
+    world.setGraphicsPreset('ultra');
+    world.updateAroundPlayer(8, 8, 0.3);
+    let torchLights = scene.children.filter((c): c is THREE.PointLight => c instanceof THREE.PointLight);
+    assert.equal(torchLights.length, 4, `Expected 4 PointLights on ultra, found ${torchLights.length}`);
+    assert.ok(torchLights.every((l) => l.visible === true), 'Dynamic torch lights on ultra must stay visible=true');
+
     world.setGraphicsPreset('medium');
     world.updateAroundPlayer(8, 8, 0.3);
-
-    const torchLights = scene.children.filter(
-      (c): c is THREE.PointLight => c instanceof THREE.PointLight
-    );
-    assert.equal(torchLights.length, 4, `Expected 4 permanent PointLights on scene, found ${torchLights.length}`);
-    assert.ok(torchLights.every((l) => l.visible === true), 'All 4 dynamic torch lights must stay visible=true');
+    torchLights = scene.children.filter((c): c is THREE.PointLight => c instanceof THREE.PointLight);
+    assert.equal(torchLights.length, 2, `Expected 2 PointLights on balanced medium, found ${torchLights.length}`);
+    assert.ok(torchLights.every((l) => l.visible === true), 'Dynamic torch lights on medium must stay visible=true');
 
     const customZenith = new THREE.Color(0x2a66d8);
     const customHorizon = new THREE.Color(0xaed8ff);
@@ -2864,8 +2871,13 @@ test('World: maintains 4 permanently visible dynamic torch lights and binds atmo
     assert.ok(world.waterUniforms.uZenithColor.value.equals(customZenith));
 
     world.setGraphicsPreset('fast');
+    torchLights = scene.children.filter((c): c is THREE.PointLight => c instanceof THREE.PointLight);
+    assert.equal(torchLights.length, 0, 'Fast preset must strip hardware world PointLights to zero ALU overhead');
     assert.equal(world.terrainUniforms.uDetailLevel.value, 0.0);
-    world.setGraphicsPreset('ultra');
+
+    world.setGraphicsPreset('high');
+    torchLights = scene.children.filter((c): c is THREE.PointLight => c instanceof THREE.PointLight);
+    assert.equal(torchLights.length, 4, 'High preset restores 4 dynamic torch lights');
     assert.equal(world.terrainUniforms.uDetailLevel.value, 2.0);
   } finally {
     world.dispose();
@@ -2892,5 +2904,345 @@ test('ParticleEmitterSystem: simulates pollen, underwater bubbles, and waterfall
     emitter.dispose();
   }
 });
+
+// 74. World.raycast: zero-allocation outHit reuse matches exact coordinates and normal
+test('World.raycast: outHit target reuse produces identical hit results with zero fresh vector allocations', () => {
+  const atlas = new TextureAtlas();
+  const scene = new THREE.Scene();
+  const world = new World(scene, atlas, 2026, 'flat');
+  world.generateImmediateSpawnArea(0, 0);
+
+  try {
+    world.setBlock(3, 6, 4, Block.STONE);
+    const origin = new THREE.Vector3(3.5, 9.5, 4.5);
+    const dir = new THREE.Vector3(0, -1, 0);
+
+    const allocHit = world.raycast(origin, dir, 8, false);
+    const scratchPos = new THREE.Vector3();
+    const scratchNorm = new THREE.Vector3();
+    const scratchHit = {
+      hit: false,
+      block: Block.AIR,
+      pos: scratchPos,
+      normal: scratchNorm,
+      distance: 0
+    };
+
+    const reused = world.raycast(origin, dir, 8, false, scratchHit);
+    assert.equal(reused, scratchHit);
+    assert.equal(reused.pos, scratchPos, 'Must reuse supplied pos Vector3 instance');
+    assert.equal(reused.normal, scratchNorm, 'Must reuse supplied normal Vector3 instance');
+    assert.equal(reused.hit, allocHit.hit);
+    assert.equal(reused.block, allocHit.block);
+    assert.ok(reused.pos.equals(allocHit.pos));
+    assert.ok(reused.normal.equals(allocHit.normal));
+
+    // Also verify clean miss behavior mutates outHit cleanly
+    const missOrigin = new THREE.Vector3(3.5, 50, 4.5);
+    const missDir = new THREE.Vector3(0, 1, 0);
+    const missed = world.raycast(missOrigin, missDir, 5, false, scratchHit);
+    assert.equal(missed.hit, false);
+    assert.equal(missed.block, Block.AIR);
+  } finally {
+    world.dispose();
+  }
+});
+
+// 75. ChunkMesher: 2KB 1-block boundary edge slabs produce byte-identical geometry to 32KB full neighbor chunks
+test('ChunkMesher: compact boundary edge slabs match full neighbor mesh & biome smoothing identically', () => {
+  const mkChunk = (fillBiome: number, withWallX: boolean) => {
+    const data = new Uint8Array(CHUNK_VOLUME);
+    const light = new Uint8Array(CHUNK_VOLUME);
+    light.fill(0xf0);
+    const biomes = new Uint8Array(CHUNK_COLUMN_AREA).fill(fillBiome);
+    for (let x = 0; x < 16; x++) {
+      for (let z = 0; z < 16; z++) {
+        data[(10 * 16 + z) * 16 + x] = Block.GRASS;
+      }
+    }
+    if (withWallX) {
+      data[(11 * 16 + 4) * 16 + 15] = Block.TORCH;
+    }
+    return { data, light, biomes };
+  };
+
+  const center = mkChunk(0, false);
+  const nx = mkChunk(4, true);
+  const fullNeighbors = {
+    nx: nx.data,
+    nxLight: nx.light,
+    nxBiomes: nx.biomes
+  };
+  const slabNeighbors = extractNeighborBoundarySlabs(fullNeighbors);
+
+  assert.equal(slabNeighbors.nxEdge?.length, 2048);
+  assert.equal(slabNeighbors.nxEdgeBiomes?.length, 16);
+
+  const meshFull = meshChunkData(0, 0, center.data, center.light, center.biomes, fullNeighbors);
+  const meshSlabs = meshChunkData(0, 0, center.data, center.light, center.biomes, slabNeighbors);
+
+  assert.ok(meshFull.solid && meshSlabs.solid);
+  assert.deepEqual(meshSlabs.solid.positions, meshFull.solid.positions);
+  assert.deepEqual(meshSlabs.solid.colors, meshFull.solid.colors);
+  assert.deepEqual(meshSlabs.solid.indices, meshFull.solid.indices);
+});
+
+// 76. AdaptiveFpsGuardian: drops scale below 45 FPS down to 0.65 floor and honors manual override
+test('AdaptiveFpsGuardian: steps down cleanly on sustained low FPS and respects manual lock', () => {
+  const guardian = new AdaptiveFpsGuardian();
+  guardian.configure('medium', 1.0);
+
+  // Skip initial 2.5s warmup
+  for (let i = 0; i < 60; i++) {
+    assert.equal(guardian.recordFrame(0.05), null);
+  }
+  assert.equal(guardian.getCurrentScale(), 1.0);
+
+  // Sustain ~30 FPS (0.033s) for >3s to trigger step-down
+  let reduced: number | null = null;
+  for (let i = 0; i < 150; i++) {
+    const res = guardian.recordFrame(0.033);
+    if (res !== null) reduced = res;
+  }
+  assert.ok(reduced !== null && reduced < 1.0 && reduced >= AdaptiveFpsGuardian.MIN_SCALE);
+
+  // High preset disables AdaptiveFpsGuardian
+  guardian.configure('ultra', 1.0);
+  assert.equal(guardian.isActive(), false);
+
+  // Manual override pauses scaling on medium
+  guardian.configure('medium', 1.0);
+  guardian.setManualOverride(true, 0.9);
+  assert.equal(guardian.isActive(), false);
+  for (let i = 0; i < 150; i++) {
+    assert.equal(guardian.recordFrame(0.04), null);
+  }
+});
+
+// 77. FluidSimulator: packed numeric coordinate keys handle negative chunks without collision or string parsing
+test('FluidSimulator: packs negative and distant world coordinates with zero key collisions and lossless pruneChunk', () => {
+  const { mockWorld } = createMockWorld();
+  const sim = new FluidSimulator(mockWorld as any);
+
+  const k1 = sim.getKey(-32, 64, -48);
+  const k2 = sim.getKey(32, 64, 48);
+  const k3 = sim.getKey(-1, 0, -1);
+  const k4 = sim.getKey(0, 64, 65536);
+  const k5 = sim.getKey(1, 64, 0);
+  assert.equal(typeof k1, 'number');
+  assert.equal(new Set([k1, k2, k3, k4, k5]).size, 5, 'Packed integer keys must never collide');
+
+  // Register sources across negative chunk (-2, -3) and neighboring chunk (-1, -3)
+  sim.registerSource(-24, 20, -40, Block.WATER);
+  sim.registerSource(-10, 20, -40, Block.WATER);
+  sim.flowMap.set(sim.getKey(-20, 21, -42), { type: Block.WATER, dist: 1, isSource: false });
+
+  sim.pruneChunk(-2, -3);
+  assert.equal(sim.flowMap.has(sim.getKey(-24, 20, -40)), false, 'Pruned chunk (-2,-3) cell must be removed');
+  assert.equal(sim.flowMap.has(sim.getKey(-20, 21, -42)), false, 'Pruned external cell without x/z cache must unpack and be removed');
+  assert.equal(sim.flowMap.has(sim.getKey(-10, 20, -40)), true, 'Adjacent chunk (-1,-3) cell must remain intact');
+});
+
+// 78. Mob species resource sharing, selective castShadow, isolated hurt flash, and safe disposal
+test('Mob & MobManager: reuses species GPU assets, isolates hurt flash, and never disposes shared caches', () => {
+  const scene = new THREE.Scene();
+  const sounds = new SoundManager();
+  const { mockWorld } = createMockWorld();
+  const cow1 = new Mob(1, MobType.COW, new THREE.Vector3(2, 10, 2), scene, sounds);
+  const cow2 = new Mob(2, MobType.COW, new THREE.Vector3(5, 10, 5), scene, sounds);
+
+  const cow1Meshes: THREE.Mesh[] = [];
+  const cow2Meshes: THREE.Mesh[] = [];
+  cow1.group.traverse((c) => {
+    if ((c as THREE.Mesh).isMesh && !c.userData?.sharedContactShadow) cow1Meshes.push(c as THREE.Mesh);
+  });
+  cow2.group.traverse((c) => {
+    if ((c as THREE.Mesh).isMesh && !c.userData?.sharedContactShadow) cow2Meshes.push(c as THREE.Mesh);
+  });
+
+  assert.equal(cow1Meshes.length, cow2Meshes.length);
+  assert.ok(cow1Meshes.length > 0);
+  // Same species shares cached geometry & idle material instances
+  assert.equal(cow1Meshes[0].geometry, cow2Meshes[0].geometry, 'Primary mesh geometry must be shared per species');
+  assert.equal(cow1Meshes[0].material, cow2Meshes[0].material, 'Idle mesh material must be shared per species');
+  assert.ok(MobResourceCache.hasGeometry(cow1Meshes[0].geometry));
+  assert.ok(MobResourceCache.hasMaterial(cow1Meshes[0].material as THREE.Material));
+
+  const shadowCasters = cow1Meshes.filter((m) => m.castShadow);
+  const nonCasters = cow1Meshes.filter((m) => !m.castShadow);
+  assert.ok(shadowCasters.length >= 1, 'Primary body/torso meshes must cast shadows');
+  assert.ok(nonCasters.length >= 4, 'Small appendages/limbs must not cast shadows');
+
+  const sharedIdleMat = cow1Meshes[0].material as THREE.MeshLambertMaterial;
+  const idleR = sharedIdleMat.color.r;
+  cow1.takeDamage(2, new THREE.Vector3(0, 0, 0));
+  cow1.update(0.01, mockWorld, new THREE.Vector3(0, 10, 0), () => {}, () => {});
+
+  // Hurt flash isolates cow1 via transient material clone while cow2 stays unmodified
+  assert.notEqual(cow1Meshes[0].material, sharedIdleMat, 'Hurt cow must use isolated flash material');
+  assert.equal(cow2Meshes[0].material, sharedIdleMat, 'Healthy cow must remain on shared idle material');
+  assert.equal(sharedIdleMat.color.r, idleR, 'Shared idle material color must stay untouched');
+
+  // After hurtTimer elapses, shared idle material is restored cleanly
+  cow1.update(0.35, mockWorld, new THREE.Vector3(0, 10, 0), () => {}, () => {});
+  assert.equal(cow1Meshes[0].material, sharedIdleMat, 'Cow must restore shared idle material after hurt flash');
+
+  let cachedGeoDisposes = 0;
+  let cachedMatDisposes = 0;
+  const origGeoDispose = cow1Meshes[0].geometry.dispose.bind(cow1Meshes[0].geometry);
+  const origMatDispose = sharedIdleMat.dispose.bind(sharedIdleMat);
+  cow1Meshes[0].geometry.dispose = () => { cachedGeoDisposes++; origGeoDispose(); };
+  sharedIdleMat.dispose = () => { cachedMatDisposes++; origMatDispose(); };
+
+  const mgr = new MobManager(scene, mockWorld, sounds);
+  cow1.dispose();
+  cow2.dispose();
+  mgr.dispose();
+
+  assert.equal(cachedGeoDisposes, 0, 'Cached species geometry must not be disposed on mob/manager cleanup');
+  assert.equal(cachedMatDisposes, 0, 'Cached species material must not be disposed on mob/manager cleanup');
+});
+
+// 79. ItemEntity & BlockInteraction: GPU cache reuse and ground drop coalescence within 1.25 blocks
+test('ItemEntity & BlockInteraction: shares cached item assets safely and coalesces ground drops within 1.25 blocks', () => {
+  const scene = new THREE.Scene();
+  const { mockWorld } = createMockWorld();
+  const mockAtlas = {
+    crackTexture: new THREE.Texture(),
+    buildExtrudedItemGeometry: () => new THREE.BoxGeometry(0.18, 0.18, 0.05)
+  };
+  mockWorld.atlas = mockAtlas;
+  mockWorld.fluidSimulator = { registerSource: () => {} };
+  mockWorld.terrainMaterial = new THREE.MeshStandardMaterial();
+
+  const player = {
+    position: new THREE.Vector3(0, 5, 0),
+    camera: new THREE.PerspectiveCamera(),
+    aabb: new THREE.Box3(),
+    gameMode: 'survival',
+    triggerSwing: () => {}
+  };
+  const controls = { isMobile: false };
+  const interaction = new BlockInteraction(
+    scene,
+    mockWorld,
+    player as any,
+    controls as any,
+    new SoundManager(),
+    new Inventory(),
+    mockAtlas as any
+  );
+
+  // Block drops coalesce within 1.25 blocks up to stack limit 64
+  const d1 = interaction.spawnDroppedItem(Block.STONE, 20, new THREE.Vector3(10, 5, 10));
+  const d2 = interaction.spawnDroppedItem(Block.STONE, 15, new THREE.Vector3(10.9, 5, 10));
+  assert.ok(d1 && d2);
+  assert.equal(d1, d2, 'Drops within 1.25 blocks must coalesce into existing entity');
+  assert.equal(interaction.itemEntities.length, 1);
+  assert.equal(d1.count, 35);
+
+  // Overflow beyond 64 tops existing stack cleanly and creates spillover stack
+  const d3 = interaction.spawnDroppedItem(Block.STONE, 40, new THREE.Vector3(10.5, 5, 10));
+  assert.ok(d3 && d3 !== d1);
+  assert.equal(d1.count, 64);
+  assert.equal(d3.count, 11);
+  assert.equal(interaction.itemEntities.length, 2);
+
+  // Drops > 1.25 blocks away remain distinct
+  interaction.spawnDroppedItem(Block.STONE, 4, new THREE.Vector3(14, 5, 10));
+  assert.equal(interaction.itemEntities.length, 3);
+
+  // Shared block & extruded geometries and materials must survive ItemEntity.dispose()
+  const swordA = new ItemEntity(scene, mockWorld, ItemId.DIAMOND_SWORD, 1, new THREE.Vector3(2, 5, 2));
+  const swordB = new ItemEntity(scene, mockWorld, ItemId.DIAMOND_SWORD, 1, new THREE.Vector3(6, 5, 2));
+  assert.equal(swordA.mesh.geometry, swordB.mesh.geometry, 'Same itemId must share extruded BufferGeometry');
+  assert.equal(swordA.mesh.material, swordB.mesh.material, 'Same itemId must share material instance');
+
+  let swordGeoDisposes = 0;
+  const origSwordGeoDispose = swordA.mesh.geometry.dispose.bind(swordA.mesh.geometry);
+  swordA.mesh.geometry.dispose = () => { swordGeoDisposes++; origSwordGeoDispose(); };
+  swordA.dispose();
+  assert.equal(swordGeoDisposes, 0, 'Cached extruded item geometry must remain valid after ItemEntity.dispose()');
+});
+
+// 80. SoundManager: 16-voice SFX limit and 25ms cooldown gating
+test('SoundManager: enforces 16-voice concurrent SFX cap and 25ms per-sound cooldown cleanly in Node', () => {
+  const sounds = new SoundManager();
+  assert.equal(sounds.getMaxConcurrentVoices(), 16);
+
+  // 25ms per-key cooldown debounces rapid bursts
+  assert.equal(sounds.tryAcquireVoice('break', 200, 25, 1000), true);
+  assert.equal(sounds.tryAcquireVoice('break', 200, 25, 1012), false, 'Rapid re-trigger within 25ms must be debounced');
+  assert.equal(sounds.tryAcquireVoice('break', 200, 25, 1025), true, 'Trigger at >=25ms cooldown boundary must succeed');
+  assert.equal(sounds.getActiveVoiceCount(1030), 2);
+
+  // Fill remaining 14 concurrent voice slots using distinct keys
+  for (let i = 0; i < 14; i++) {
+    assert.equal(sounds.tryAcquireVoice(`sfx_${i}`, 200, 25, 1050), true);
+  }
+  assert.equal(sounds.getActiveVoiceCount(1060), 16);
+  assert.equal(sounds.tryAcquireVoice('overflow_sfx', 200, 25, 1060), false, '17th concurrent voice must be capped');
+
+  // Once earlier voices expire, new voices acquire normally and public play* calls stay headless-safe
+  assert.equal(sounds.getActiveVoiceCount(1300), 0);
+  assert.equal(sounds.tryAcquireVoice('recovered_sfx', 150, 25, 1300), true);
+  assert.doesNotThrow(() => {
+    sounds.playBreak('stone');
+    sounds.playExplosion();
+    sounds.playPop();
+    sounds.playClick();
+  });
+});
+
+// 81. BlockInteraction: bounded Int32Array BFS leaf decay cleanly removes disconnected canopies while sparing log-supported trees
+test('BlockInteraction: triggerNearbyLeafDecay decays disconnected leaves via bounded BFS and spares supported leaves', () => {
+  const scene = new THREE.Scene();
+  const { mockWorld } = createMockWorld();
+  const mockAtlas = { crackTexture: new THREE.Texture() };
+  mockWorld.atlas = mockAtlas;
+  mockWorld.fluidSimulator = { registerSource: () => {} };
+
+  const player = {
+    position: new THREE.Vector3(0, 10, 0),
+    camera: new THREE.PerspectiveCamera(),
+    aabb: new THREE.Box3(),
+    gameMode: 'survival',
+    triggerSwing: () => {}
+  };
+  const interaction = new BlockInteraction(
+    scene,
+    mockWorld,
+    player as any,
+    { isMobile: false } as any,
+    new SoundManager(),
+    new Inventory(),
+    mockAtlas as any
+  );
+
+  // Tree trunk A at (0, 10, 0) (will be broken) with leaves extending along +X/+Z
+  mockWorld.setBlock(0, 10, 0, Block.OAK_LOG);
+  mockWorld.setBlock(1, 10, 0, Block.OAK_LEAVES);
+  mockWorld.setBlock(2, 10, 0, Block.OAK_LEAVES);
+  mockWorld.setBlock(2, 10, 1, Block.OAK_LEAVES);
+  mockWorld.setBlock(1, 12, 3, Block.OAK_LEAVES);
+
+  // Separate supported tree log at (6, 10, 0) holding connected leaf at (5, 10, 0) & (5, 11, 0)
+  // Notice an air gap at (4, 10, 0) and (3, 10, 0) isolates tree A leaves from tree B!
+  mockWorld.setBlock(6, 10, 0, Block.OAK_LOG);
+  mockWorld.setBlock(5, 10, 0, Block.OAK_LEAVES);
+  mockWorld.setBlock(5, 11, 0, Block.OAK_LEAVES);
+
+  interaction.breakBlock(new THREE.Vector3(0, 10, 0), Block.OAK_LOG);
+
+  assert.equal(mockWorld.getBlock(1, 10, 0), Block.AIR, 'Disconnected leaf adjacent to chopped log must decay');
+  assert.equal(mockWorld.getBlock(2, 10, 0), Block.AIR, 'Disconnected chain leaf must decay');
+  assert.equal(mockWorld.getBlock(2, 10, 1), Block.AIR, 'Disconnected outer chain leaf must decay');
+  assert.equal(mockWorld.getBlock(1, 12, 3), Block.AIR, 'Floating disconnected leaf must decay');
+
+  assert.equal(mockWorld.getBlock(5, 10, 0), Block.OAK_LEAVES, 'Leaf directly adjacent to surviving log must stay');
+  assert.equal(mockWorld.getBlock(5, 11, 0), Block.OAK_LEAVES, 'Leaf connected along path to surviving log must stay');
+});
+
+
 
 

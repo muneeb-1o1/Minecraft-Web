@@ -9,6 +9,75 @@ const _itemShadowCanvasSize = 32;
 let _sharedItemShadowGeo: THREE.CircleGeometry | null = null;
 let _sharedItemShadowMat: THREE.MeshBasicMaterial | null = null;
 
+let _sharedBlockItemGeo: THREE.BoxGeometry | null = null;
+const _extrudedItemGeoCache = new Map<number, THREE.BufferGeometry>();
+const _sharedItemMaterialCache = new Map<string, THREE.MeshStandardMaterial>();
+const _cachedItemGeometries = new Set<THREE.BufferGeometry>();
+const _cachedItemMaterials = new Set<THREE.Material>();
+
+function getSharedBlockItemGeometry(): THREE.BoxGeometry {
+  if (!_sharedBlockItemGeo) {
+    _sharedBlockItemGeo = new THREE.BoxGeometry(0.24, 0.24, 0.24);
+    _cachedItemGeometries.add(_sharedBlockItemGeo);
+  }
+  return _sharedBlockItemGeo;
+}
+
+function getCachedExtrudedItemGeometry(world: World, itemId: number): THREE.BufferGeometry | null {
+  if (isBlockItem(itemId)) return null;
+  const cached = _extrudedItemGeoCache.get(itemId);
+  if (cached) return cached;
+  const built = world.atlas?.buildExtrudedItemGeometry?.(itemId) ?? null;
+  if (built) {
+    _extrudedItemGeoCache.set(itemId, built);
+    _cachedItemGeometries.add(built);
+  }
+  return built;
+}
+
+function getSharedExtrudedItemMaterial(itemId: number, isEnchanted: boolean): THREE.MeshStandardMaterial {
+  const key = `extruded:${itemId}:${isEnchanted ? 1 : 0}`;
+  let mat = _sharedItemMaterialCache.get(key);
+  if (!mat) {
+    mat = new THREE.MeshStandardMaterial({
+      vertexColors: true,
+      roughness: 0.4,
+      metalness: 0.15,
+      ...(isEnchanted
+        ? {
+            emissive: new THREE.Color(0x9b4dff),
+            emissiveIntensity: 0.42
+          }
+        : {})
+    });
+    _sharedItemMaterialCache.set(key, mat);
+    _cachedItemMaterials.add(mat);
+  }
+  return mat;
+}
+
+function getSharedEnchantedBlockMaterial(
+  itemId: number,
+  atlasTexture: THREE.Texture | undefined
+): THREE.MeshStandardMaterial {
+  const texKey = atlasTexture?.uuid ?? 'default';
+  const key = `block:${itemId}:1:${texKey}`;
+  let mat = _sharedItemMaterialCache.get(key);
+  if (!mat) {
+    mat = new THREE.MeshStandardMaterial({
+      map: atlasTexture,
+      vertexColors: true,
+      roughness: 0.65,
+      metalness: 0.2,
+      emissive: new THREE.Color(0x9b4dff),
+      emissiveIntensity: 0.35
+    });
+    _sharedItemMaterialCache.set(key, mat);
+    _cachedItemMaterials.add(mat);
+  }
+  return mat;
+}
+
 function getSharedItemShadowAssets(): { geo: THREE.CircleGeometry; mat: THREE.MeshBasicMaterial } {
   if (!_sharedItemShadowGeo) {
     _sharedItemShadowGeo = new THREE.CircleGeometry(0.22, 14);
@@ -88,38 +157,20 @@ export class ItemEntity {
     );
 
     const isEnchanted = Boolean(this.enchantments && this.enchantments.length > 0);
-    const extrudedGeo = !isBlockItem(id) ? world.atlas?.buildExtrudedItemGeometry?.(id) : null;
+    const extrudedGeo = getCachedExtrudedItemGeometry(world, id);
 
     if (extrudedGeo) {
-      const mat = new THREE.MeshStandardMaterial({
-        vertexColors: true,
-        roughness: 0.4,
-        metalness: 0.15,
-        ...(isEnchanted
-          ? {
-              emissive: new THREE.Color(0x9b4dff),
-              emissiveIntensity: 0.42
-            }
-          : {})
-      });
-      this.ownsMaterial = true;
+      const mat = getSharedExtrudedItemMaterial(id, isEnchanted);
+      this.ownsMaterial = false;
       this.mesh = new THREE.Mesh(extrudedGeo, mat);
       this.mesh.scale.setScalar(0.36);
     } else {
-      // Create 3D floating mini block mesh
-      const geo = new THREE.BoxGeometry(0.24, 0.24, 0.24);
-      let mat: THREE.Material = world.terrainMaterial;
-      if (isEnchanted) {
-        mat = new THREE.MeshStandardMaterial({
-          map: world.atlas?.texture,
-          vertexColors: true,
-          roughness: 0.65,
-          metalness: 0.2,
-          emissive: new THREE.Color(0x9b4dff),
-          emissiveIntensity: 0.35
-        });
-        this.ownsMaterial = true;
-      }
+      // Create 3D floating mini block mesh using shared BoxGeometry & material
+      const geo = getSharedBlockItemGeometry();
+      const mat: THREE.Material = isEnchanted
+        ? getSharedEnchantedBlockMaterial(id, world.atlas?.texture)
+        : world.terrainMaterial;
+      this.ownsMaterial = false;
       this.mesh = new THREE.Mesh(geo, mat);
     }
 
@@ -266,11 +317,17 @@ export class ItemEntity {
     this.isAlive = false;
     this.scene.remove(this.mesh);
     this.scene.remove(this.contactShadow);
-    this.mesh.geometry.dispose();
+    if (this.mesh.geometry && !_cachedItemGeometries.has(this.mesh.geometry)) {
+      this.mesh.geometry.dispose();
+    }
     if (this.ownsMaterial) {
       if (Array.isArray(this.mesh.material)) {
-        this.mesh.material.forEach((m) => m.dispose());
-      } else if (this.mesh.material) {
+        for (const m of this.mesh.material) {
+          if (!_cachedItemMaterials.has(m)) {
+            m.dispose();
+          }
+        }
+      } else if (this.mesh.material && !_cachedItemMaterials.has(this.mesh.material)) {
         this.mesh.material.dispose();
       }
     }

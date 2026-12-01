@@ -68,6 +68,20 @@ export class BlockInteraction {
   private rayOriginScratch = new THREE.Vector3();
   private rayDirScratch = new THREE.Vector3();
   private isoCenterScratch = new THREE.Vector3();
+  private rayHitScratch: RaycastHit = {
+    hit: false,
+    pos: new THREE.Vector3(),
+    normal: new THREE.Vector3(),
+    block: 0,
+    distance: 0,
+  };
+  private secondaryRayHitScratch: RaycastHit = {
+    hit: false,
+    pos: new THREE.Vector3(),
+    normal: new THREE.Vector3(),
+    block: 0,
+    distance: 0,
+  };
   private emptyHit: RaycastHit = {
     hit: false,
     pos: new THREE.Vector3(),
@@ -80,9 +94,20 @@ export class BlockInteraction {
   public isMining: boolean = false;
   public miningProgress: number = 0; // 0 to 1
   private miningTarget: THREE.Vector3 | null = null;
+  private miningTargetScratch = new THREE.Vector3();
+  private dropPosScratch = new THREE.Vector3();
   public crackMesh: THREE.Mesh;
   private creativeBreakTimer: number = 0;
   private miningSoundTimer: number = 0;
+
+  // Pre-allocated typed buffers for bounded 15x13x15 leaf-decay BFS (zero per-break heap allocations)
+  private static readonly LEAF_BFS_W = 15;
+  private static readonly LEAF_BFS_H = 13;
+  private static readonly LEAF_BFS_D = 15;
+  private static readonly LEAF_BFS_VOL = 15 * 13 * 15;
+  private leafBlocksScratch = new Uint8Array(BlockInteraction.LEAF_BFS_VOL);
+  private leafDistScratch = new Int8Array(BlockInteraction.LEAF_BFS_VOL);
+  private leafQueueScratch = new Int32Array(BlockInteraction.LEAF_BFS_VOL);
 
   // Legacy particle group kept for compatibility
   public particleGroup: THREE.Group;
@@ -176,8 +201,7 @@ export class BlockInteraction {
     };
 
     this.world.fluidSimulator.onDropItem = (id, count, pos) => {
-      const item = new ItemEntity(this.scene, this.world, id, count, pos);
-      this.itemEntities.push(item);
+      this.spawnDroppedItem(id, count, pos);
     };
 
     this.initControls();
@@ -279,6 +303,60 @@ export class BlockInteraction {
     this.player.triggerSwing();
     this.sounds.playPop();
     return true;
+  }
+
+  // Spawn dropped item with nearby same-item stack coalescence (radius <= 1.25 blocks, max stack 64)
+  public spawnDroppedItem(
+    id: number,
+    count: number,
+    pos: THREE.Vector3,
+    durability?: number,
+    maxDurability?: number,
+    enchantments?: ItemEnchantment[]
+  ): ItemEntity | null {
+    if (count <= 0 || id === Block.AIR) return null;
+    let remaining = count;
+    const hasCustomDurability = durability !== undefined || maxDurability !== undefined;
+    const hasEnchantments = Array.isArray(enchantments) && enchantments.length > 0;
+    const mergeRadiusSq = 1.25 * 1.25;
+
+    if (!hasCustomDurability && !hasEnchantments) {
+      for (let i = 0; i < this.itemEntities.length && remaining > 0; i++) {
+        const existing = this.itemEntities[i];
+        if (!existing.isAlive || existing.id !== id) continue;
+        if (existing.durability !== undefined || existing.maxDurability !== undefined) continue;
+        if (existing.enchantments && existing.enchantments.length > 0) continue;
+        if (existing.count >= 64) continue;
+        if (existing.position.distanceToSquared(pos) <= mergeRadiusSq) {
+          const room = Math.min(remaining, 64 - existing.count);
+          existing.count += room;
+          remaining -= room;
+          if (remaining === 0) {
+            return existing;
+          }
+        }
+      }
+    }
+
+    let lastSpawned: ItemEntity | null = null;
+    while (remaining > 0) {
+      const stackCount = Math.min(64, remaining);
+      const item = new ItemEntity(
+        this.scene,
+        this.world,
+        id,
+        stackCount,
+        pos.clone(),
+        durability,
+        maxDurability,
+        enchantments
+      );
+      item.onWaterSplash = (p) => this.spawnWaterSplashParticles(p, 8);
+      this.itemEntities.push(item);
+      lastSpawned = item;
+      remaining -= stackCount;
+    }
+    return lastSpawned;
   }
 
   private addItemStackToInventory(
@@ -396,7 +474,7 @@ export class BlockInteraction {
         }
         this.sounds.playBreak('wood');
         if (this.player.gameMode === 'survival') {
-          this.itemEntities.push(new ItemEntity(this.scene, this.world, dropId, 1, dropPos));
+          this.spawnDroppedItem(dropId, 1, dropPos);
         }
         return;
       }
@@ -433,7 +511,7 @@ export class BlockInteraction {
       if (this.currentHit && this.currentHit.hit) {
         // Creative mode instant break
         if (this.player.gameMode === 'creative') {
-          const hitPos = this.currentHit.pos.clone();
+          const hitPos = this.miningTargetScratch.copy(this.currentHit.pos);
           this.miningTarget = hitPos;
           this.creativeBreakTimer = -0.15; // delay before continuous breaking begins
           this.breakBlock(hitPos, this.currentHit.block);
@@ -548,7 +626,7 @@ export class BlockInteraction {
       if (held && held.id === ItemId.BUCKET) {
         const isIso = this.player.perspective === CameraPerspective.THIRD_PERSON_ISOMETRIC;
         const maxRayDist = isIso ? (this.player.isoDistance + 6.0) : 5.5;
-        const fluidHit = this.world.raycast(rayOrigin, rayDir, maxRayDist, true);
+        const fluidHit = this.world.raycast(rayOrigin, rayDir, maxRayDist, true, this.secondaryRayHitScratch);
 
         if (fluidHit.hit && (fluidHit.block === Block.WATER || fluidHit.block === Block.LAVA)) {
           const isWater = fluidHit.block === Block.WATER;
@@ -573,7 +651,7 @@ export class BlockInteraction {
       if (held && held.id === ItemId.BOAT) {
         const isIso = this.player.perspective === CameraPerspective.THIRD_PERSON_ISOMETRIC;
         const maxRayDist = isIso ? (this.player.isoDistance + 6.0) : 5.5;
-        const boatHit = this.world.raycast(rayOrigin, rayDir, maxRayDist, true);
+        const boatHit = this.world.raycast(rayOrigin, rayDir, maxRayDist, true, this.secondaryRayHitScratch);
         if (boatHit.hit) {
           const placePos = boatHit.block === Block.WATER
             ? new THREE.Vector3(boatHit.pos.x + 0.5, boatHit.pos.y + 0.25, boatHit.pos.z + 0.5)
@@ -958,7 +1036,7 @@ export class BlockInteraction {
     const isIso = this.player.perspective === CameraPerspective.THIRD_PERSON_ISOMETRIC;
     const maxRayDist = isIso ? (this.player.isoDistance + 6.0) : 5.5;
 
-    this.currentHit = this.world.raycast(rayOrigin, rayDir, maxRayDist);
+    this.currentHit = this.world.raycast(rayOrigin, rayDir, maxRayDist, false, this.rayHitScratch);
 
     // In isometric mode, enforce that the targeted block is within player's reach (5.5 blocks from Steve)
     if (this.currentHit.hit && isIso) {
@@ -1015,11 +1093,11 @@ export class BlockInteraction {
       const hitPos = this.currentHit.pos;
       if (this.creativeBreakTimer >= 0.18) {
         this.creativeBreakTimer = 0;
-        this.miningTarget = hitPos.clone();
+        this.miningTarget = this.miningTargetScratch.copy(hitPos);
         this.player.triggerSwing();
-        this.breakBlock(hitPos, this.currentHit.block);
+        this.breakBlock(this.miningTarget, this.currentHit.block);
 
-        const nextHit = this.world.raycast(rayOrigin, rayDir, maxRayDist);
+        const nextHit = this.world.raycast(rayOrigin, rayDir, maxRayDist, false, this.rayHitScratch);
         if (nextHit.hit) {
           this.currentHit = nextHit;
           this.highlightBox.visible = true;
@@ -1035,7 +1113,7 @@ export class BlockInteraction {
     } else if (this.controls.mouseLeftDown && this.player.gameMode === 'survival' && this.currentHit.hit) {
       const hitPos = this.currentHit.pos;
       if (!this.miningTarget || !this.miningTarget.equals(hitPos)) {
-        this.miningTarget = hitPos.clone();
+        this.miningTarget = this.miningTargetScratch.copy(hitPos);
         this.miningProgress = 0;
         this.miningSoundTimer = 0;
       }
@@ -1118,11 +1196,11 @@ export class BlockInteraction {
           const brokenBlock = this.currentHit.block;
           this.breakBlock(hitPos, brokenBlock);
 
-          const nextHit = this.world.raycast(rayOrigin, rayDir, maxRayDist);
+          const nextHit = this.world.raycast(rayOrigin, rayDir, maxRayDist, false, this.rayHitScratch);
           const nextDef = nextHit.hit ? BLOCK_DEFS[nextHit.block] : undefined;
           if (nextHit.hit && this.controls.mouseLeftDown && nextDef && nextDef.hardness < Infinity) {
             this.currentHit = nextHit;
-            this.miningTarget = nextHit.pos.clone();
+            this.miningTarget = this.miningTargetScratch.copy(nextHit.pos);
             this.miningProgress = 0;
             this.miningSoundTimer = 0;
             this.isMining = true;
@@ -1405,9 +1483,8 @@ export class BlockInteraction {
         }
 
         if (dropId !== Block.AIR) {
-          const dropPos = new THREE.Vector3(pos.x + 0.5, pos.y + 0.5, pos.z + 0.5);
-          const item = new ItemEntity(this.scene, this.world, dropId, dropCount, dropPos);
-          this.itemEntities.push(item);
+          this.dropPosScratch.set(pos.x + 0.5, pos.y + 0.5, pos.z + 0.5);
+          this.spawnDroppedItem(dropId, dropCount, this.dropPosScratch);
         }
 
         // Spawn experience orbs for ores only when correctly harvested
@@ -1424,11 +1501,11 @@ export class BlockInteraction {
         // Bonus crop & grass seed drops
         if (block === Block.WHEAT_CROP) {
           const seedCount = 1 + Math.floor(Math.random() * (2 + fortuneLevel));
-          const dropPos = new THREE.Vector3(pos.x + 0.5, pos.y + 0.5, pos.z + 0.5);
-          this.itemEntities.push(new ItemEntity(this.scene, this.world, ItemId.WHEAT_SEEDS, seedCount, dropPos));
+          this.dropPosScratch.set(pos.x + 0.5, pos.y + 0.5, pos.z + 0.5);
+          this.spawnDroppedItem(ItemId.WHEAT_SEEDS, seedCount, this.dropPosScratch);
         } else if (block === Block.GRASS && Math.random() < 0.25) {
-          const dropPos = new THREE.Vector3(pos.x + 0.5, pos.y + 0.5, pos.z + 0.5);
-          this.itemEntities.push(new ItemEntity(this.scene, this.world, ItemId.WHEAT_SEEDS, 1, dropPos));
+          this.dropPosScratch.set(pos.x + 0.5, pos.y + 0.5, pos.z + 0.5);
+          this.spawnDroppedItem(ItemId.WHEAT_SEEDS, 1, this.dropPosScratch);
         }
 
         // Trigger leaf decay when tree trunk logs are chopped
@@ -1439,42 +1516,134 @@ export class BlockInteraction {
     }
   }
 
-  // Authentic leaf decay mechanics: leaves distant from logs decay and drop saplings or apples
-  private triggerNearbyLeafDecay(pos: THREE.Vector3) {
-    const r = 4;
-    const isLeaf = (b: Block) =>
+  // Authentic leaf decay mechanics using bounded multi-source Int32Array BFS (zero per-break heap allocations)
+  public triggerNearbyLeafDecay(pos: THREE.Vector3) {
+    const px = Math.floor(pos.x);
+    const py = Math.floor(pos.y);
+    const pz = Math.floor(pos.z);
+
+    const W = BlockInteraction.LEAF_BFS_W; // 15 (px - 7 .. px + 7)
+    const H = BlockInteraction.LEAF_BFS_H; // 13 (py - 5 .. py + 7)
+    const D = BlockInteraction.LEAF_BFS_D; // 15 (pz - 7 .. pz + 7)
+    const SLICE = W * D;
+
+    const baseX = px - 7;
+    const baseY = py - 5;
+    const baseZ = pz - 7;
+
+    const isLeaf = (b: number): boolean =>
       b === Block.OAK_LEAVES || b === Block.BIRCH_LEAVES || b === Block.CHERRY_LEAVES || b === Block.SPRUCE_LEAVES;
-    const isLog = (b: Block) =>
+    const isLog = (b: number): boolean =>
       b === Block.OAK_LOG || b === Block.BIRCH_LOG || b === Block.CHERRY_LOG || b === Block.SPRUCE_LOG;
 
-    for (let dx = -r; dx <= r; dx++) {
-      for (let dy = -2; dy <= 4; dy++) {
-        for (let dz = -r; dz <= r; dz++) {
-          const lx = pos.x + dx;
-          const ly = pos.y + dy;
-          const lz = pos.z + dz;
-          if (ly < 0 || ly >= TerrainGenerator.CHUNK_HEIGHT) continue;
-          const b = this.world.getBlock(lx, ly, lz);
-          if (isLeaf(b)) {
-            let hasLog = false;
-            for (let ox = -3; ox <= 3 && !hasLog; ox++) {
-              for (let oy = -3; oy <= 3 && !hasLog; oy++) {
-                for (let oz = -3; oz <= 3 && !hasLog; oz++) {
-                  const nb = this.world.getBlock(lx + ox, ly + oy, lz + oz);
-                  if (isLog(nb)) {
-                    hasLog = true;
-                  }
-                }
-              }
-            }
-            if (!hasLog) {
-              this.world.setBlock(lx, ly, lz, Block.AIR);
-              this.spawnBlockParticles(new THREE.Vector3(lx, ly, lz), b);
-              if (Math.random() < 0.15) {
-                const dropId = Math.random() < 0.4 ? ItemId.APPLE : ItemId.STICK;
-                const dropPos = new THREE.Vector3(lx + 0.5, ly + 0.5, lz + 0.5);
-                this.itemEntities.push(new ItemEntity(this.scene, this.world, dropId, 1, dropPos));
-              }
+    const blocks = this.leafBlocksScratch;
+    const dists = this.leafDistScratch;
+    const queue = this.leafQueueScratch;
+    dists.fill(-1);
+
+    let hasCandidateLeaf = false;
+    let tail = 0;
+
+    for (let iy = 0; iy < H; iy++) {
+      const wy = baseY + iy;
+      const inY = iy >= 3 && iy <= 9;
+      const inWorldY = wy >= 0 && wy < TerrainGenerator.CHUNK_HEIGHT;
+      const yOffset = iy * SLICE;
+      for (let iz = 0; iz < D; iz++) {
+        const wz = baseZ + iz;
+        const inYZ = inY && iz >= 3 && iz <= 11;
+        const rowOffset = yOffset + iz * W;
+        for (let ix = 0; ix < W; ix++) {
+          const idx = rowOffset + ix;
+          const b = inWorldY ? this.world.getBlock(baseX + ix, wy, wz) : Block.AIR;
+          blocks[idx] = b;
+          if (inYZ && ix >= 3 && ix <= 11 && isLeaf(b)) {
+            hasCandidateLeaf = true;
+          } else if (isLog(b)) {
+            dists[idx] = 0;
+            queue[tail++] = idx;
+          }
+        }
+      }
+    }
+
+    if (!hasCandidateLeaf) return;
+
+    // Seed distance propagation up to 5 orthogonal leaf steps from connected logs
+    let head = 0;
+    while (head < tail) {
+      const idx = queue[head++];
+      const d = dists[idx];
+      if (d >= 5) continue;
+      const nextD = d + 1;
+
+      const ix = idx % W;
+      const rem = (idx / W) | 0;
+      const iz = rem % D;
+      const iy = (rem / D) | 0;
+
+      if (ix > 0) {
+        const nIdx = idx - 1;
+        if (dists[nIdx] === -1 && isLeaf(blocks[nIdx])) {
+          dists[nIdx] = nextD;
+          queue[tail++] = nIdx;
+        }
+      }
+      if (ix + 1 < W) {
+        const nIdx = idx + 1;
+        if (dists[nIdx] === -1 && isLeaf(blocks[nIdx])) {
+          dists[nIdx] = nextD;
+          queue[tail++] = nIdx;
+        }
+      }
+      if (iz > 0) {
+        const nIdx = idx - W;
+        if (dists[nIdx] === -1 && isLeaf(blocks[nIdx])) {
+          dists[nIdx] = nextD;
+          queue[tail++] = nIdx;
+        }
+      }
+      if (iz + 1 < D) {
+        const nIdx = idx + W;
+        if (dists[nIdx] === -1 && isLeaf(blocks[nIdx])) {
+          dists[nIdx] = nextD;
+          queue[tail++] = nIdx;
+        }
+      }
+      if (iy > 0) {
+        const nIdx = idx - SLICE;
+        if (dists[nIdx] === -1 && isLeaf(blocks[nIdx])) {
+          dists[nIdx] = nextD;
+          queue[tail++] = nIdx;
+        }
+      }
+      if (iy + 1 < H) {
+        const nIdx = idx + SLICE;
+        if (dists[nIdx] === -1 && isLeaf(blocks[nIdx])) {
+          dists[nIdx] = nextD;
+          queue[tail++] = nIdx;
+        }
+      }
+    }
+
+    // Remove unsupported candidate leaves within [-4..4, -2..4, -4..4] of chopped trunk
+    for (let iy = 3; iy <= 9; iy++) {
+      const wy = baseY + iy;
+      if (wy < 0 || wy >= TerrainGenerator.CHUNK_HEIGHT) continue;
+      const yOffset = iy * SLICE;
+      for (let iz = 3; iz <= 11; iz++) {
+        const wz = baseZ + iz;
+        const rowOffset = yOffset + iz * W;
+        for (let ix = 3; ix <= 11; ix++) {
+          const idx = rowOffset + ix;
+          const b = blocks[idx];
+          if (isLeaf(b) && dists[idx] === -1) {
+            const lx = baseX + ix;
+            this.world.setBlock(lx, wy, wz, Block.AIR);
+            this.spawnBlockParticles(this.dropPosScratch.set(lx, wy, wz), b);
+            if (Math.random() < 0.15) {
+              const dropId = Math.random() < 0.4 ? ItemId.APPLE : ItemId.STICK;
+              this.spawnDroppedItem(dropId, 1, this.dropPosScratch.set(lx + 0.5, wy + 0.5, wz + 0.5));
             }
           }
         }

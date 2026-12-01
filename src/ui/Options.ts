@@ -13,6 +13,7 @@ import {
 
 export interface GameSettingsCallback {
   applyResolution: (preset: string, scale: number) => { width: number; height: number };
+  onManualResolutionChange?: (scale: number) => void;
   setGraphicsPreset: (preset: AnyGraphicsPreset) => void;
   setExposure: (val: number) => void;
   setToneMapping: (mode: 'aces' | 'reinhard' | 'off') => void;
@@ -284,6 +285,15 @@ export class OptionsManager {
         document.body.classList.toggle('has-touch', Boolean(hasNativeTouch));
       }
     }
+  }
+
+  public syncRenderScaleUI(scale: number) {
+    this.currentRenderScale = scale;
+    const pct = Math.round(scale * 100);
+    if (this.renderScaleSlider) this.renderScaleSlider.value = pct.toString();
+    if (this.renderScaleVal) this.renderScaleVal.textContent = `${pct}%`;
+    const dims = this.gameCallbacks?.applyResolution(this.currentResolution, scale);
+    if (dims) this.updateResolutionBadge(dims.width, dims.height);
   }
 
   private syncAllUI() {
@@ -674,6 +684,7 @@ export class OptionsManager {
       this.currentResolution = this.resolutionSelect.value;
       const dims = this.gameCallbacks?.applyResolution(this.currentResolution, this.currentRenderScale);
       if (dims) this.updateResolutionBadge(dims.width, dims.height);
+      this.gameCallbacks?.onManualResolutionChange?.(this.currentRenderScale);
       this.sounds.playClick();
       this.notifyChanged();
     });
@@ -686,6 +697,7 @@ export class OptionsManager {
       this.currentRenderScale = scalePercent / 100;
       const dims = this.gameCallbacks?.applyResolution(this.currentResolution, this.currentRenderScale);
       if (dims) this.updateResolutionBadge(dims.width, dims.height);
+      this.gameCallbacks?.onManualResolutionChange?.(this.currentRenderScale);
       this.notifyChanged();
     });
 
