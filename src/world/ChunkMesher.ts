@@ -37,11 +37,27 @@ export interface MeshGeometryBuffers {
   indices: Uint32Array;
 }
 
+export const SECTION_HEIGHT = 16;
+export const SECTIONS_PER_CHUNK = 8;
+
 export interface ChunkMeshResult {
   solid: MeshGeometryBuffers | null;
   cutout: MeshGeometryBuffers | null;
   water: MeshGeometryBuffers | null;
   torchPositions: number[]; // flat [x, y, z, ...]
+}
+
+export interface SectionMeshEntry {
+  sectionIndex: number; // 0..7
+  solid: MeshGeometryBuffers | null;
+  cutout: MeshGeometryBuffers | null;
+  water: MeshGeometryBuffers | null;
+  torchPositions: number[]; // flat [x, y, z, ...] inside this section
+}
+
+export interface ChunkSectionsMeshResult {
+  sectionMask: number;
+  sections: SectionMeshEntry[];
 }
 
 export interface NeighborMeshData {
@@ -714,15 +730,17 @@ function pushBox(
     cr * 0.92, cg * 0.92, cb * 0.92, skyNorm, blkNorm, foliage);
 }
 
-export function meshChunkData(
+function meshChunkCore(
   chunkX: number,
   chunkZ: number,
   data: Uint8Array,
   light: Uint8Array,
   biomes: Uint8Array,
-  neighbors?: NeighborMeshData,
-  options?: ChunkMesherOptions
-): ChunkMeshResult {
+  neighbors: NeighborMeshData | undefined,
+  options: ChunkMesherOptions | undefined,
+  sectionMask: number,
+  fullColumn: boolean
+): { full: ChunkMeshResult; sections: SectionMeshEntry[] } {
   const smoothLighting = options?.smoothLighting ?? true;
   const seaLevel = options?.seaLevel ?? TerrainGenerator.SEA_LEVEL;
   const worldX = chunkX * W;
@@ -731,10 +749,6 @@ export function meshChunkData(
   const solid = solidBuilder;
   const cutout = cutoutBuilder;
   const water = waterBuilder;
-  resetBuilder(solid, 1024);
-  resetBuilder(cutout, 256);
-  resetBuilder(water, 256);
-  const torchPositions: number[] = [];
 
   precomputeSmoothBiomeTints(biomes, neighbors);
 
@@ -798,7 +812,7 @@ export function meshChunkData(
     return 0xf0;
   };
 
-  // Compute exact depth of water column beneath (x, y, z)
+  // Compute exact depth of water column beneath (x, y, z) across sections
   const getWaterDepth = (x: number, y: number, z: number): number => {
     let depth = 1;
     for (let cy = y - 1; cy >= 0 && depth < 16; cy--) {
@@ -812,12 +826,31 @@ export function meshChunkData(
     return depth;
   };
 
-  // --- PASS 1: Non-cube & Cutout & Translucent geometry ---
-  for (let y = 0; y < H; y++) {
-    for (let z = 0; z < D; z++) {
-      for (let x = 0; x < W; x++) {
-        const block = data[getChunkIdx(x, y, z)] as Block;
-        if (block === Block.AIR) continue;
+  const meshRange = (yMin: number, yMax: number): ChunkMeshResult => {
+    const byteStart = yMin * D * W;
+    const byteEnd = yMax * D * W;
+    let hasNonAir = false;
+    for (let i = byteStart; i < byteEnd; i++) {
+      if (data[i] !== 0) {
+        hasNonAir = true;
+        break;
+      }
+    }
+    if (!hasNonAir) {
+      return { solid: null, cutout: null, water: null, torchPositions: [] };
+    }
+
+    resetBuilder(solid, fullColumn ? 1024 : 384);
+    resetBuilder(cutout, fullColumn ? 256 : 128);
+    resetBuilder(water, fullColumn ? 256 : 128);
+    const torchPositions: number[] = [];
+
+    // --- PASS 1: Non-cube & Cutout & Translucent geometry ---
+    for (let y = yMin; y < yMax; y++) {
+      for (let z = 0; z < D; z++) {
+        for (let x = 0; x < W; x++) {
+          const block = data[getChunkIdx(x, y, z)] as Block;
+          if (block === Block.AIR) continue;
 
         const def = BLOCK_DEFS[block];
         if (!def) continue;
@@ -1330,217 +1363,275 @@ export function meshChunkData(
     }
   };
 
-  // Run greedy meshing for each of the 6 faces
-  for (let f = 0; f < 6; f++) {
-    const face = MESHER_FACES[f];
-    const fnx = face.norm[0];
-    const fny = face.norm[1];
-    const fnz = face.norm[2];
-    const isX = f === 0 || f === 1;
-    const isY = f === 2 || f === 3;
-    const dLen = isY ? H : W;
-    const uLen = W;
-    const vLen = isY ? D : H;
+    // Run greedy meshing for each of the 6 faces
+    for (let f = 0; f < 6; f++) {
+      const face = MESHER_FACES[f];
+      const fnx = face.norm[0];
+      const fny = face.norm[1];
+      const fnz = face.norm[2];
+      const isX = f === 0 || f === 1;
+      const isY = f === 2 || f === 3;
+      const dStart = isY ? yMin : 0;
+      const dEnd = isY ? yMax : W;
+      const uLen = W;
+      const vLen = isY ? D : (yMax - yMin);
+      const yBase = isY ? 0 : yMin;
 
-    for (let d = 0; d < dLen; d++) {
-      let hasAnyFace = false;
-      for (let v = 0; v < vLen; v++) {
-        const rowOff = v * uLen;
-        for (let u = 0; u < uLen; u++) {
-          const x = isX ? d : u;
-          const y = isY ? d : v;
-          const z = isX ? u : isY ? v : d;
+      for (let d = dStart; d < dEnd; d++) {
+        let hasAnyFace = false;
+        for (let v = 0; v < vLen; v++) {
+          const rowOff = v * uLen;
+          for (let u = 0; u < uLen; u++) {
+            const x = isX ? d : u;
+            const y = isY ? d : (yBase + v);
+            const z = isX ? u : isY ? v : d;
 
-          const block = data[getChunkIdx(x, y, z)] as Block;
-          const mIdx = rowOff + u;
-          if (!isGreedyOpaque(block)) {
-            maskKey[mIdx] = 0;
-            continue;
+            const block = data[getChunkIdx(x, y, z)] as Block;
+            const mIdx = rowOff + u;
+            if (!isGreedyOpaque(block)) {
+              maskKey[mIdx] = 0;
+              continue;
+            }
+
+            const nx = x + face.dir[0];
+            const ny = y + face.dir[1];
+            const nz = z + face.dir[2];
+            const neighbor = getBlockLocalOrNeighbor(nx, ny, nz);
+            const nDef = BLOCK_DEFS[neighbor] || BLOCK_DEFS[Block.AIR];
+            if (!nDef.transparent) {
+              maskKey[mIdx] = 0;
+              continue;
+            }
+
+            hasAnyFace = true;
+            const def = BLOCK_DEFS[block]!;
+            const texIndex = def.textures[f];
+
+            const ao0 = computeFaceCornerAO(x, y, z, f, 0);
+            const ao1 = computeFaceCornerAO(x, y, z, f, 1);
+            const ao2 = computeFaceCornerAO(x, y, z, f, 2);
+            const ao3 = computeFaceCornerAO(x, y, z, f, 3);
+
+            const nlByte = getLightByteLocalOrNeighbor(nx, ny, nz);
+            const nSky = (nlByte >> 4) & 0xf;
+            const nBlk = nlByte & 0xf;
+            const colIdx = z * 16 + x;
+            const applyTint = Boolean(def.foliageTint && (f === 2 || block === Block.MOSS_BLOCK));
+            let tR = 1.0, tG = 1.0, tB = 1.0;
+            if (applyTint) {
+              writeColumnFoliageTint(colIdx, block);
+              tR = scratchTint[0]; tG = scratchTint[1]; tB = scratchTint[2];
+            }
+            const tintKey = applyTint
+              ? ((Math.round(tR * 16) + Math.round(tG * 16) * 3 + Math.round(tB * 16) * 7) & 0xf)
+              : 15;
+
+            const key =
+              ((block & 0xff) + 1) |
+              ((texIndex & 0xff) << 9) |
+              ((ao0 | (ao1 << 2) | (ao2 << 4) | (ao3 << 6)) << 17) |
+              ((nSky & 0xf) << 25) |
+              (((nBlk & 0xf) ^ ((tintKey & 0xf) << 4)) << 29);
+
+            maskKey[mIdx] = key || 1;
+            maskTex[mIdx] = texIndex;
+            maskAO0[mIdx] = ao0;
+            maskAO1[mIdx] = ao1;
+            maskAO2[mIdx] = ao2;
+            maskAO3[mIdx] = ao3;
+            maskSky[mIdx] = nSky;
+            maskBlk[mIdx] = nBlk;
+            maskColR[mIdx] = tR;
+            maskColG[mIdx] = tG;
+            maskColB[mIdx] = tB;
+            maskFoliage[mIdx] = block;
           }
-
-          const nx = x + face.dir[0];
-          const ny = y + face.dir[1];
-          const nz = z + face.dir[2];
-          const neighbor = getBlockLocalOrNeighbor(nx, ny, nz);
-          const nDef = BLOCK_DEFS[neighbor] || BLOCK_DEFS[Block.AIR];
-          if (!nDef.transparent) {
-            maskKey[mIdx] = 0;
-            continue;
-          }
-
-          hasAnyFace = true;
-          const def = BLOCK_DEFS[block]!;
-          const texIndex = def.textures[f];
-
-          const ao0 = computeFaceCornerAO(x, y, z, f, 0);
-          const ao1 = computeFaceCornerAO(x, y, z, f, 1);
-          const ao2 = computeFaceCornerAO(x, y, z, f, 2);
-          const ao3 = computeFaceCornerAO(x, y, z, f, 3);
-
-          const nlByte = getLightByteLocalOrNeighbor(nx, ny, nz);
-          const nSky = (nlByte >> 4) & 0xf;
-          const nBlk = nlByte & 0xf;
-          const colIdx = z * 16 + x;
-          const applyTint = Boolean(def.foliageTint && (f === 2 || block === Block.MOSS_BLOCK));
-          let tR = 1.0, tG = 1.0, tB = 1.0;
-          if (applyTint) {
-            writeColumnFoliageTint(colIdx, block);
-            tR = scratchTint[0]; tG = scratchTint[1]; tB = scratchTint[2];
-          }
-          const tintKey = applyTint
-            ? ((Math.round(tR * 16) + Math.round(tG * 16) * 3 + Math.round(tB * 16) * 7) & 0xf)
-            : 15;
-
-          const key =
-            ((block & 0xff) + 1) |
-            ((texIndex & 0xff) << 9) |
-            ((ao0 | (ao1 << 2) | (ao2 << 4) | (ao3 << 6)) << 17) |
-            ((nSky & 0xf) << 25) |
-            (((nBlk & 0xf) ^ ((tintKey & 0xf) << 4)) << 29);
-
-          maskKey[mIdx] = key || 1;
-          maskTex[mIdx] = texIndex;
-          maskAO0[mIdx] = ao0;
-          maskAO1[mIdx] = ao1;
-          maskAO2[mIdx] = ao2;
-          maskAO3[mIdx] = ao3;
-          maskSky[mIdx] = nSky;
-          maskBlk[mIdx] = nBlk;
-          maskColR[mIdx] = tR;
-          maskColG[mIdx] = tG;
-          maskColB[mIdx] = tB;
-          maskFoliage[mIdx] = block;
         }
-      }
 
-      if (!hasAnyFace) continue;
+        if (!hasAnyFace) continue;
 
-      const canMerge = (a: number, b: number) =>
-        maskKey[a] === maskKey[b] &&
-        maskFoliage[a] === maskFoliage[b] &&
-        maskTex[a] === maskTex[b] &&
-        maskAO0[a] === maskAO0[b] &&
-        maskAO1[a] === maskAO1[b] &&
-        maskAO2[a] === maskAO2[b] &&
-        maskAO3[a] === maskAO3[b] &&
-        maskSky[a] === maskSky[b] &&
-        maskBlk[a] === maskBlk[b] &&
-        Math.abs(maskColR[a] - maskColR[b]) < 0.002 &&
-        Math.abs(maskColG[a] - maskColG[b]) < 0.002 &&
-        Math.abs(maskColB[a] - maskColB[b]) < 0.002;
+        const canMerge = (a: number, b: number) =>
+          maskKey[a] === maskKey[b] &&
+          maskFoliage[a] === maskFoliage[b] &&
+          maskTex[a] === maskTex[b] &&
+          maskAO0[a] === maskAO0[b] &&
+          maskAO1[a] === maskAO1[b] &&
+          maskAO2[a] === maskAO2[b] &&
+          maskAO3[a] === maskAO3[b] &&
+          maskSky[a] === maskSky[b] &&
+          maskBlk[a] === maskBlk[b] &&
+          Math.abs(maskColR[a] - maskColR[b]) < 0.002 &&
+          Math.abs(maskColG[a] - maskColG[b]) < 0.002 &&
+          Math.abs(maskColB[a] - maskColB[b]) < 0.002;
 
-      for (let v = 0; v < vLen; v++) {
-        for (let u = 0; u < uLen; ) {
-          const startIdx = v * uLen + u;
-          if (maskKey[startIdx] === 0) {
-            u++;
-            continue;
-          }
+        for (let v = 0; v < vLen; v++) {
+          for (let u = 0; u < uLen; ) {
+            const startIdx = v * uLen + u;
+            if (maskKey[startIdx] === 0) {
+              u++;
+              continue;
+            }
 
-          let w = 1;
-          while (u + w < uLen && maskKey[startIdx + w] !== 0 && canMerge(startIdx, startIdx + w)) {
-            w++;
-          }
+            let w = 1;
+            while (u + w < uLen && maskKey[startIdx + w] !== 0 && canMerge(startIdx, startIdx + w)) {
+              w++;
+            }
 
-          let h = 1;
-          outer: while (v + h < vLen) {
-            const rowBase = (v + h) * uLen + u;
-            for (let k = 0; k < w; k++) {
-              const cmpIdx = rowBase + k;
-              if (maskKey[cmpIdx] === 0 || !canMerge(startIdx, cmpIdx)) {
-                break outer;
+            let h = 1;
+            outer: while (v + h < vLen) {
+              const rowBase = (v + h) * uLen + u;
+              for (let k = 0; k < w; k++) {
+                const cmpIdx = rowBase + k;
+                if (maskKey[cmpIdx] === 0 || !canMerge(startIdx, cmpIdx)) {
+                  break outer;
+                }
+              }
+              h++;
+            }
+
+            const texIndex = maskTex[startIdx];
+            const ao0 = maskAO0[startIdx];
+            const ao1 = maskAO1[startIdx];
+            const ao2 = maskAO2[startIdx];
+            const ao3 = maskAO3[startIdx];
+            const sky = maskSky[startIdx];
+            const blk = maskBlk[startIdx];
+            const tintR = maskColR[startIdx];
+            const tintG = maskColG[startIdx];
+            const tintB = maskColB[startIdx];
+
+            if (f === 0) {
+              const px = worldX + d + 1;
+              const vy0 = yBase + v;
+              const vy1 = vy0 + h;
+              const z0 = worldZ + u;
+              const z1 = z0 + w;
+              emitGreedySolidQuad(
+                px, vy0, z1, px, vy0, z0, px, vy1, z0, px, vy1, z1,
+                fnx, fny, fnz, texIndex, w, h, ao0, ao1, ao2, ao3, sky, blk, tintR, tintG, tintB, face.light
+              );
+            } else if (f === 1) {
+              const px = worldX + d;
+              const vy0 = yBase + v;
+              const vy1 = vy0 + h;
+              const z0 = worldZ + u;
+              const z1 = z0 + w;
+              emitGreedySolidQuad(
+                px, vy0, z0, px, vy0, z1, px, vy1, z1, px, vy1, z0,
+                fnx, fny, fnz, texIndex, w, h, ao0, ao1, ao2, ao3, sky, blk, tintR, tintG, tintB, face.light
+              );
+            } else if (f === 2) {
+              const py = d + 1;
+              const x0 = worldX + u;
+              const x1 = x0 + w;
+              const z0 = worldZ + v;
+              const z1 = z0 + h;
+              emitGreedySolidQuad(
+                x0, py, z1, x1, py, z1, x1, py, z0, x0, py, z0,
+                fnx, fny, fnz, texIndex, w, h, ao0, ao1, ao2, ao3, sky, blk, tintR, tintG, tintB, face.light
+              );
+            } else if (f === 3) {
+              const py = d;
+              const x0 = worldX + u;
+              const x1 = x0 + w;
+              const z0 = worldZ + v;
+              const z1 = z0 + h;
+              emitGreedySolidQuad(
+                x0, py, z0, x1, py, z0, x1, py, z1, x0, py, z1,
+                fnx, fny, fnz, texIndex, w, h, ao0, ao1, ao2, ao3, sky, blk, tintR, tintG, tintB, face.light
+              );
+            } else if (f === 4) {
+              const pz = worldZ + d + 1;
+              const vy0 = yBase + v;
+              const vy1 = vy0 + h;
+              const x0 = worldX + u;
+              const x1 = x0 + w;
+              emitGreedySolidQuad(
+                x0, vy0, pz, x1, vy0, pz, x1, vy1, pz, x0, vy1, pz,
+                fnx, fny, fnz, texIndex, w, h, ao0, ao1, ao2, ao3, sky, blk, tintR, tintG, tintB, face.light
+              );
+            } else {
+              const pz = worldZ + d;
+              const vy0 = yBase + v;
+              const vy1 = vy0 + h;
+              const x0 = worldX + u;
+              const x1 = x0 + w;
+              emitGreedySolidQuad(
+                x1, vy0, pz, x0, vy0, pz, x0, vy1, pz, x1, vy1, pz,
+                fnx, fny, fnz, texIndex, w, h, ao0, ao1, ao2, ao3, sky, blk, tintR, tintG, tintB, face.light
+              );
+            }
+
+            // Clear covered cells from mask
+            for (let dv = 0; dv < h; dv++) {
+              const rowBase = (v + dv) * uLen + u;
+              for (let du = 0; du < w; du++) {
+                maskKey[rowBase + du] = 0;
               }
             }
-            h++;
+
+            u += w;
           }
-
-          const texIndex = maskTex[startIdx];
-          const ao0 = maskAO0[startIdx];
-          const ao1 = maskAO1[startIdx];
-          const ao2 = maskAO2[startIdx];
-          const ao3 = maskAO3[startIdx];
-          const sky = maskSky[startIdx];
-          const blk = maskBlk[startIdx];
-          const tintR = maskColR[startIdx];
-          const tintG = maskColG[startIdx];
-          const tintB = maskColB[startIdx];
-
-          if (f === 0) {
-            const px = worldX + d + 1;
-            const z0 = worldZ + u;
-            const z1 = z0 + w;
-            emitGreedySolidQuad(
-              px, v, z1, px, v, z0, px, v + h, z0, px, v + h, z1,
-              fnx, fny, fnz, texIndex, w, h, ao0, ao1, ao2, ao3, sky, blk, tintR, tintG, tintB, face.light
-            );
-          } else if (f === 1) {
-            const px = worldX + d;
-            const z0 = worldZ + u;
-            const z1 = z0 + w;
-            emitGreedySolidQuad(
-              px, v, z0, px, v, z1, px, v + h, z1, px, v + h, z0,
-              fnx, fny, fnz, texIndex, w, h, ao0, ao1, ao2, ao3, sky, blk, tintR, tintG, tintB, face.light
-            );
-          } else if (f === 2) {
-            const py = d + 1;
-            const x0 = worldX + u;
-            const x1 = x0 + w;
-            const z0 = worldZ + v;
-            const z1 = z0 + h;
-            emitGreedySolidQuad(
-              x0, py, z1, x1, py, z1, x1, py, z0, x0, py, z0,
-              fnx, fny, fnz, texIndex, w, h, ao0, ao1, ao2, ao3, sky, blk, tintR, tintG, tintB, face.light
-            );
-          } else if (f === 3) {
-            const py = d;
-            const x0 = worldX + u;
-            const x1 = x0 + w;
-            const z0 = worldZ + v;
-            const z1 = z0 + h;
-            emitGreedySolidQuad(
-              x0, py, z0, x1, py, z0, x1, py, z1, x0, py, z1,
-              fnx, fny, fnz, texIndex, w, h, ao0, ao1, ao2, ao3, sky, blk, tintR, tintG, tintB, face.light
-            );
-          } else if (f === 4) {
-            const pz = worldZ + d + 1;
-            const x0 = worldX + u;
-            const x1 = x0 + w;
-            emitGreedySolidQuad(
-              x0, v, pz, x1, v, pz, x1, v + h, pz, x0, v + h, pz,
-              fnx, fny, fnz, texIndex, w, h, ao0, ao1, ao2, ao3, sky, blk, tintR, tintG, tintB, face.light
-            );
-          } else {
-            const pz = worldZ + d;
-            const x0 = worldX + u;
-            const x1 = x0 + w;
-            emitGreedySolidQuad(
-              x1, v, pz, x0, v, pz, x0, v + h, pz, x1, v + h, pz,
-              fnx, fny, fnz, texIndex, w, h, ao0, ao1, ao2, ao3, sky, blk, tintR, tintG, tintB, face.light
-            );
-          }
-
-          // Clear covered cells from mask
-          for (let dv = 0; dv < h; dv++) {
-            const rowBase = (v + dv) * uLen + u;
-            for (let du = 0; du < w; du++) {
-              maskKey[rowBase + du] = 0;
-            }
-          }
-
-          u += w;
         }
       }
     }
+
+    return {
+      solid: finalizeBuilder(solid, 'aFoliage'),
+      cutout: finalizeBuilder(cutout, 'aFoliage'),
+      water: finalizeBuilder(water, 'aWaterDepth'),
+      torchPositions
+    };
+  };
+
+  if (fullColumn) {
+    return { full: meshRange(0, H), sections: [] };
   }
 
-  const solidOut = finalizeBuilder(solid, 'aFoliage');
-  const cutoutOut = finalizeBuilder(cutout, 'aFoliage');
-  const waterOut = finalizeBuilder(water, 'aWaterDepth');
+  const sections: SectionMeshEntry[] = [];
+  for (let s = 0; s < SECTIONS_PER_CHUNK; s++) {
+    if ((sectionMask & (1 << s)) === 0) continue;
+    const yMin = s * SECTION_HEIGHT;
+    const yMax = Math.min(H, yMin + SECTION_HEIGHT);
+    const res = meshRange(yMin, yMax);
+    sections.push({
+      sectionIndex: s,
+      solid: res.solid,
+      cutout: res.cutout,
+      water: res.water,
+      torchPositions: res.torchPositions
+    });
+  }
 
   return {
-    solid: solidOut,
-    cutout: cutoutOut,
-    water: waterOut,
-    torchPositions
+    full: { solid: null, cutout: null, water: null, torchPositions: [] },
+    sections
   };
+}
+
+export function meshChunkData(
+  chunkX: number,
+  chunkZ: number,
+  data: Uint8Array,
+  light: Uint8Array,
+  biomes: Uint8Array,
+  neighbors?: NeighborMeshData,
+  options?: ChunkMesherOptions
+): ChunkMeshResult {
+  return meshChunkCore(chunkX, chunkZ, data, light, biomes, neighbors, options, 0xff, true).full;
+}
+
+export function meshChunkSections(
+  chunkX: number,
+  chunkZ: number,
+  data: Uint8Array,
+  light: Uint8Array,
+  biomes: Uint8Array,
+  neighbors?: NeighborMeshData,
+  options?: ChunkMesherOptions,
+  sectionMask: number = 0xff
+): ChunkSectionsMeshResult {
+  const masked = sectionMask & 0xff;
+  const { sections } = meshChunkCore(chunkX, chunkZ, data, light, biomes, neighbors, options, masked, false);
+  return { sectionMask: masked, sections };
 }

@@ -10,6 +10,59 @@ export interface ArrowEnchantmentOptions {
   punchLevel?: number;
 }
 
+interface SharedArrowAssets {
+  shaftGeo: THREE.BoxGeometry;
+  tipGeo: THREE.ConeGeometry;
+  finGeo: THREE.BoxGeometry;
+  shaftMatNormal: THREE.MeshStandardMaterial;
+  shaftMatFlame: THREE.MeshStandardMaterial;
+  tipMatNormal: THREE.MeshStandardMaterial;
+  tipMatFlame: THREE.MeshStandardMaterial;
+  finMat: THREE.MeshStandardMaterial;
+}
+
+let _sharedArrowAssets: SharedArrowAssets | null = null;
+const _arrowForward = new THREE.Vector3(0, 0, -1);
+const _arrowDirScratch = new THREE.Vector3();
+
+export function getSharedArrowAssets(): SharedArrowAssets {
+  if (!_sharedArrowAssets) {
+    const shaftGeo = new THREE.BoxGeometry(0.04, 0.04, 0.6);
+    const tipGeo = new THREE.ConeGeometry(0.06, 0.14, 4);
+    tipGeo.rotateX(-Math.PI / 2);
+    const finGeo = new THREE.BoxGeometry(0.12, 0.01, 0.12);
+
+    const shaftMatNormal = new THREE.MeshStandardMaterial({ color: 0x8b5a2b, roughness: 0.8 });
+    const shaftMatFlame = new THREE.MeshStandardMaterial({
+      color: 0x8b5a2b,
+      roughness: 0.8,
+      emissive: new THREE.Color(0xff5500),
+      emissiveIntensity: 0.6
+    });
+    const tipMatNormal = new THREE.MeshStandardMaterial({ color: 0x3d3d3d, metalness: 0.6, roughness: 0.4 });
+    const tipMatFlame = new THREE.MeshStandardMaterial({
+      color: 0xff7722,
+      metalness: 0.6,
+      roughness: 0.4,
+      emissive: new THREE.Color(0xff4400),
+      emissiveIntensity: 0.9
+    });
+    const finMat = new THREE.MeshStandardMaterial({ color: 0xf1f2f6, roughness: 0.9 });
+
+    _sharedArrowAssets = {
+      shaftGeo,
+      tipGeo,
+      finGeo,
+      shaftMatNormal,
+      shaftMatFlame,
+      tipMatNormal,
+      tipMatFlame,
+      finMat
+    };
+  }
+  return _sharedArrowAssets;
+}
+
 export class ArrowEntity {
   public position: THREE.Vector3;
   public velocity: THREE.Vector3;
@@ -52,42 +105,27 @@ export class ArrowEntity {
     const speed = 14.0 + this.power * 22.0; // 17 to 36 m/s
     this.velocity = direction.clone().normalize().multiplyScalar(speed);
 
-    // Build authentic 3D arrow mesh
+    const assets = getSharedArrowAssets();
     this.mesh = new THREE.Group();
 
-    // 1. Wooden Shaft
-    const shaftGeo = new THREE.BoxGeometry(0.04, 0.04, 0.6);
-    const shaftMat = new THREE.MeshStandardMaterial({
-      color: 0x8b5a2b,
-      roughness: 0.8,
-      emissive: this.isFlame ? new THREE.Color(0xff5500) : new THREE.Color(0x000000),
-      emissiveIntensity: this.isFlame ? 0.6 : 0
-    });
-    const shaft = new THREE.Mesh(shaftGeo, shaftMat);
+    const shaft = new THREE.Mesh(
+      assets.shaftGeo,
+      this.isFlame ? assets.shaftMatFlame : assets.shaftMatNormal
+    );
     this.mesh.add(shaft);
 
-    // 2. Metallic Flint Arrowhead Tip
-    const tipGeo = new THREE.ConeGeometry(0.06, 0.14, 4);
-    tipGeo.rotateX(-Math.PI / 2);
-    const tipMat = new THREE.MeshStandardMaterial({
-      color: this.isFlame ? 0xff7722 : 0x3d3d3d,
-      metalness: 0.6,
-      roughness: 0.4,
-      emissive: this.isFlame ? new THREE.Color(0xff4400) : new THREE.Color(0x000000),
-      emissiveIntensity: this.isFlame ? 0.9 : 0
-    });
-    const tip = new THREE.Mesh(tipGeo, tipMat);
+    const tip = new THREE.Mesh(
+      assets.tipGeo,
+      this.isFlame ? assets.tipMatFlame : assets.tipMatNormal
+    );
     tip.position.set(0, 0, -0.36);
     this.mesh.add(tip);
 
-    // 3. Feather Fletching Fins
-    const finGeo = new THREE.BoxGeometry(0.12, 0.01, 0.12);
-    const finMat = new THREE.MeshStandardMaterial({ color: 0xf1f2f6, roughness: 0.9 });
-    const fin1 = new THREE.Mesh(finGeo, finMat);
+    const fin1 = new THREE.Mesh(assets.finGeo, assets.finMat);
     fin1.position.set(0, 0, 0.24);
     this.mesh.add(fin1);
 
-    const fin2 = new THREE.Mesh(finGeo, finMat);
+    const fin2 = new THREE.Mesh(assets.finGeo, assets.finMat);
     fin2.rotation.z = Math.PI / 2;
     fin2.position.set(0, 0, 0.24);
     this.mesh.add(fin2);
@@ -100,9 +138,8 @@ export class ArrowEntity {
 
   private orientMesh() {
     if (this.velocity.lengthSq() > 0.01) {
-      const forward = new THREE.Vector3(0, 0, -1);
-      const dir = this.velocity.clone().normalize();
-      this.mesh.quaternion.setFromUnitVectors(forward, dir);
+      _arrowDirScratch.copy(this.velocity).normalize();
+      this.mesh.quaternion.setFromUnitVectors(_arrowForward, _arrowDirScratch);
     }
   }
 
@@ -226,28 +263,6 @@ export class ArrowEntity {
     if (!this.isAlive && !this.mesh.parent) return;
     this.isAlive = false;
     this.scene.remove(this.mesh);
-
-    const disposedGeos = new Set<THREE.BufferGeometry>();
-    const disposedMats = new Set<THREE.Material>();
-    this.mesh.traverse((child) => {
-      if ((child as THREE.Mesh).isMesh) {
-        const mesh = child as THREE.Mesh;
-        if (mesh.geometry && !disposedGeos.has(mesh.geometry)) {
-          disposedGeos.add(mesh.geometry);
-          mesh.geometry.dispose();
-        }
-        if (Array.isArray(mesh.material)) {
-          for (const m of mesh.material) {
-            if (!disposedMats.has(m)) {
-              disposedMats.add(m);
-              m.dispose();
-            }
-          }
-        } else if (mesh.material && !disposedMats.has(mesh.material)) {
-          disposedMats.add(mesh.material);
-          mesh.material.dispose();
-        }
-      }
-    });
+    this.mesh.clear();
   }
 }

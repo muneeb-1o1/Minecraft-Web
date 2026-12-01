@@ -130,6 +130,60 @@ export class ParticleEmitterSystem {
     );
   }
 
+  public spawnBurst(
+    x: number,
+    y: number,
+    z: number,
+    colorHex: number,
+    count: number,
+    opts?: {
+      speed?: number;
+      size?: number;
+      maxAge?: number;
+      upwardBias?: number;
+      spread?: number;
+      kind?: 'smoke' | 'ember' | 'debris' | 'dust' | 'crit';
+    }
+  ) {
+    const kName = opts?.kind ?? 'debris';
+    const kindCode = kName === 'smoke'
+      ? KIND_SMOKE
+      : kName === 'ember'
+      ? KIND_EMBER
+      : kName === 'dust'
+      ? KIND_DUST
+      : kName === 'crit'
+      ? KIND_CRIT
+      : KIND_DEBRIS;
+    const speed = opts?.speed ?? 4.5;
+    const size = opts?.size ?? 0.12;
+    const maxAge = opts?.maxAge ?? 0.65;
+    const upwardBias = opts?.upwardBias ?? 1.5;
+    const spread = opts?.spread ?? 0.45;
+
+    for (let i = 0; i < count; i++) {
+      const px = x + (Math.random() - 0.5) * spread;
+      const py = y + (Math.random() - 0.5) * spread;
+      const pz = z + (Math.random() - 0.5) * spread;
+      const vx = (Math.random() - 0.5) * speed * 2.0;
+      const vy = upwardBias + Math.random() * speed;
+      const vz = (Math.random() - 0.5) * speed * 2.0;
+      const s = size * (0.7 + Math.random() * 0.6);
+      this.allocateParticle(
+        kindCode,
+        px, py, pz,
+        vx, vy, vz,
+        maxAge * (0.75 + Math.random() * 0.5),
+        s,
+        s * 0.2,
+        colorHex,
+        2.5,
+        0.08,
+        6.0
+      );
+    }
+  }
+
   // Reusable scratch math objects (zero allocations per frame)
   private dummyMatrix: THREE.Matrix4 = new THREE.Matrix4();
   private dummyPos: THREE.Vector3 = new THREE.Vector3();

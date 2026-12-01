@@ -1,0 +1,59 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: TypeScript typecheck
+        run: npx tsc --noEmit
+
+      - name: Run unit tests
+        run: npm test
+
+      - name: Build production bundle
+        run: npm run build
+
+      - name: Verify Brotli bundle budget (< 512 KB)
+        run: |
+          node -e '
+          const fs = require("fs");
+          const path = require("path");
+          let raw = 0, gz = 0, br = 0;
+          function walk(dir) {
+            for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+              const full = path.join(dir, entry.name);
+              if (entry.isDirectory()) walk(full);
+              else if (entry.name.endsWith(".br")) br += fs.statSync(full).size;
+              else if (entry.name.endsWith(".gz")) gz += fs.statSync(full).size;
+              else raw += fs.statSync(full).size;
+            }
+          }
+          walk("dist");
+          console.log({
+            rawKB: (raw / 1024).toFixed(2),
+            gzKB: (gz / 1024).toFixed(2),
+            brKB: (br / 1024).toFixed(2)
+          });
+          if (br <= 0 || br > 512 * 1024) {
+            console.error("Bundle budget exceeded or empty dist/ .br assets:", br);
+            process.exit(1);
+          }
+          '

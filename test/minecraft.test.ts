@@ -26,12 +26,21 @@ import { DayNightCycle, MOON_PHASE_NAMES } from '../src/gameplay/DayNightCycle.t
 import { TextureAtlas } from '../src/textures/TextureAtlas.ts';
 import { WeatherSystem } from '../src/gameplay/WeatherSystem.ts';
 import { World } from '../src/world/World.ts';
-import { extractNeighborBoundarySlabs } from '../src/world/ChunkMesher.ts';
+import {
+  extractNeighborBoundarySlabs,
+  meshChunkSections,
+  SECTION_HEIGHT,
+  SECTIONS_PER_CHUNK
+} from '../src/world/ChunkMesher.ts';
 import { ParticleEmitterSystem } from '../src/gameplay/ParticleEmitter.ts';
-import { CHUNK_COLUMN_AREA, CHUNK_VOLUME } from '../src/world/Chunk.ts';
+import { Chunk, CHUNK_COLUMN_AREA, CHUNK_VOLUME } from '../src/world/Chunk.ts';
 import { ItemEntity } from '../src/gameplay/ItemEntity.ts';
 import { BlockInteraction } from '../src/gameplay/BlockInteraction.ts';
 import { MainMenu } from '../src/ui/MainMenu.ts';
+import { ArrowEntity, getSharedArrowAssets } from '../src/entities/ArrowEntity.ts';
+import { GhastFireball, getSharedFireballAssets } from '../src/entities/GhastFireball.ts';
+import { ExperienceOrb, getSharedExperienceOrbAssets } from '../src/gameplay/ExperienceOrb.ts';
+import { DebugScreen } from '../src/ui/DebugScreen.ts';
 
 // 1. Noise Generator Tests
 test('PerlinNoise: deterministic output with identical seed', () => {
@@ -3306,3 +3315,178 @@ test('MainMenu: updates boot loading bar progress and dismisses boot splash clea
     (globalThis as any).localStorage = prevStorage;
   }
 });
+
+// 83. ChunkSubSections & ChunkMesher: 16x16x16 vertical sections, empty-section skip & border dirty mask propagation
+test('ChunkSubSections: splits 16x128x16 chunk into 8 sections, skips empty sections, and propagates border dirty masks', () => {
+  assert.equal(SECTION_HEIGHT, 16);
+  assert.equal(SECTIONS_PER_CHUNK, 8);
+
+  const chunk = new Chunk(0, 0);
+  chunk.dirtySectionsMask = 0;
+  chunk.markSectionDirty(16); // y%16 === 0 touches section 1 and section 0
+  assert.equal(chunk.dirtySectionsMask & 0b00000011, 0b00000011, 'y%16===0 must dirty current and lower neighbor section');
+
+  chunk.dirtySectionsMask = 0;
+  chunk.markSectionDirty(47); // y%16 === 15 touches section 2 and section 3
+  assert.equal(chunk.dirtySectionsMask & 0b00001100, 0b00001100, 'y%16===15 must dirty current and upper neighbor section');
+
+  // Populate only section 1 (y=20..21) leaving sections 0 and 2..7 empty
+  for (let x = 2; x <= 5; x++) {
+    for (let z = 2; z <= 5; z++) {
+      chunk.setBlock(x, 20, z, Block.STONE);
+    }
+  }
+
+  const res = meshChunkSections(0, 0, chunk.data, chunk.light, chunk.biomes);
+  const populated = res.sections.filter((s) => s.solid || s.cutout || s.water);
+  assert.equal(populated.length, 1, 'Empty vertical sections must be skipped cleanly');
+  assert.equal(populated[0].sectionIndex, 1);
+
+  const scene = new THREE.Scene();
+  const mat = new THREE.MeshStandardMaterial();
+  chunk.applySectionMeshes(res, mat, mat, mat, scene);
+
+  assert.equal(chunk.hasMountedMesh(), true);
+  assert.equal(chunk.getActiveSectionCount(), 1, 'Only populated section 1 should hold mounted Three.js meshes');
+  assert.equal(chunk.sectionSolidMeshes[1]?.frustumCulled, true, 'Mounted sub-chunk section must enable frustum culling');
+  assert.equal(chunk.dirtySectionsMask, 0, 'applySectionMeshes must clear processed dirty bits');
+
+  const section1MeshBefore = chunk.sectionSolidMeshes[1];
+  // Partial rebuild on empty section 4 only must preserve untouched section 1 mesh
+  const sec4Only = meshChunkSections(0, 0, chunk.data, chunk.light, chunk.biomes, undefined, undefined, 1 << 4);
+  chunk.applySectionMeshes(sec4Only, mat, mat, mat, scene);
+  assert.equal(chunk.sectionSolidMeshes[1], section1MeshBefore, 'Partial rebuild on section 4 must not recreate section 1');
+
+  chunk.dispose(scene);
+  mat.dispose();
+});
+
+// 84. World.setBlocksBatch: coalesces multi-block edits and tracks rebuildCount
+test('World.setBlocksBatch: coalesces multi-block edits into minimal localized chunk rebuilds', () => {
+  const scene = new THREE.Scene();
+  const world = new World(scene, new TextureAtlas(), 2026, 'flat');
+  world.generateImmediateSpawnArea(0, 0);
+
+  try {
+    const rebuildsBefore = world.rebuildCount;
+    const edits = [];
+    for (let x = 12; x < 20; x++) {
+      for (let z = 2; z < 5; z++) {
+        edits.push({ x, y: 5, z, block: Block.AIR });
+      }
+    }
+    world.setBlocksBatch(edits);
+
+    for (const e of edits) {
+      assert.equal(world.getBlock(e.x, e.y, e.z), Block.AIR, 'Batch edit must persist voxel state');
+    }
+    const deltaRebuilds = world.rebuildCount - rebuildsBefore;
+    assert.ok(
+      deltaRebuilds <= 4,
+      `Expected <= 4 coalesced chunk rebuilds for ${edits.length} edits across border, got ${deltaRebuilds}`
+    );
+
+    const stats = world.getPerfStats();
+    assert.equal(stats.loadedChunks, world.chunks.size);
+    assert.ok(stats.activeSections >= 1);
+  } finally {
+    world.dispose();
+  }
+});
+
+// 85. Projectile & VFX Pooling: reuses shared GPU resources without premature disposal
+test('Projectile & VFX Pooling: shares Arrow, Fireball, and XP Orb GPU assets and routes bursts into ParticleEmitterSystem', () => {
+  const scene = new THREE.Scene();
+  const sounds = new SoundManager();
+  const world = new World(scene, new TextureAtlas(), 77, 'flat');
+  const emitter = new ParticleEmitterSystem(scene);
+
+  try {
+    const a1 = new ArrowEntity(scene, sounds, new THREE.Vector3(0, 10, 0), new THREE.Vector3(0, 0, -1), 0.8);
+    const a2 = new ArrowEntity(scene, sounds, new THREE.Vector3(2, 10, 0), new THREE.Vector3(0, 0, -1), 0.8);
+    const arrowAssets = getSharedArrowAssets();
+    const a1Shaft = a1.mesh.children[0] as THREE.Mesh;
+    const a2Shaft = a2.mesh.children[0] as THREE.Mesh;
+    assert.equal(a1Shaft.geometry, arrowAssets.shaftGeo);
+    assert.equal(a1Shaft.geometry, a2Shaft.geometry);
+
+    const f1 = new GhastFireball(scene, world, sounds, new THREE.Vector3(0, 12, 0), new THREE.Vector3(0, 0, 1), 12, emitter);
+    const f2 = new GhastFireball(scene, world, sounds, new THREE.Vector3(3, 12, 0), new THREE.Vector3(0, 0, 1), 12, emitter);
+    const fireballAssets = getSharedFireballAssets();
+    assert.equal((f1.mesh.children[0] as THREE.Mesh).geometry, fireballAssets.coreGeo);
+    assert.equal((f2.mesh.children[0] as THREE.Mesh).geometry, fireballAssets.coreGeo);
+    const fireballPointLights = f1.mesh.children.filter((c) => c instanceof THREE.PointLight);
+    assert.equal(fireballPointLights.length, 0, 'GhastFireball must not allocate transient PointLights');
+
+    const orb1 = new ExperienceOrb(scene, new THREE.Vector3(0, 6, 0), 3);
+    const orb2 = new ExperienceOrb(scene, new THREE.Vector3(1, 6, 0), 5);
+    const orbAssets = getSharedExperienceOrbAssets();
+    assert.equal(orb1.mesh.geometry, orbAssets.geo);
+    assert.equal(orb1.mesh.material, orbAssets.mat);
+    assert.equal(orb2.mesh.geometry, orbAssets.geo);
+
+    let sharedDisposes = 0;
+    const origArrowDispose = arrowAssets.shaftGeo.dispose.bind(arrowAssets.shaftGeo);
+    const origFireballDispose = fireballAssets.coreGeo.dispose.bind(fireballAssets.coreGeo);
+    const origOrbDispose = orbAssets.geo.dispose.bind(orbAssets.geo);
+    arrowAssets.shaftGeo.dispose = () => { sharedDisposes++; origArrowDispose(); };
+    fireballAssets.coreGeo.dispose = () => { sharedDisposes++; origFireballDispose(); };
+    orbAssets.geo.dispose = () => { sharedDisposes++; origOrbDispose(); };
+
+    a1.dispose();
+    f1.dispose();
+    orb1.dispose();
+    assert.equal(sharedDisposes, 0, 'Entity dispose() must never dispose shared cached geometries');
+
+    emitter.spawnBurst(1, 10, 1, 0xffaa00, 6);
+    emitter.update(0.02);
+    assert.ok(emitter.instancedMesh.count >= 6, 'spawnBurst must populate unified InstancedMesh particles');
+
+    a2.dispose();
+    f2.dispose();
+    orb2.dispose();
+  } finally {
+    emitter.dispose();
+    world.dispose();
+  }
+});
+
+// 86. DebugScreen Performance Lab: 1% low FPS, average/max frame time & renderer stats
+test('DebugScreen Performance Lab: computes rolling 1% low FPS, avg/max frame ms, and renderer telemetry cleanly', () => {
+  const scene = new THREE.Scene();
+  const world = new World(scene, new TextureAtlas(), 2026, 'flat');
+  const mockPlayer: any = {
+    position: new THREE.Vector3(4, 65, -8),
+    yaw: 0,
+    isFlying: false,
+    velocity: new THREE.Vector3()
+  };
+
+  try {
+    const dbg = new DebugScreen(mockPlayer, world);
+    dbg.renderer = {
+      info: {
+        render: { calls: 42, triangles: 12345 },
+        memory: { geometries: 18, textures: 5 }
+      }
+    } as any;
+
+    for (let i = 0; i < 99; i++) {
+      dbg.recordFrame(10); // 100 FPS baseline frames
+    }
+    dbg.recordFrame(50); // 1% tail spike -> 20 FPS
+
+    const snap = dbg.getPerfSnapshot();
+    assert.equal(snap.maxFrameMs, 50);
+    assert.ok(snap.low1PctFps >= 18 && snap.low1PctFps <= 25, `Expected ~20 FPS 1% low, got ${snap.low1PctFps}`);
+    assert.ok(snap.avgFrameMs > 10 && snap.avgFrameMs < 11, `Expected avgFrameMs ~10.4, got ${snap.avgFrameMs}`);
+    assert.equal(snap.drawCalls, 42);
+    assert.equal(snap.triangles, 12345);
+    assert.equal(snap.geometries, 18);
+    assert.equal(snap.textures, 5);
+    assert.equal(snap.loadedChunks, world.chunks.size);
+  } finally {
+    world.dispose();
+  }
+});
+

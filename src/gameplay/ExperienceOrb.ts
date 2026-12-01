@@ -5,6 +5,29 @@ import { Block, BLOCK_DEFS } from '../world/BlockTypes';
 import { SoundManager } from '../audio/SoundManager';
 import { TerrainGenerator } from '../world/TerrainGenerator';
 
+let _sharedOrbGeo: THREE.OctahedronGeometry | null = null;
+let _sharedOrbMat: THREE.MeshBasicMaterial | null = null;
+const _orbPlayerCenter = new THREE.Vector3();
+const _orbPullDir = new THREE.Vector3();
+
+export function getSharedExperienceOrbAssets(): {
+  geo: THREE.OctahedronGeometry;
+  mat: THREE.MeshBasicMaterial;
+} {
+  if (!_sharedOrbGeo) {
+    _sharedOrbGeo = new THREE.OctahedronGeometry(0.12, 0);
+  }
+  if (!_sharedOrbMat) {
+    _sharedOrbMat = new THREE.MeshBasicMaterial({
+      color: 0x88ff00,
+      wireframe: false,
+      transparent: true,
+      opacity: 0.88
+    });
+  }
+  return { geo: _sharedOrbGeo, mat: _sharedOrbMat };
+}
+
 export class ExperienceOrb {
   public value: number;
   public position: THREE.Vector3;
@@ -13,7 +36,6 @@ export class ExperienceOrb {
   public isAlive: boolean = true;
   private age: number = 0;
   private scene: THREE.Scene;
-  private mat: THREE.MeshBasicMaterial;
 
   constructor(scene: THREE.Scene, pos: THREE.Vector3, value: number = 1) {
     this.scene = scene;
@@ -25,15 +47,8 @@ export class ExperienceOrb {
       (Math.random() - 0.5) * 2
     );
 
-    // Glowing pulsating chartreuse/emerald crystal orb
-    const geo = new THREE.OctahedronGeometry(0.12, 0);
-    this.mat = new THREE.MeshBasicMaterial({
-      color: 0x88ff00,
-      wireframe: false,
-      transparent: true,
-      opacity: 0.88
-    });
-    this.mesh = new THREE.Mesh(geo, this.mat);
+    const { geo, mat } = getSharedExperienceOrbAssets();
+    this.mesh = new THREE.Mesh(geo, mat);
     this.mesh.position.copy(this.position);
     this.scene.add(this.mesh);
   }
@@ -77,8 +92,7 @@ export class ExperienceOrb {
     const colorPhase = Math.sin(this.age * 12) * 0.5 + 0.5;
     const r = THREE.MathUtils.lerp(0.46, 1.0, colorPhase);
     const g = THREE.MathUtils.lerp(1.0, 0.84, colorPhase);
-    const b = THREE.MathUtils.lerp(0.01, 0.0, colorPhase);
-    this.mat.color.setRGB(r, g, b);
+    (_sharedOrbMat as THREE.MeshBasicMaterial).color.setRGB(r, g, 0.01);
 
     // Floating bob & dynamic rotation
     const bob = Math.sin(this.age * 6) * 0.06;
@@ -87,14 +101,13 @@ export class ExperienceOrb {
     this.mesh.rotation.y += dt * 4.2;
 
     // Magnetic pull towards player if closer than 6.5 blocks
-    const playerCenter = player.position.clone().add(new THREE.Vector3(0, 0.9, 0));
-    const distToPlayer = this.position.distanceTo(playerCenter);
+    _orbPlayerCenter.set(player.position.x, player.position.y + 0.9, player.position.z);
+    const distToPlayer = this.position.distanceTo(_orbPlayerCenter);
 
     if (distToPlayer < 6.5 && this.age > 0.2) {
-      // Acceleration increases as orb gets closer
       const accel = THREE.MathUtils.lerp(12.0, 4.0, distToPlayer / 6.5);
-      const pullDir = playerCenter.clone().sub(this.position).normalize();
-      this.position.add(pullDir.multiplyScalar(dt * accel));
+      _orbPullDir.copy(_orbPlayerCenter).sub(this.position).normalize();
+      this.position.addScaledVector(_orbPullDir, dt * accel);
 
       // Collection radius
       if (distToPlayer < 0.9) {
@@ -114,7 +127,5 @@ export class ExperienceOrb {
     if (!this.isAlive && !this.mesh.parent) return;
     this.isAlive = false;
     this.scene.remove(this.mesh);
-    this.mesh.geometry.dispose();
-    this.mat.dispose();
   }
 }

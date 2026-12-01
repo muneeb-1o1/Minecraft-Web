@@ -43,6 +43,7 @@ export class MobManager {
   public onSpawnDropItem?: (id: number, count: number, pos: THREE.Vector3) => void;
   public onPlayerDamage?: (damage: number) => void;
   public particleEmitter?: (type: 'heart' | 'poof' | 'explosion' | 'burn', pos: THREE.Vector3, radius?: number) => void;
+  public particleSystem?: any;
 
   constructor(scene: THREE.Scene, world: World, sounds: SoundManager) {
     this.scene = scene;
@@ -89,7 +90,7 @@ export class MobManager {
   }
 
   public spawnFireball(pos: THREE.Vector3, dir: THREE.Vector3) {
-    const fireball = new GhastFireball(this.scene, this.world, this.sounds, pos, dir);
+    const fireball = new GhastFireball(this.scene, this.world, this.sounds, pos, dir, 14.0, this.particleSystem);
     this.fireballs.push(fireball);
   }
 

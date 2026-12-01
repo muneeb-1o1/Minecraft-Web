@@ -1,12 +1,16 @@
 import * as THREE from 'three';
-import { Block, BLOCK_DEFS } from './BlockTypes';
+import { Block } from './BlockTypes';
 import { TerrainGenerator } from './TerrainGenerator';
 import { computeChunkLighting, NeighborChunkLightData } from './VoxelLighting';
 import {
   meshChunkData,
+  meshChunkSections,
   ChunkMeshResult,
+  ChunkSectionsMeshResult,
   MeshGeometryBuffers,
-  NeighborMeshData
+  NeighborMeshData,
+  SECTION_HEIGHT,
+  SECTIONS_PER_CHUNK
 } from './ChunkMesher';
 
 // Face directions: PX=0, NX=1, PY=2, NY=3, PZ=4, NZ=5
@@ -17,13 +21,18 @@ export const FACES = [
   { dir: [0, -1, 0], norm: [0, -1, 0], light: 0.56, corners: [[0, 0, 0], [1, 0, 0], [1, 0, 1], [0, 0, 1]] }, // NY (Bottom)
   { dir: [0, 0, 1], norm: [0, 0, 1], light: 0.88, corners: [[0, 0, 1], [1, 0, 1], [1, 1, 1], [0, 1, 1]] }, // PZ
   { dir: [0, 0, -1], norm: [0, 0, -1], light: 0.88, corners: [[1, 0, 0], [0, 0, 0], [0, 1, 0], [1, 1, 0]] } // NZ
-];
+] as const;
+
+export { SECTION_HEIGHT, SECTIONS_PER_CHUNK };
 
 export const CHUNK_VOLUME =
   TerrainGenerator.CHUNK_WIDTH * TerrainGenerator.CHUNK_HEIGHT * TerrainGenerator.CHUNK_DEPTH; // 32768
 export const CHUNK_COLUMN_AREA = TerrainGenerator.CHUNK_WIDTH * TerrainGenerator.CHUNK_DEPTH; // 256
 
 export class Chunk {
+  public static readonly SECTION_HEIGHT = SECTION_HEIGHT;
+  public static readonly SECTIONS_PER_CHUNK = SECTIONS_PER_CHUNK;
+
   public chunkX: number;
   public chunkZ: number;
   public worldX: number;
@@ -32,9 +41,11 @@ export class Chunk {
   public light: Uint8Array;
   public biomes: Uint8Array;
 
-  public mesh: THREE.Mesh | null = null;
-  public cutoutMesh: THREE.Mesh | null = null;
-  public waterMesh: THREE.Mesh | null = null;
+  public sectionSolidMeshes: (THREE.Mesh | null)[] = new Array(SECTIONS_PER_CHUNK).fill(null);
+  public sectionCutoutMeshes: (THREE.Mesh | null)[] = new Array(SECTIONS_PER_CHUNK).fill(null);
+  public sectionWaterMeshes: (THREE.Mesh | null)[] = new Array(SECTIONS_PER_CHUNK).fill(null);
+  public sectionTorchPositions: THREE.Vector3[][] = Array.from({ length: SECTIONS_PER_CHUNK }, () => []);
+  public dirtySectionsMask: number = 0xff;
 
   public isDirty: boolean = true;
   public isLightDirty: boolean = true;
@@ -60,8 +71,73 @@ export class Chunk {
     }
   }
 
+  public get mesh(): THREE.Mesh | null {
+    for (let s = 0; s < SECTIONS_PER_CHUNK; s++) {
+      if (this.sectionSolidMeshes[s]) return this.sectionSolidMeshes[s];
+    }
+    return null;
+  }
+
+  public set mesh(m: THREE.Mesh | null) {
+    this.sectionSolidMeshes[0] = m;
+  }
+
+  public get cutoutMesh(): THREE.Mesh | null {
+    for (let s = 0; s < SECTIONS_PER_CHUNK; s++) {
+      if (this.sectionCutoutMeshes[s]) return this.sectionCutoutMeshes[s];
+    }
+    return null;
+  }
+
+  public set cutoutMesh(m: THREE.Mesh | null) {
+    this.sectionCutoutMeshes[0] = m;
+  }
+
+  public get waterMesh(): THREE.Mesh | null {
+    for (let s = 0; s < SECTIONS_PER_CHUNK; s++) {
+      if (this.sectionWaterMeshes[s]) return this.sectionWaterMeshes[s];
+    }
+    return null;
+  }
+
+  public set waterMesh(m: THREE.Mesh | null) {
+    this.sectionWaterMeshes[0] = m;
+  }
+
+  public hasMountedMesh(): boolean {
+    for (let s = 0; s < SECTIONS_PER_CHUNK; s++) {
+      if (this.sectionSolidMeshes[s] || this.sectionCutoutMeshes[s] || this.sectionWaterMeshes[s]) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  public getActiveSectionCount(): number {
+    let count = 0;
+    for (let s = 0; s < SECTIONS_PER_CHUNK; s++) {
+      if (this.sectionSolidMeshes[s] || this.sectionCutoutMeshes[s] || this.sectionWaterMeshes[s]) {
+        count++;
+      }
+    }
+    return count;
+  }
+
   public getIndex(x: number, y: number, z: number): number {
     return (y * TerrainGenerator.CHUNK_DEPTH + z) * TerrainGenerator.CHUNK_WIDTH + x;
+  }
+
+  public markSectionDirty(y: number) {
+    const s = Math.max(0, Math.min(SECTIONS_PER_CHUNK - 1, y >> 4));
+    this.dirtySectionsMask |= 1 << s;
+    if ((y & 15) === 0 && s > 0) this.dirtySectionsMask |= 1 << (s - 1);
+    if ((y & 15) === 15 && s < SECTIONS_PER_CHUNK - 1) this.dirtySectionsMask |= 1 << (s + 1);
+    this.isDirty = true;
+  }
+
+  public markAllSectionsDirty() {
+    this.dirtySectionsMask = 0xff;
+    this.isDirty = true;
   }
 
   public getBlock(x: number, y: number, z: number): Block {
@@ -90,7 +166,7 @@ export class Chunk {
       return;
     }
     this.data[this.getIndex(x, y, z)] = block;
-    this.isDirty = true;
+    this.markSectionDirty(y);
     this.isLightDirty = true;
     this.isModified = true;
     this.meshVersion++;
@@ -145,8 +221,140 @@ export class Chunk {
     return geo;
   }
 
+  private rebuildFlattenedTorchPositions() {
+    this.torchPositions = [];
+    for (let s = 0; s < SECTIONS_PER_CHUNK; s++) {
+      const list = this.sectionTorchPositions[s];
+      for (let i = 0; i < list.length; i++) {
+        this.torchPositions.push(list[i]);
+      }
+    }
+  }
+
+  public disposeSection(sectionIndex: number, scene?: THREE.Scene | null) {
+    if (sectionIndex < 0 || sectionIndex >= SECTIONS_PER_CHUNK) return;
+    const solid = this.sectionSolidMeshes[sectionIndex];
+    if (solid) {
+      scene?.remove(solid);
+      solid.geometry.dispose();
+      this.sectionSolidMeshes[sectionIndex] = null;
+    }
+    const cutout = this.sectionCutoutMeshes[sectionIndex];
+    if (cutout) {
+      scene?.remove(cutout);
+      cutout.geometry.dispose();
+      this.sectionCutoutMeshes[sectionIndex] = null;
+    }
+    const water = this.sectionWaterMeshes[sectionIndex];
+    if (water) {
+      scene?.remove(water);
+      water.geometry.dispose();
+      this.sectionWaterMeshes[sectionIndex] = null;
+    }
+  }
+
+  public removeAllMeshesFromScene(scene: THREE.Scene) {
+    for (let s = 0; s < SECTIONS_PER_CHUNK; s++) {
+      const solid = this.sectionSolidMeshes[s];
+      if (solid) scene.remove(solid);
+      const cutout = this.sectionCutoutMeshes[s];
+      if (cutout) scene.remove(cutout);
+      const water = this.sectionWaterMeshes[s];
+      if (water) scene.remove(water);
+    }
+  }
+
+  public addAllMeshesToScene(scene: THREE.Scene) {
+    for (let s = 0; s < SECTIONS_PER_CHUNK; s++) {
+      const solid = this.sectionSolidMeshes[s];
+      if (solid) scene.add(solid);
+      const cutout = this.sectionCutoutMeshes[s];
+      if (cutout) scene.add(cutout);
+      const water = this.sectionWaterMeshes[s];
+      if (water) scene.add(water);
+    }
+  }
+
   /**
-   * Apply pre-built Transferable geometry buffers from ChunkWorker or synchronous ChunkMesher.
+   * Apply localized 16x16x16 section buffers built by ChunkWorker or meshChunkSections.
+   */
+  public applySectionMeshes(
+    result: ChunkSectionsMeshResult,
+    solidMaterial: THREE.Material,
+    cutoutMaterial: THREE.Material,
+    waterMaterial: THREE.Material,
+    scene: THREE.Scene | null = null,
+    updatedLight?: Uint8Array,
+    cutoutShadows: boolean = false
+  ) {
+    if (updatedLight && updatedLight.length === CHUNK_VOLUME) {
+      this.light.set(updatedLight);
+      this.isLightDirty = false;
+    }
+
+    for (const entry of result.sections) {
+      const s = entry.sectionIndex;
+      if (s < 0 || s >= SECTIONS_PER_CHUNK) continue;
+
+      this.disposeSection(s, scene);
+
+      const sTorches: THREE.Vector3[] = [];
+      for (let i = 0; i < entry.torchPositions.length; i += 3) {
+        sTorches.push(
+          new THREE.Vector3(
+            entry.torchPositions[i],
+            entry.torchPositions[i + 1],
+            entry.torchPositions[i + 2]
+          )
+        );
+      }
+      this.sectionTorchPositions[s] = sTorches;
+
+      if (entry.solid) {
+        const geo = this.createBufferGeometry(entry.solid, false);
+        const mesh = new THREE.Mesh(geo, solidMaterial);
+        mesh.castShadow = true;
+        mesh.receiveShadow = true;
+        mesh.frustumCulled = true;
+        mesh.matrixAutoUpdate = false;
+        mesh.updateMatrix();
+        this.sectionSolidMeshes[s] = mesh;
+        scene?.add(mesh);
+      }
+
+      if (entry.cutout) {
+        const cGeo = this.createBufferGeometry(entry.cutout, false);
+        const cMesh = new THREE.Mesh(cGeo, cutoutMaterial);
+        cMesh.castShadow = cutoutShadows;
+        cMesh.receiveShadow = true;
+        cMesh.frustumCulled = true;
+        cMesh.matrixAutoUpdate = false;
+        cMesh.updateMatrix();
+        this.sectionCutoutMeshes[s] = cMesh;
+        scene?.add(cMesh);
+      }
+
+      if (entry.water) {
+        const wGeo = this.createBufferGeometry(entry.water, true);
+        const wMesh = new THREE.Mesh(wGeo, waterMaterial);
+        wMesh.castShadow = false;
+        wMesh.receiveShadow = true;
+        wMesh.frustumCulled = true;
+        wMesh.matrixAutoUpdate = false;
+        wMesh.updateMatrix();
+        this.sectionWaterMeshes[s] = wMesh;
+        scene?.add(wMesh);
+      }
+    }
+
+    this.rebuildFlattenedTorchPositions();
+    this.dirtySectionsMask &= ~result.sectionMask;
+    this.isDirty = this.dirtySectionsMask !== 0;
+    this.isMeshing = false;
+  }
+
+  /**
+   * Apply full-column legacy geometry buffers into section slot 0.
    */
   public applyMeshedBuffers(
     result: ChunkMeshResult,
@@ -163,9 +371,9 @@ export class Chunk {
 
     this.disposeMeshes();
 
-    this.torchPositions = [];
+    const s0Torches: THREE.Vector3[] = [];
     for (let i = 0; i < result.torchPositions.length; i += 3) {
-      this.torchPositions.push(
+      s0Torches.push(
         new THREE.Vector3(
           result.torchPositions[i],
           result.torchPositions[i + 1],
@@ -173,37 +381,50 @@ export class Chunk {
         )
       );
     }
+    this.sectionTorchPositions[0] = s0Torches;
+    this.rebuildFlattenedTorchPositions();
 
     if (result.solid) {
       const geo = this.createBufferGeometry(result.solid, false);
-      this.mesh = new THREE.Mesh(geo, solidMaterial);
-      this.mesh.castShadow = true;
-      this.mesh.receiveShadow = true;
-      this.mesh.matrixAutoUpdate = false;
-      this.mesh.updateMatrix();
+      const m = new THREE.Mesh(geo, solidMaterial);
+      m.castShadow = true;
+      m.receiveShadow = true;
+      m.frustumCulled = true;
+      m.matrixAutoUpdate = false;
+      m.updateMatrix();
+      this.sectionSolidMeshes[0] = m;
     }
 
     if (result.cutout) {
       const cGeo = this.createBufferGeometry(result.cutout, false);
-      this.cutoutMesh = new THREE.Mesh(cGeo, cutoutMaterial);
-      this.cutoutMesh.castShadow = cutoutShadows;
-      this.cutoutMesh.receiveShadow = true;
-      this.cutoutMesh.matrixAutoUpdate = false;
-      this.cutoutMesh.updateMatrix();
+      const cm = new THREE.Mesh(cGeo, cutoutMaterial);
+      cm.castShadow = cutoutShadows;
+      cm.receiveShadow = true;
+      cm.frustumCulled = true;
+      cm.matrixAutoUpdate = false;
+      cm.updateMatrix();
+      this.sectionCutoutMeshes[0] = cm;
     }
 
     if (result.water) {
       const wGeo = this.createBufferGeometry(result.water, true);
-      this.waterMesh = new THREE.Mesh(wGeo, waterMaterial);
-      this.waterMesh.castShadow = false;
-      this.waterMesh.receiveShadow = true;
-      this.waterMesh.matrixAutoUpdate = false;
-      this.waterMesh.updateMatrix();
+      const wm = new THREE.Mesh(wGeo, waterMaterial);
+      wm.castShadow = false;
+      wm.receiveShadow = true;
+      wm.frustumCulled = true;
+      wm.matrixAutoUpdate = false;
+      wm.updateMatrix();
+      this.sectionWaterMeshes[0] = wm;
     }
 
+    this.dirtySectionsMask = 0;
     this.isDirty = false;
     this.isMeshing = false;
-    return { solid: this.mesh, cutout: this.cutoutMesh, water: this.waterMesh };
+    return {
+      solid: this.sectionSolidMeshes[0],
+      cutout: this.sectionCutoutMeshes[0],
+      water: this.sectionWaterMeshes[0]
+    };
   }
 
   /**
@@ -216,7 +437,9 @@ export class Chunk {
     cutoutMaterial?: THREE.Material,
     smoothLighting: boolean = true,
     hasSkyLight: boolean = true,
-    cutoutShadows: boolean = false
+    cutoutShadows: boolean = false,
+    scene: THREE.Scene | null = null,
+    sectionMask?: number
   ): { solid: THREE.Mesh | null; cutout: THREE.Mesh | null; water: THREE.Mesh | null } {
     let neighborData: NeighborMeshData | undefined;
 
@@ -245,6 +468,30 @@ export class Chunk {
       this.computeLighting(neighborData, hasSkyLight);
     }
 
+    const maskToBuild = sectionMask ?? (this.dirtySectionsMask || 0xff);
+    if (scene) {
+      const secRes = meshChunkSections(
+        this.chunkX,
+        this.chunkZ,
+        this.data,
+        this.light,
+        this.biomes,
+        neighborData,
+        { smoothLighting, seaLevel: TerrainGenerator.SEA_LEVEL },
+        maskToBuild
+      );
+      this.applySectionMeshes(
+        secRes,
+        material,
+        cutoutMaterial || material,
+        waterMaterial,
+        scene,
+        undefined,
+        cutoutShadows
+      );
+      return { solid: this.mesh, cutout: this.cutoutMesh, water: this.waterMesh };
+    }
+
     const meshed = meshChunkData(
       this.chunkX,
       this.chunkZ,
@@ -265,19 +512,12 @@ export class Chunk {
     );
   }
 
-  public disposeMeshes() {
-    if (this.mesh) {
-      this.mesh.geometry.dispose();
-      this.mesh = null;
+  public disposeMeshes(scene?: THREE.Scene | null) {
+    for (let s = 0; s < SECTIONS_PER_CHUNK; s++) {
+      this.disposeSection(s, scene);
+      this.sectionTorchPositions[s] = [];
     }
-    if (this.cutoutMesh) {
-      this.cutoutMesh.geometry.dispose();
-      this.cutoutMesh = null;
-    }
-    if (this.waterMesh) {
-      this.waterMesh.geometry.dispose();
-      this.waterMesh = null;
-    }
+    this.torchPositions = [];
   }
 
   public dispose() {

@@ -1,6 +1,13 @@
 import { TerrainGenerator } from './TerrainGenerator';
 import { computeChunkLighting } from './VoxelLighting';
-import { meshChunkData, ChunkMeshResult, MeshGeometryBuffers, NeighborMeshData } from './ChunkMesher';
+import {
+  meshChunkData,
+  meshChunkSections,
+  ChunkMeshResult,
+  ChunkSectionsMeshResult,
+  MeshGeometryBuffers,
+  NeighborMeshData
+} from './ChunkMesher';
 
 export type WorkerDimension = 'overworld' | 'nether' | 'end';
 export type WorkerWorldType = 'default' | 'flat' | 'amplified';
@@ -30,7 +37,23 @@ export interface MeshChunkRequest {
   neighbors?: NeighborMeshData;
 }
 
-export type ChunkWorkerRequest = GenerateChunkRequest | MeshChunkRequest;
+export interface MeshChunkSectionsRequest {
+  type: 'meshSections';
+  requestId: number;
+  cx: number;
+  cz: number;
+  meshVersion: number;
+  sectionMask: number;
+  dimension: WorkerDimension;
+  smoothLighting: boolean;
+  computeLight: boolean;
+  data: Uint8Array;
+  light: Uint8Array;
+  biomes: Uint8Array;
+  neighbors?: NeighborMeshData;
+}
+
+export type ChunkWorkerRequest = GenerateChunkRequest | MeshChunkRequest | MeshChunkSectionsRequest;
 
 export interface GenerateChunkResponse {
   type: 'generated';
@@ -52,7 +75,17 @@ export interface MeshChunkResponse {
   mesh: ChunkMeshResult;
 }
 
-export type ChunkWorkerResponse = GenerateChunkResponse | MeshChunkResponse;
+export interface MeshChunkSectionsResponse {
+  type: 'meshedSections';
+  requestId: number;
+  cx: number;
+  cz: number;
+  meshVersion: number;
+  light: Uint8Array;
+  sectionsResult: ChunkSectionsMeshResult;
+}
+
+export type ChunkWorkerResponse = GenerateChunkResponse | MeshChunkResponse | MeshChunkSectionsResponse;
 
 let cachedGen: TerrainGenerator | null = null;
 let cachedSeed = 0;
@@ -115,6 +148,48 @@ if (typeof self !== 'undefined' && typeof workerSelf.postMessage === 'function')
       };
 
       workerSelf.postMessage(response, [data.buffer, biomes.buffer, light.buffer]);
+      return;
+    }
+
+    if (req.type === 'meshSections') {
+      const hasSkyLight = req.dimension === 'overworld' || req.dimension === 'end';
+      const light = req.computeLight
+        ? computeChunkLighting(req.data, req.neighbors, req.light, hasSkyLight)
+        : req.light;
+
+      const sectionsResult = meshChunkSections(
+        req.cx,
+        req.cz,
+        req.data,
+        light,
+        req.biomes,
+        req.neighbors,
+        {
+          smoothLighting: req.smoothLighting,
+          seaLevel: TerrainGenerator.SEA_LEVEL
+        },
+        req.sectionMask
+      );
+
+      const transfers: Transferable[] = [];
+      pushUniqueTransfer(transfers, light.buffer);
+      for (const sec of sectionsResult.sections) {
+        collectBufferTransfers(sec.solid, transfers);
+        collectBufferTransfers(sec.cutout, transfers);
+        collectBufferTransfers(sec.water, transfers);
+      }
+
+      const response: MeshChunkSectionsResponse = {
+        type: 'meshedSections',
+        requestId: req.requestId,
+        cx: req.cx,
+        cz: req.cz,
+        meshVersion: req.meshVersion,
+        light,
+        sectionsResult
+      };
+
+      workerSelf.postMessage(response, transfers);
       return;
     }
 

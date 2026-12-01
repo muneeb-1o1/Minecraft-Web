@@ -4,7 +4,14 @@ import { Chunk, CHUNK_VOLUME, CHUNK_COLUMN_AREA } from './Chunk';
 import { TerrainGenerator } from './TerrainGenerator';
 import { TextureAtlas } from '../textures/TextureAtlas';
 import { FluidSimulator } from './FluidSimulator';
-import { NeighborMeshData, ChunkMeshResult, extractNeighborBoundarySlabs } from './ChunkMesher';
+import {
+  NeighborMeshData,
+  ChunkMeshResult,
+  ChunkSectionsMeshResult,
+  SECTIONS_PER_CHUNK,
+  extractNeighborBoundarySlabs,
+  meshChunkSections
+} from './ChunkMesher';
 import {
   ChunkWorkerRequest,
   ChunkWorkerResponse,
@@ -32,6 +39,23 @@ export interface SerializedModifiedChunk {
   biomes?: Uint8Array;
 }
 
+export interface BatchBlockEdit {
+  x: number;
+  y: number;
+  z: number;
+  block: Block;
+}
+
+export interface WorldPerfStats {
+  loadedChunks: number;
+  activeSections: number;
+  lodTiles: number;
+  genQueue: number;
+  meshQueue: number;
+  priorityQueue: number;
+  pendingWorkers: number;
+}
+
 export class World {
   public scene: THREE.Scene;
   public generator: TerrainGenerator;
@@ -44,6 +68,7 @@ export class World {
   public currentDimension: WorkerDimension = 'overworld';
   public chunks: Map<string, Chunk> = this.overworldChunks;
   public renderDistance: number = 6;
+  public rebuildCount: number = 0;
 
   public smoothLighting: boolean = true;
   public waterShimmer: boolean = true;
@@ -55,6 +80,8 @@ export class World {
   private chunkScanTimer: number = 0;
   private meshQueue: Chunk[] = [];
   private queuedKeys: Set<string> = new Set();
+  private priorityMeshQueue: Chunk[] = [];
+  private priorityQueuedKeys: Set<string> = new Set();
   private generationQueue: { cx: number; cz: number }[] = [];
   private queuedGenKeys: Set<string> = new Set();
   private pendingGenKeys: Set<string> = new Set();
@@ -63,8 +90,8 @@ export class World {
   private workerRoundRobin: number = 0;
   private nextRequestId: number = 1;
   private pendingGenRequests: Map<number, { dimension: WorkerDimension; cx: number; cz: number }> = new Map();
-  private pendingMeshRequests: Map<number, { dimension: WorkerDimension; cx: number; cz: number; meshVersion: number }> = new Map();
-  private readyMeshQueue: { chunk: Chunk; mesh: ChunkMeshResult; light: Uint8Array; meshVersion: number }[] = [];
+  private pendingMeshRequests: Map<number, { dimension: WorkerDimension; cx: number; cz: number; meshVersion: number; priority: boolean }> = new Map();
+  private readyMeshQueue: { chunk: Chunk; mesh?: ChunkMeshResult; sectionsResult?: ChunkSectionsMeshResult; light: Uint8Array; meshVersion: number; priority: boolean }[] = [];
 
   // 1-entry chunk cache & zero-GC scratch state for hot block/raycast lookups
   private lastChunkCX: number = 999999;
@@ -374,8 +401,8 @@ export class World {
           const dx = dirs[i][0];
           const dz = dirs[i][1];
           const nb = dimMap.get(this.getChunkKey(meta.cx + dx, meta.cz + dz));
-          if (nb && nb.mesh) {
-            nb.isDirty = true;
+          if (nb && nb.hasMountedMesh()) {
+            nb.markAllSectionsDirty();
             if (this.hasBorderLightEmitter(chunk, nb, dx, dz)) {
               nb.isLightDirty = true;
             }
@@ -386,7 +413,7 @@ export class World {
       return;
     }
 
-    if (msg.type === 'meshed') {
+    if (msg.type === 'meshed' || msg.type === 'meshedSections') {
       const meta = this.pendingMeshRequests.get(msg.requestId);
       this.pendingMeshRequests.delete(msg.requestId);
       if (!meta) return;
@@ -400,7 +427,11 @@ export class World {
         chunk.isMeshing = false;
         chunk.isDirty = true;
         if (meta.dimension === this.currentDimension) {
-          this.enqueueChunkMesh(chunk);
+          if (meta.priority) {
+            this.enqueuePriorityMesh(chunk);
+          } else {
+            this.enqueueChunkMesh(chunk);
+          }
         }
         return;
       }
@@ -412,18 +443,29 @@ export class World {
         return;
       }
 
-      // Deduplicate any older queued mesh for the same chunk and buffer for paced GPU upload (max 2/frame)
+      // Deduplicate any older queued mesh for the same chunk and buffer for paced GPU upload
       for (let i = this.readyMeshQueue.length - 1; i >= 0; i--) {
         if (this.readyMeshQueue[i].chunk === chunk) {
           this.readyMeshQueue.splice(i, 1);
         }
       }
-      this.readyMeshQueue.push({
-        chunk,
-        mesh: msg.mesh,
-        light: msg.light,
-        meshVersion: meta.meshVersion
-      });
+      if (msg.type === 'meshedSections') {
+        this.readyMeshQueue.push({
+          chunk,
+          sectionsResult: msg.sectionsResult,
+          light: msg.light,
+          meshVersion: meta.meshVersion,
+          priority: meta.priority
+        });
+      } else {
+        this.readyMeshQueue.push({
+          chunk,
+          mesh: msg.mesh,
+          light: msg.light,
+          meshVersion: meta.meshVersion,
+          priority: meta.priority
+        });
+      }
     }
   }
 
@@ -1208,14 +1250,31 @@ export class World {
     this.cutoutShadows = enabled;
     const updateMap = (map: Map<string, Chunk>) => {
       for (const chunk of map.values()) {
-        if (chunk.cutoutMesh) {
-          chunk.cutoutMesh.castShadow = enabled;
+        for (let s = 0; s < SECTIONS_PER_CHUNK; s++) {
+          const cm = chunk.sectionCutoutMeshes[s];
+          if (cm) cm.castShadow = enabled;
         }
       }
     };
     updateMap(this.overworldChunks);
     updateMap(this.netherChunks);
     updateMap(this.endChunks);
+  }
+
+  public getPerfStats(): WorldPerfStats {
+    let activeSections = 0;
+    for (const chunk of this.chunks.values()) {
+      activeSections += chunk.getActiveSectionCount();
+    }
+    return {
+      loadedChunks: this.chunks.size,
+      activeSections,
+      lodTiles: 0,
+      genQueue: this.generationQueue.length,
+      meshQueue: this.meshQueue.length,
+      priorityQueue: this.priorityMeshQueue.length,
+      pendingWorkers: this.pendingGenRequests.size + this.pendingMeshRequests.size
+    };
   }
 
   public setGraphicsPreset(preset: AnyGraphicsPreset) {
@@ -1291,7 +1350,7 @@ export class World {
     if (this.smoothLighting === v) return;
     this.smoothLighting = v;
     for (const chunk of this.chunks.values()) {
-      chunk.isDirty = true;
+      chunk.markAllSectionsDirty();
       this.enqueueChunkMesh(chunk);
     }
   }
@@ -1427,8 +1486,8 @@ export class World {
         this.getChunk(cx, cz + 1)
       ];
       for (const neighbor of neighbors) {
-        if (neighbor && neighbor.mesh) {
-          neighbor.isDirty = true;
+        if (neighbor && neighbor.hasMountedMesh()) {
+          neighbor.markAllSectionsDirty();
           neighbor.isLightDirty = true;
           this.enqueueChunkMesh(neighbor);
         }
@@ -1563,7 +1622,21 @@ export class World {
     }
   }
 
-  public setBlock(wx: number, wy: number, wz: number, block: Block): boolean {
+  public enqueuePriorityMesh(chunk: Chunk) {
+    const key = this.getChunkKey(chunk.chunkX, chunk.chunkZ);
+    if (!this.priorityQueuedKeys.has(key)) {
+      this.priorityQueuedKeys.add(key);
+      this.priorityMeshQueue.push(chunk);
+    }
+  }
+
+  public setBlock(
+    wx: number,
+    wy: number,
+    wz: number,
+    block: Block,
+    opts?: { deferMesh?: boolean }
+  ): boolean {
     const bx = Math.floor(wx);
     const by = Math.floor(wy);
     const bz = Math.floor(wz);
@@ -1594,12 +1667,17 @@ export class World {
       if (nb) dirtyNeighbors.push(nb);
     }
     for (const nb of dirtyNeighbors) {
-      nb.isDirty = true;
+      nb.markSectionDirty(by);
       nb.isLightDirty = true;
-      this.enqueueChunkMesh(nb);
+      this.enqueuePriorityMesh(nb);
     }
 
-    // Immediate synchronous rebuild for edited chunk; neighbors use workers when active
+    if (opts?.deferMesh) {
+      this.enqueuePriorityMesh(chunk);
+      return true;
+    }
+
+    // Immediate localized 16x16x16 section rebuild for single clicks; neighbors use priority queue when workers active
     this.rebuildChunkMesh(chunk);
     if (this.workers.length === 0) {
       for (const nb of dirtyNeighbors) {
@@ -1607,6 +1685,93 @@ export class World {
       }
     }
     return true;
+  }
+
+  public setBlocksBatch(
+    edits: ReadonlyArray<BatchBlockEdit>,
+    opts?: { syncImmediate?: boolean }
+  ): number {
+    if (!edits || edits.length === 0) return 0;
+
+    const touchedChunks = new Set<Chunk>();
+    const touchedNeighbors = new Set<Chunk>();
+    let applied = 0;
+
+    for (let i = 0; i < edits.length; i++) {
+      const e = edits[i];
+      const bx = Math.floor(e.x);
+      const by = Math.floor(e.y);
+      const bz = Math.floor(e.z);
+      if (by < 0 || by >= TerrainGenerator.CHUNK_HEIGHT) continue;
+
+      const cx = bx >> 4;
+      const cz = bz >> 4;
+      const lx = bx & 15;
+      const lz = bz & 15;
+      const chunk = this.getOrCreateChunk(cx, cz);
+      chunk.setBlock(lx, by, lz, e.block);
+      this.fluidSimulator.onBlockChanged(bx, by, bz, e.block);
+      touchedChunks.add(chunk);
+      applied++;
+
+      if (lx === 0) {
+        const nb = this.getChunk(cx - 1, cz);
+        if (nb) {
+          nb.markSectionDirty(by);
+          nb.isLightDirty = true;
+          touchedNeighbors.add(nb);
+        }
+      }
+      if (lx === 15) {
+        const nb = this.getChunk(cx + 1, cz);
+        if (nb) {
+          nb.markSectionDirty(by);
+          nb.isLightDirty = true;
+          touchedNeighbors.add(nb);
+        }
+      }
+      if (lz === 0) {
+        const nb = this.getChunk(cx, cz - 1);
+        if (nb) {
+          nb.markSectionDirty(by);
+          nb.isLightDirty = true;
+          touchedNeighbors.add(nb);
+        }
+      }
+      if (lz === 15) {
+        const nb = this.getChunk(cx, cz + 1);
+        if (nb) {
+          nb.markSectionDirty(by);
+          nb.isLightDirty = true;
+          touchedNeighbors.add(nb);
+        }
+      }
+    }
+
+    if (applied === 0) return 0;
+
+    if (this.workers.length > 0 && !opts?.syncImmediate) {
+      for (const chunk of touchedChunks) {
+        this.enqueuePriorityMesh(chunk);
+      }
+      for (const nb of touchedNeighbors) {
+        if (!touchedChunks.has(nb)) {
+          this.enqueuePriorityMesh(nb);
+        }
+      }
+    } else {
+      // One coalesced rebuild per touched chunk / neighbor instead of once per block edit
+      for (const chunk of touchedChunks) {
+        this.rebuildChunkMesh(chunk);
+      }
+      for (const nb of touchedNeighbors) {
+        if (!touchedChunks.has(nb)) {
+          this.rebuildChunkMesh(nb);
+        }
+      }
+    }
+
+    return applied;
   }
 
   public generateImmediateSpawnArea(centerCX: number = 0, centerCZ: number = 0) {
@@ -1620,6 +1785,7 @@ export class World {
         const chunk = this.getChunk(centerCX + dx, centerCZ + dz);
         if (chunk) {
           chunk.isLightDirty = true;
+          chunk.markAllSectionsDirty();
           this.rebuildChunkMesh(chunk);
         }
       }
@@ -1661,19 +1827,21 @@ export class World {
     return true;
   }
 
-  private dispatchChunkMeshWorker(chunk: Chunk): boolean {
+  private dispatchChunkMeshWorker(chunk: Chunk, priority: boolean = false): boolean {
     if (this.workers.length === 0 || chunk.isMeshing) return false;
 
     const worker = this.workers[this.workerRoundRobin % this.workers.length];
     this.workerRoundRobin++;
     const requestId = this.nextRequestId++;
 
+    const sectionMask = chunk.dirtySectionsMask || 0xff;
     chunk.isMeshing = true;
     this.pendingMeshRequests.set(requestId, {
       dimension: this.currentDimension,
       cx: chunk.chunkX,
       cz: chunk.chunkZ,
-      meshVersion: chunk.meshVersion
+      meshVersion: chunk.meshVersion,
+      priority
     });
 
     // Clone Uint8Arrays so main-thread world arrays stay intact while worker builds meshes zero-copy on its buffers
@@ -1716,11 +1884,12 @@ export class World {
     if (neighbors.pzEdgeBiomes) transfers.push(neighbors.pzEdgeBiomes.buffer);
 
     const req: ChunkWorkerRequest = {
-      type: 'mesh',
+      type: 'meshSections',
       requestId,
       cx: chunk.chunkX,
       cz: chunk.chunkZ,
       meshVersion: chunk.meshVersion,
+      sectionMask,
       dimension: this.currentDimension,
       smoothLighting: this.smoothLighting,
       computeLight: chunk.isLightDirty,
@@ -1781,12 +1950,11 @@ export class World {
         const dx = chunk.chunkX - centerCX;
         const dz = chunk.chunkZ - centerCZ;
         if (dx * dx + dz * dz > unloadDistSq) {
-          if (chunk.mesh) this.scene.remove(chunk.mesh);
-          if (chunk.cutoutMesh) this.scene.remove(chunk.cutoutMesh);
-          if (chunk.waterMesh) this.scene.remove(chunk.waterMesh);
+          chunk.removeAllMeshesFromScene(this.scene);
           chunk.dispose();
           this.chunks.delete(key);
           this.queuedKeys.delete(key);
+          this.priorityQueuedKeys.delete(key);
           this.queuedGenKeys.delete(key);
           this.fluidSimulator.pruneChunk(chunk.chunkX, chunk.chunkZ);
         }
@@ -1801,7 +1969,21 @@ export class World {
 
     const useWorkers = this.workers.length > 0;
     if (useWorkers) {
-      // Async Web Worker pipeline: dispatch up to 4 generations & 4 meshes per frame with zero main-thread stutter
+      // 1. Always dispatch player/TNT/fluid priority dirty sections first
+      let priorityDispatched = 0;
+      while (this.priorityMeshQueue.length > 0 && priorityDispatched < 4 && this.pendingMeshRequests.size < 16) {
+        const chunk = this.priorityMeshQueue.shift();
+        if (!chunk) break;
+        const key = this.getChunkKey(chunk.chunkX, chunk.chunkZ);
+        this.priorityQueuedKeys.delete(key);
+        if (chunk.isDirty && !chunk.isMeshing && this.chunks.has(key)) {
+          if (this.dispatchChunkMeshWorker(chunk, true)) {
+            priorityDispatched++;
+          }
+        }
+      }
+
+      // 2. Async Web Worker streaming pipeline: dispatch up to 4 generations & 4 background meshes per frame
       let genDispatched = 0;
       while (this.generationQueue.length > 0 && genDispatched < 4 && this.pendingGenRequests.size < 12) {
         const next = this.generationQueue.shift();
@@ -1824,19 +2006,29 @@ export class World {
         const key = this.getChunkKey(chunk.chunkX, chunk.chunkZ);
         this.queuedKeys.delete(key);
         if (chunk.isDirty && !chunk.isMeshing && this.chunks.has(key)) {
-          if (this.dispatchChunkMeshWorker(chunk)) {
+          if (this.dispatchChunkMeshWorker(chunk, false)) {
             meshDispatched++;
           }
         }
       }
 
-      // Mount at most 2 ready worker meshes per frame (nearest first) to avoid GPU upload hitches
+      // Mount ready worker meshes (priority & nearest unmounted first)
       this.flushReadyMeshes(centerCX, centerCZ, 2);
     } else {
       // Synchronous time-budgeted fallback when Workers are unavailable (e.g. Node tests)
       const frameStart = performance.now();
       const maxGenBudgetMs = 2.0;
-      const maxMeshBudgetMs = 2.4;
+      const maxMeshBudgetMs = 2.8;
+
+      while (this.priorityMeshQueue.length > 0 && performance.now() - frameStart < maxMeshBudgetMs) {
+        const chunk = this.priorityMeshQueue.shift();
+        if (!chunk) break;
+        const key = this.getChunkKey(chunk.chunkX, chunk.chunkZ);
+        this.priorityQueuedKeys.delete(key);
+        if (chunk.isDirty && this.chunks.has(key)) {
+          this.rebuildChunkMesh(chunk);
+        }
+      }
 
       while (this.generationQueue.length > 0 && performance.now() - frameStart < maxGenBudgetMs) {
         const next = this.generationQueue.shift();
@@ -1872,18 +2064,28 @@ export class World {
   private flushReadyMeshes(centerCX: number, centerCZ: number, maxUploads: number = 2) {
     if (this.readyMeshQueue.length === 0) return;
 
+    let hasPriority = false;
     if (this.readyMeshQueue.length > 1) {
       this.readyMeshQueue.sort((a, b) => {
-        const aUnmounted = a.chunk.mesh ? 0 : -10000;
-        const bUnmounted = b.chunk.mesh ? 0 : -10000;
+        if (a.priority !== b.priority) return a.priority ? -1 : 1;
+        const aUnmounted = a.chunk.hasMountedMesh() ? 0 : -10000;
+        const bUnmounted = b.chunk.hasMountedMesh() ? 0 : -10000;
         const distA = aUnmounted + (a.chunk.chunkX - centerCX) ** 2 + (a.chunk.chunkZ - centerCZ) ** 2;
         const distB = bUnmounted + (b.chunk.chunkX - centerCX) ** 2 + (b.chunk.chunkZ - centerCZ) ** 2;
         return distA - distB;
       });
     }
+    for (let i = 0; i < this.readyMeshQueue.length; i++) {
+      if (this.readyMeshQueue[i].priority) {
+        hasPriority = true;
+        break;
+      }
+    }
 
-    // Mount backlog briskly during initial spawn, otherwise strictly cap uploads per frame
-    const effectiveLimit = this.readyMeshQueue.length > 14 ? Math.min(4, this.readyMeshQueue.length) : maxUploads;
+    // Mount backlog briskly during initial spawn or priority blasts, otherwise cap uploads per frame
+    const effectiveLimit = (hasPriority || this.readyMeshQueue.length > 14)
+      ? Math.min(4, this.readyMeshQueue.length)
+      : maxUploads;
     let mounted = 0;
 
     while (this.readyMeshQueue.length > 0 && mounted < effectiveLimit) {
@@ -1897,26 +2099,36 @@ export class World {
 
       if (chunk.meshVersion !== entry.meshVersion) {
         chunk.isDirty = true;
-        this.enqueueChunkMesh(chunk);
+        if (entry.priority) {
+          this.enqueuePriorityMesh(chunk);
+        } else {
+          this.enqueueChunkMesh(chunk);
+        }
         continue;
       }
 
-      if (chunk.mesh) this.scene.remove(chunk.mesh);
-      if (chunk.cutoutMesh) this.scene.remove(chunk.cutoutMesh);
-      if (chunk.waterMesh) this.scene.remove(chunk.waterMesh);
-
-      const { solid, cutout, water } = chunk.applyMeshedBuffers(
-        entry.mesh,
-        this.terrainMaterial,
-        this.cutoutMaterial,
-        this.waterMaterial,
-        entry.light,
-        this.cutoutShadows
-      );
-
-      if (solid) this.scene.add(solid);
-      if (cutout) this.scene.add(cutout);
-      if (water) this.scene.add(water);
+      if (entry.sectionsResult) {
+        chunk.applySectionMeshes(
+          entry.sectionsResult,
+          this.terrainMaterial,
+          this.cutoutMaterial,
+          this.waterMaterial,
+          this.scene,
+          entry.light,
+          this.cutoutShadows
+        );
+      } else if (entry.mesh) {
+        chunk.removeAllMeshesFromScene(this.scene);
+        chunk.applyMeshedBuffers(
+          entry.mesh,
+          this.terrainMaterial,
+          this.cutoutMaterial,
+          this.waterMaterial,
+          entry.light,
+          this.cutoutShadows
+        );
+        chunk.addAllMeshesToScene(this.scene);
+      }
       mounted++;
     }
   }
@@ -1989,24 +2201,31 @@ export class World {
   }
 
   public rebuildChunkMesh(chunk: Chunk) {
-    if (chunk.mesh) this.scene.remove(chunk.mesh);
-    if (chunk.cutoutMesh) this.scene.remove(chunk.cutoutMesh);
-    if (chunk.waterMesh) this.scene.remove(chunk.waterMesh);
-
     const neighborData = this.gatherNeighborLightData(chunk.chunkX, chunk.chunkZ);
-    const { solid, cutout, water } = chunk.buildMesh(
-      this.terrainMaterial,
-      this.waterMaterial,
+    if (chunk.isLightDirty) {
+      chunk.computeLighting(neighborData, this.hasSkyLight());
+    }
+    const mask = chunk.dirtySectionsMask || 0xff;
+    const secRes = meshChunkSections(
+      chunk.chunkX,
+      chunk.chunkZ,
+      chunk.data,
+      chunk.light,
+      chunk.biomes,
       neighborData,
+      { smoothLighting: this.smoothLighting, seaLevel: TerrainGenerator.SEA_LEVEL },
+      mask
+    );
+    chunk.applySectionMeshes(
+      secRes,
+      this.terrainMaterial,
       this.cutoutMaterial,
-      this.smoothLighting,
-      this.hasSkyLight(),
+      this.waterMaterial,
+      this.scene,
+      undefined,
       this.cutoutShadows
     );
-
-    if (solid) this.scene.add(solid);
-    if (cutout) this.scene.add(cutout);
-    if (water) this.scene.add(water);
+    this.rebuildCount++;
   }
 
   // Voxel Digital Differential Analyzer (DDA) raycasting
@@ -2165,14 +2384,14 @@ export class World {
     if (this.currentDimension === dim) return;
 
     for (const chunk of this.chunks.values()) {
-      if (chunk.mesh) this.scene.remove(chunk.mesh);
-      if (chunk.cutoutMesh) this.scene.remove(chunk.cutoutMesh);
-      if (chunk.waterMesh) this.scene.remove(chunk.waterMesh);
+      chunk.removeAllMeshesFromScene(this.scene);
     }
 
     this.meshQueue = [];
+    this.priorityMeshQueue = [];
     this.readyMeshQueue = [];
     this.queuedKeys.clear();
+    this.priorityQueuedKeys.clear();
     this.generationQueue = [];
     this.queuedGenKeys.clear();
     this.fluidSimulator.clear();
@@ -2185,9 +2404,7 @@ export class World {
     this.chunks = this.getChunkMapForDimension(dim);
 
     for (const chunk of this.chunks.values()) {
-      if (chunk.mesh) this.scene.add(chunk.mesh);
-      if (chunk.cutoutMesh) this.scene.add(chunk.cutoutMesh);
-      if (chunk.waterMesh) this.scene.add(chunk.waterMesh);
+      chunk.addAllMeshesToScene(this.scene);
     }
 
     if (dim === 'nether') {
@@ -2234,7 +2451,7 @@ export class World {
         : this.generator.generateChunkBiomes(entry.cx, entry.cz);
       const chunk = new Chunk(entry.cx, entry.cz, new Uint8Array(entry.data), biomes);
       chunk.isModified = true;
-      chunk.isDirty = true;
+      chunk.markAllSectionsDirty();
       chunk.isLightDirty = true;
       map.set(key, chunk);
       if (entry.dimension === this.currentDimension) {
@@ -2251,6 +2468,8 @@ export class World {
     this.pendingGenRequests.clear();
     this.pendingMeshRequests.clear();
     this.pendingGenKeys.clear();
+    this.priorityMeshQueue = [];
+    this.priorityQueuedKeys.clear();
     this.readyMeshQueue = [];
     this.invalidateChunkCache();
     this.fluidSimulator.clear();
@@ -2263,9 +2482,7 @@ export class World {
 
     const disposeMap = (map: Map<string, Chunk>) => {
       for (const chunk of map.values()) {
-        if (chunk.mesh) this.scene.remove(chunk.mesh);
-        if (chunk.cutoutMesh) this.scene.remove(chunk.cutoutMesh);
-        if (chunk.waterMesh) this.scene.remove(chunk.waterMesh);
+        chunk.removeAllMeshesFromScene(this.scene);
         chunk.dispose();
       }
       map.clear();
