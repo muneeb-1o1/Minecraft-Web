@@ -169,6 +169,7 @@ export class TradingGUI {
 
       // Trade action button
       const tradeBtn = document.createElement('button');
+      tradeBtn.type = 'button';
       tradeBtn.className = `mc-btn trade-btn ${canAfford ? 'trade-btn-active' : ''}`;
       tradeBtn.innerText = 'TRADE';
       tradeBtn.disabled = !canAfford;

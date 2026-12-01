@@ -18,6 +18,8 @@ export interface GameSettingsCallback {
   setToneMapping: (mode: 'aces' | 'reinhard' | 'off') => void;
   setTargetFps: (fps: number) => void;
   toggleFullscreen: () => void;
+  toggleOrientation?: () => void;
+  setTouchHaptics?: (enabled: boolean) => void;
   toggleGodRays: () => boolean;
   toggleBloom: () => boolean;
   setFogEnabled?: (enabled: boolean) => void;
@@ -56,7 +58,7 @@ export interface PersistedSettingsState {
   touchInvertPitch?: boolean;
   touchTapMode?: 'place' | 'mine';
   touchPinchZoom?: boolean;
-  touchVirtualPadEnabled?: boolean;
+  touchHaptics?: boolean;
 }
 
 const PRESET_ORDER: GraphicsPreset[] = ['fast', 'medium', 'high', 'ultra'];
@@ -83,6 +85,8 @@ export class OptionsManager {
   public gameCallbacks?: GameSettingsCallback;
   public weatherSystem?: WeatherSystem;
   public onSettingsChanged?: () => void;
+  public onToggleOrientation?: () => void;
+  public onToggleHaptics?: (enabled: boolean) => void;
 
   // DOM Elements
   private resolutionSelect: HTMLSelectElement | null;
@@ -95,6 +99,7 @@ export class OptionsManager {
   private renderVal: HTMLElement | null;
   private fpsLimitSelect: HTMLSelectElement | null;
   private toggleFullscreenBtn: HTMLButtonElement | null;
+  private toggleOrientationBtn: HTMLButtonElement | null;
 
   private graphicsPresetBtn: HTMLButtonElement | null;
   private graphicsPresetDesc: HTMLElement | null;
@@ -134,8 +139,7 @@ export class OptionsManager {
   private touchInvertPitchBtn: HTMLButtonElement | null;
   private touchTapModeBtn: HTMLButtonElement | null;
   private touchPinchZoomBtn: HTMLButtonElement | null;
-  private touchVirtualPadBtn: HTMLButtonElement | null;
-  private touchMovementOverlay: HTMLElement | null;
+  private toggleHapticsBtn: HTMLButtonElement | null;
 
   // State
   public currentResolution: string = 'native';
@@ -159,6 +163,7 @@ export class OptionsManager {
   public sfxVolumePercent: number = 100;
   public weatherVolumePercent: number = 80;
   public autoStepEnabled: boolean = true;
+  public orientationLocked: boolean = false;
 
   // Touch State
   public touchMode: TouchControlMode = 'auto';
@@ -167,7 +172,7 @@ export class OptionsManager {
   public touchInvertPitch: boolean = false;
   public touchTapMode: 'place' | 'mine' = 'place';
   public touchPinchZoom: boolean = true;
-  public touchVirtualPadEnabled: boolean = false;
+  public touchHaptics: boolean = true;
 
   constructor(
     player: Player,
@@ -197,6 +202,7 @@ export class OptionsManager {
     this.renderVal = document.getElementById('render-dist-val');
     this.fpsLimitSelect = document.getElementById('fps-limit-select') as HTMLSelectElement | null;
     this.toggleFullscreenBtn = document.getElementById('toggle-fullscreen-btn') as HTMLButtonElement | null;
+    this.toggleOrientationBtn = document.getElementById('toggle-orientation-btn') as HTMLButtonElement | null;
 
     // Graphics & Visuals
     this.graphicsPresetBtn = document.getElementById('graphics-preset-btn') as HTMLButtonElement | null;
@@ -238,8 +244,7 @@ export class OptionsManager {
     this.touchInvertPitchBtn = document.getElementById('touch-invert-pitch-btn') as HTMLButtonElement | null;
     this.touchTapModeBtn = document.getElementById('touch-tap-mode-btn') as HTMLButtonElement | null;
     this.touchPinchZoomBtn = document.getElementById('touch-pinch-zoom-btn') as HTMLButtonElement | null;
-    this.touchVirtualPadBtn = document.getElementById('touch-virtual-pad-btn') as HTMLButtonElement | null;
-    this.touchMovementOverlay = document.getElementById('touch-movement-overlay');
+    this.toggleHapticsBtn = document.getElementById('toggle-haptics-btn') as HTMLButtonElement | null;
 
     this.initEvents();
     this.syncAllUI();
@@ -416,9 +421,32 @@ export class OptionsManager {
     if (this.touchPinchZoomBtn) {
       this.touchPinchZoomBtn.textContent = `Pinch to Zoom: ${this.touchPinchZoom ? 'ON' : 'OFF'}`;
     }
-    if (this.touchVirtualPadBtn) {
-      this.touchVirtualPadBtn.textContent = `Touch D-Pad (Move): ${this.touchVirtualPadEnabled ? 'ON' : 'OFF'}`;
+    if (this.toggleHapticsBtn) {
+      this.toggleHapticsBtn.textContent = `Touch Vibration: ${this.touchHaptics ? 'ON' : 'OFF'}`;
     }
+    if (typeof document !== 'undefined') {
+      this.syncFullscreenState(!!document.fullscreenElement);
+    }
+    this.syncOrientationState(this.orientationLocked);
+  }
+
+  public syncFullscreenState(active: boolean) {
+    if (!this.toggleFullscreenBtn) {
+      this.toggleFullscreenBtn = document.getElementById('toggle-fullscreen-btn') as HTMLButtonElement | null;
+    }
+    if (!this.toggleFullscreenBtn) return;
+    this.toggleFullscreenBtn.classList.toggle('active', active);
+    this.toggleFullscreenBtn.textContent = `Fullscreen: ${active ? 'ON' : 'OFF'}`;
+  }
+
+  public syncOrientationState(locked: boolean) {
+    this.orientationLocked = locked;
+    if (!this.toggleOrientationBtn) {
+      this.toggleOrientationBtn = document.getElementById('toggle-orientation-btn') as HTMLButtonElement | null;
+    }
+    if (!this.toggleOrientationBtn) return;
+    this.toggleOrientationBtn.classList.toggle('active', locked);
+    this.toggleOrientationBtn.textContent = `Orientation Lock: ${locked ? 'Landscape' : 'Auto'}`;
   }
 
   private applyPreset(preset: AnyGraphicsPreset) {
@@ -477,7 +505,7 @@ export class OptionsManager {
       touchInvertPitch: this.touchInvertPitch,
       touchTapMode: this.touchTapMode,
       touchPinchZoom: this.touchPinchZoom,
-      touchVirtualPadEnabled: this.touchVirtualPadEnabled
+      touchHaptics: this.touchHaptics
     };
   }
 
@@ -619,8 +647,12 @@ export class OptionsManager {
       this.touchPinchZoom = state.touchPinchZoom;
       this.player.controls.setTouchPinchZoom(state.touchPinchZoom);
     }
-    if (state.touchVirtualPadEnabled !== undefined) {
-      this.touchVirtualPadEnabled = state.touchVirtualPadEnabled;
+    if (state.touchHaptics !== undefined) {
+      this.touchHaptics = state.touchHaptics;
+      (this.player.controls as unknown as { setTouchHaptics?: (enabled: boolean) => void }).setTouchHaptics?.(
+        state.touchHaptics
+      );
+      this.gameCallbacks?.setTouchHaptics?.(state.touchHaptics);
     }
 
     this.syncAllUI();
@@ -696,9 +728,24 @@ export class OptionsManager {
     // 6. Fullscreen
     this.toggleFullscreenBtn?.addEventListener('click', () => {
       this.gameCallbacks?.toggleFullscreen();
-      const isFull = !!document.fullscreenElement;
-      if (this.toggleFullscreenBtn) {
-        this.toggleFullscreenBtn.textContent = `Fullscreen: ${!isFull ? 'ON' : 'OFF'}`;
+      if (typeof document !== 'undefined') {
+        this.syncFullscreenState(!!document.fullscreenElement);
+      }
+      this.sounds.playClick();
+    });
+
+    if (typeof document !== 'undefined') {
+      document.addEventListener('fullscreenchange', () => {
+        this.syncFullscreenState(!!document.fullscreenElement);
+      });
+    }
+
+    // 6b. Orientation Lock
+    this.toggleOrientationBtn?.addEventListener('click', () => {
+      if (this.onToggleOrientation) {
+        this.onToggleOrientation();
+      } else {
+        this.gameCallbacks?.toggleOrientation?.();
       }
       this.sounds.playClick();
     });
@@ -991,17 +1038,16 @@ export class OptionsManager {
       this.notifyChanged();
     });
 
-    // 26. Virtual Touch D-Pad (legacy optional hook)
-    this.touchVirtualPadBtn?.addEventListener('click', () => {
-      this.touchVirtualPadEnabled = !this.touchVirtualPadEnabled;
-      if (this.touchVirtualPadEnabled) {
-        this.touchMovementOverlay?.classList.remove('hidden');
-        document.body.classList.add('has-touch');
-      } else {
-        this.touchMovementOverlay?.classList.add('hidden');
-      }
-      if (this.touchVirtualPadBtn) {
-        this.touchVirtualPadBtn.textContent = `Touch D-Pad (Move): ${this.touchVirtualPadEnabled ? 'ON' : 'OFF'}`;
+    // 26. Touch Haptics / Vibration Toggle
+    this.toggleHapticsBtn?.addEventListener('click', () => {
+      this.touchHaptics = !this.touchHaptics;
+      (this.player.controls as unknown as { setTouchHaptics?: (enabled: boolean) => void }).setTouchHaptics?.(
+        this.touchHaptics
+      );
+      this.gameCallbacks?.setTouchHaptics?.(this.touchHaptics);
+      this.onToggleHaptics?.(this.touchHaptics);
+      if (this.toggleHapticsBtn) {
+        this.toggleHapticsBtn.textContent = `Touch Vibration: ${this.touchHaptics ? 'ON' : 'OFF'}`;
       }
       this.sounds.playClick();
       this.notifyChanged();
@@ -1040,7 +1086,7 @@ export class OptionsManager {
         touchInvertPitch: false,
         touchTapMode: 'place',
         touchPinchZoom: true,
-        touchVirtualPadEnabled: false
+        touchHaptics: true
       });
       this.notifyChanged();
     });

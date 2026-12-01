@@ -25,6 +25,50 @@ export interface MobDrop {
   count: number;
 }
 
+const _avgSchoolDirScratch = new THREE.Vector3();
+const _centerSchoolPosScratch = new THREE.Vector3();
+const _separateDirScratch = new THREE.Vector3();
+const _diffScratch = new THREE.Vector3();
+
+let _sharedContactShadowGeo: THREE.CircleGeometry | null = null;
+let _sharedContactShadowMat: THREE.MeshBasicMaterial | null = null;
+
+function getSharedContactShadowResources(): {
+  geo: THREE.CircleGeometry;
+  mat: THREE.MeshBasicMaterial;
+} {
+  if (!_sharedContactShadowGeo) {
+    _sharedContactShadowGeo = new THREE.CircleGeometry(0.5, 16);
+    _sharedContactShadowGeo.rotateX(-Math.PI / 2);
+  }
+  if (!_sharedContactShadowMat) {
+    let shadowMap: THREE.CanvasTexture | null = null;
+    if (typeof document !== 'undefined') {
+      const canvas = document.createElement('canvas');
+      canvas.width = 64;
+      canvas.height = 64;
+      const ctx = canvas.getContext('2d');
+      if (ctx) {
+        const grad = ctx.createRadialGradient(32, 32, 4, 32, 32, 31);
+        grad.addColorStop(0, 'rgba(0, 0, 0, 0.42)');
+        grad.addColorStop(0.55, 'rgba(0, 0, 0, 0.18)');
+        grad.addColorStop(1, 'rgba(0, 0, 0, 0)');
+        ctx.fillStyle = grad;
+        ctx.fillRect(0, 0, 64, 64);
+      }
+      shadowMap = new THREE.CanvasTexture(canvas);
+    }
+    _sharedContactShadowMat = new THREE.MeshBasicMaterial({
+      map: shadowMap,
+      color: 0xffffff,
+      transparent: true,
+      opacity: shadowMap ? 0.92 : 0.28,
+      depthWrite: false,
+    });
+  }
+  return { geo: _sharedContactShadowGeo, mat: _sharedContactShadowMat };
+}
+
 // Helper to create pixel-perfect procedural canvas textures for mob body parts
 function createMobTexture(
   width: number,
@@ -697,6 +741,7 @@ export class Mob {
 
   private scene: THREE.Scene;
   private sounds: SoundManager;
+  private contactShadow?: THREE.Mesh;
 
   constructor(id: number, type: MobType, pos: THREE.Vector3, scene: THREE.Scene, sounds: SoundManager) {
     this.id = id;
@@ -828,6 +873,17 @@ export class Mob {
         child.receiveShadow = true;
       }
     });
+    if (!this.isFish && type !== MobType.GHAST) {
+      const { geo, mat } = getSharedContactShadowResources();
+      const shadowMesh = new THREE.Mesh(geo, mat);
+      shadowMesh.scale.set(this.width * 1.15, 1, this.depth * 1.15);
+      shadowMesh.position.set(0, 0.018, 0);
+      shadowMesh.userData.sharedContactShadow = true;
+      shadowMesh.castShadow = false;
+      shadowMesh.receiveShadow = false;
+      this.contactShadow = shadowMesh;
+      this.group.add(shadowMesh);
+    }
     this.group.position.copy(this.position);
     this.scene.add(this.group);
   }
@@ -1713,9 +1769,9 @@ export class Mob {
         this.aiTimer = 2.5 + Math.random() * 3.5;
 
         let schoolCount = 0;
-        const avgSchoolDir = new THREE.Vector3();
-        const centerSchoolPos = new THREE.Vector3();
-        const separateDir = new THREE.Vector3();
+        const avgSchoolDir = _avgSchoolDirScratch.set(0, 0, 0);
+        const centerSchoolPos = _centerSchoolPosScratch.set(0, 0, 0);
+        const separateDir = _separateDirScratch.set(0, 0, 0);
 
         if (allMobs) {
           for (const other of allMobs) {
@@ -1726,7 +1782,8 @@ export class Mob {
               avgSchoolDir.add(other.wanderDir);
               centerSchoolPos.add(other.position);
               if (d < 1.4 && d > 0.01) {
-                separateDir.add(this.position.clone().sub(other.position).divideScalar(d));
+                _diffScratch.subVectors(this.position, other.position).divideScalar(d);
+                separateDir.add(_diffScratch);
               }
             }
           }
@@ -2247,6 +2304,9 @@ export class Mob {
   }
 
   private updateAnimations(dt: number) {
+    if (this.contactShadow) {
+      this.contactShadow.visible = !this.inWater;
+    }
     if (this.isMoving || (!this.onGround && !this.inWater)) {
       this.walkCycle += dt * 8.0;
     } else {
@@ -2331,6 +2391,7 @@ export class Mob {
     const disposedGeos = new Set<THREE.BufferGeometry>();
     this.group.traverse((child) => {
       if ((child as THREE.Mesh).isMesh) {
+        if (child === this.contactShadow || child.userData?.sharedContactShadow) return;
         const mesh = child as THREE.Mesh;
         if (mesh.geometry && !disposedGeos.has(mesh.geometry)) {
           disposedGeos.add(mesh.geometry);
@@ -2343,6 +2404,7 @@ export class Mob {
         }
       }
     });
+    this.contactShadow = undefined;
 
     for (const mat of this.materials) {
       mat.dispose();

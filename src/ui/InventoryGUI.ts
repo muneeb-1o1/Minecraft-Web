@@ -121,7 +121,7 @@ export class InventoryGUI {
       const slot = document.createElement('div');
       slot.className = 'slot';
       slot.dataset.slotIndex = i.toString();
-      slot.addEventListener('mousedown', (e) => {
+      this.dragDrop.bindSlotPress(slot, (e) => {
         this.dragDrop.handleSlotInteraction(
           e,
           () => this.inventory.getSlot(i),
@@ -142,7 +142,7 @@ export class InventoryGUI {
       const slot = document.createElement('div');
       slot.className = 'slot';
       slot.dataset.slotIndex = i.toString();
-      slot.addEventListener('mousedown', (e) => {
+      this.dragDrop.bindSlotPress(slot, (e) => {
         this.dragDrop.handleSlotInteraction(
           e,
           () => this.inventory.getSlot(i),
@@ -161,9 +161,9 @@ export class InventoryGUI {
     const slots2x2 = this.craftGrid2x2El.querySelectorAll('.craft-slot');
     slots2x2.forEach((el, idx) => {
       const slotEl = el as HTMLElement;
-      slotEl.addEventListener('mousedown', (e) => {
+      this.dragDrop.bindSlotPress(slotEl, (e) => {
         this.dragDrop.handleSlotInteraction(
-          e as MouseEvent,
+          e,
           () => this.craftGrid2x2[idx],
           (s) => {
             this.craftGrid2x2[idx] = s;
@@ -180,7 +180,7 @@ export class InventoryGUI {
       this.dragDrop.bindTooltip(slotEl, () => this.craftGrid2x2[idx]);
     });
 
-    this.craftOutput2x2El.addEventListener('mousedown', (e) => {
+    this.dragDrop.bindSlotPress(this.craftOutput2x2El, (e) => {
       this.dragDrop.handleSlotInteraction(
         e,
         () => (!this.isTableMode ? this.craftOutput : null),
@@ -203,9 +203,9 @@ export class InventoryGUI {
     const slots3x3 = this.craftGrid3x3El.querySelectorAll('.craft-slot');
     slots3x3.forEach((el, idx) => {
       const slotEl = el as HTMLElement;
-      slotEl.addEventListener('mousedown', (e) => {
+      this.dragDrop.bindSlotPress(slotEl, (e) => {
         this.dragDrop.handleSlotInteraction(
-          e as MouseEvent,
+          e,
           () => this.craftGrid3x3[idx],
           (s) => {
             this.craftGrid3x3[idx] = s;
@@ -222,7 +222,7 @@ export class InventoryGUI {
       this.dragDrop.bindTooltip(slotEl, () => this.craftGrid3x3[idx]);
     });
 
-    this.craftOutput3x3El.addEventListener('mousedown', (e) => {
+    this.dragDrop.bindSlotPress(this.craftOutput3x3El, (e) => {
       this.dragDrop.handleSlotInteraction(
         e,
         () => (this.isTableMode ? this.craftOutput : null),
@@ -247,10 +247,10 @@ export class InventoryGUI {
     armorEls.forEach((el, idx) => {
       const slotEl = el as HTMLElement;
       const requiredType = slotTypes[idx];
-      slotEl.addEventListener('mousedown', (e) => {
+      this.dragDrop.bindSlotPress(slotEl, (e) => {
         const hadArmor = this.inventory.getArmorSlot(idx);
         this.dragDrop.handleSlotInteraction(
-          e as MouseEvent,
+          e,
           () => this.inventory.getArmorSlot(idx),
           (s) => {
             this.inventory.setArmorSlot(idx, s ? { ...this.dragDrop.cloneStack(s), count: 1 } : null);
@@ -614,19 +614,21 @@ export class InventoryGUI {
       this.dragDrop.renderSlotContent(slot, stack, this.atlas);
       this.dragDrop.bindTooltip(slot, () => stack);
 
-      slot.addEventListener('mousedown', (e) => {
+      this.dragDrop.bindSlotPress(slot, (e) => {
         e.preventDefault();
         this.player.sounds.playClick();
 
         const maxStack = ITEM_DEFS[itemId]?.maxStack || 64;
-        const giveCount = e.button === 2 ? 1 : maxStack;
+        const isSplit = e.button === 2 || this.dragDrop.touchActionMode === 'split';
+        const isQuick = e.shiftKey || this.dragDrop.touchActionMode === 'quick';
+        const giveCount = isSplit ? 1 : maxStack;
         const created: ItemStack = { id: itemId, count: giveCount };
         if (maxDur !== undefined) {
           created.durability = maxDur;
           created.maxDurability = maxDur;
         }
 
-        if (e.shiftKey) {
+        if (isQuick) {
           this.inventory.addItem(
             created.id,
             created.count,
@@ -649,6 +651,98 @@ export class InventoryGUI {
       });
 
       this.creativeCatalogGrid.appendChild(slot);
+    }
+  }
+
+  private getArmorPalette(itemId: number): { main: string; shade: string } {
+    if (
+      itemId === ItemId.DIAMOND_HELMET ||
+      itemId === ItemId.DIAMOND_CHESTPLATE ||
+      itemId === ItemId.DIAMOND_LEGGINGS ||
+      itemId === ItemId.DIAMOND_BOOTS
+    ) {
+      return { main: '#4ce8e0', shade: '#1fa2a8' };
+    }
+    if (
+      itemId === ItemId.GOLDEN_HELMET ||
+      itemId === ItemId.GOLDEN_CHESTPLATE ||
+      itemId === ItemId.GOLDEN_LEGGINGS ||
+      itemId === ItemId.GOLDEN_BOOTS
+    ) {
+      return { main: '#f8d23b', shade: '#b58414' };
+    }
+    if (
+      itemId === ItemId.NETHERITE_HELMET ||
+      itemId === ItemId.NETHERITE_CHESTPLATE ||
+      itemId === ItemId.NETHERITE_LEGGINGS ||
+      itemId === ItemId.NETHERITE_BOOTS
+    ) {
+      return { main: '#524950', shade: '#2f282d' };
+    }
+    if (
+      itemId === ItemId.LEATHER_HELMET ||
+      itemId === ItemId.LEATHER_CHESTPLATE ||
+      itemId === ItemId.LEATHER_LEGGINGS ||
+      itemId === ItemId.LEATHER_BOOTS
+    ) {
+      return { main: '#965a34', shade: '#663a1d' };
+    }
+    return { main: '#d8dfe8', shade: '#8d99a8' };
+  }
+
+  private updatePlayerPaperdoll() {
+    const previewEl = document.getElementById('player-avatar-preview');
+    if (!previewEl) return;
+
+    const partIds = [
+      'paperdoll-helmet',
+      'paperdoll-chestplate',
+      'paperdoll-leggings',
+      'paperdoll-boots'
+    ];
+    let anyEnchanted = false;
+
+    for (let idx = 0; idx < 4; idx++) {
+      const group = document.getElementById(partIds[idx]);
+      if (!group) continue;
+      const armor = this.inventory.getArmorSlot(idx);
+      if (!armor) {
+        group.style.display = 'none';
+        continue;
+      }
+
+      group.style.display = '';
+      const palette = this.getArmorPalette(armor.id);
+      group.querySelectorAll<SVGElement>('[data-armor-tone="main"]').forEach((el) => {
+        el.setAttribute('fill', palette.main);
+      });
+      group.querySelectorAll<SVGElement>('[data-armor-tone="shade"]').forEach((el) => {
+        el.setAttribute('fill', palette.shade);
+      });
+
+      const rich = armor as ItemStack & { enchanted?: boolean; enchantment?: string };
+      const isEnch = Boolean(
+        (rich.enchantments && rich.enchantments.length > 0) ||
+        rich.enchanted ||
+        rich.enchantment
+      );
+      if (isEnch) anyEnchanted = true;
+      group.classList.toggle('paperdoll-enchanted', isEnch);
+    }
+
+    previewEl.classList.toggle('has-enchanted-armor', anyEnchanted);
+
+    const heldEl = document.getElementById('paperdoll-held-item');
+    const heldImg = document.getElementById('paperdoll-held-img') as HTMLImageElement | null;
+    if (heldEl && heldImg) {
+      const held = this.inventory.getSelectedItem();
+      if (held) {
+        heldImg.src = this.atlas.getItemIconDataUrl(held.id);
+        heldImg.alt = getItemName(held.id);
+        heldEl.classList.remove('hidden');
+      } else {
+        heldEl.classList.add('hidden');
+      }
     }
   }
 
@@ -682,11 +776,12 @@ export class InventoryGUI {
       this.dragDrop.renderSlotContent(this.craftOutput3x3El, this.craftOutput, this.atlas);
     }
 
-    // 4. Render armor slots (0: Helmet, 1: Chestplate, 2: Leggings, 3: Boots)
+    // 4. Render armor slots (0: Helmet, 1: Chestplate, 2: Leggings, 3: Boots) & Paperdoll
     const armorEls = document.querySelectorAll('.armor-slot');
     armorEls.forEach((el, idx) => {
       this.dragDrop.renderSlotContent(el as HTMLElement, this.inventory.getArmorSlot(idx), this.atlas);
     });
+    this.updatePlayerPaperdoll();
 
     // 5. Refresh recipe book if open
     if (this.isRecipeBookOpen) {

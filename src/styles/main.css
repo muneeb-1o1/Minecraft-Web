@@ -16,6 +16,7 @@
   --mc-slot-border-light: #ffffff;
   --mc-xp-green: #7fff00;
   --mc-yellow-splash: #ffff55;
+  --slot-size: 36px;
 }
 
 * {
@@ -24,14 +25,24 @@
   padding: 0;
   user-select: none;
   -webkit-user-select: none;
+  -webkit-touch-callout: none;
+  -webkit-tap-highlight-color: transparent;
   font-family: var(--mc-font);
   image-rendering: pixelated;
+}
+
+input,
+textarea {
+  user-select: text;
+  -webkit-user-select: text;
+  -webkit-touch-callout: default;
 }
 
 html, body {
   width: 100%;
   height: 100%;
   overflow: hidden;
+  overscroll-behavior: none;
   background-color: #000;
   color: #fff;
   font-size: 14px;
@@ -42,8 +53,8 @@ html, body {
   position: fixed;
   top: 0;
   left: 0;
-  width: 100vw;
-  height: 100vh;
+  width: 100dvw;
+  height: 100dvh;
   z-index: 1;
   overflow: hidden;
   touch-action: none;
@@ -52,8 +63,8 @@ html, body {
 }
 
 #webgl-canvas {
-  width: 100vw !important;
-  height: 100vh !important;
+  width: 100dvw !important;
+  height: 100dvh !important;
   display: block !important;
   object-fit: fill !important;
   position: absolute !important;
@@ -107,8 +118,8 @@ html, body {
 
 .fps-pill {
   position: fixed;
-  top: 12px;
-  left: 12px;
+  top: calc(12px + env(safe-area-inset-top));
+  left: calc(12px + env(safe-area-inset-left));
   z-index: 40;
   padding: 5px 10px;
   background: rgba(12, 16, 22, 0.72);
@@ -166,7 +177,7 @@ html, body {
 /* Item Name Tooltip popup */
 .item-label {
   position: absolute;
-  bottom: 85px;
+  bottom: calc(85px + env(safe-area-inset-bottom));
   left: 50%;
   transform: translateX(-50%);
   color: #ffffff;
@@ -175,6 +186,7 @@ html, body {
   opacity: 0;
   transition: opacity 0.3s ease;
   pointer-events: none;
+  white-space: nowrap;
 }
 
 .item-label.show {
@@ -184,10 +196,10 @@ html, body {
 /* Status Bars: Health & Hunger */
 #status-bars {
   position: absolute;
-  bottom: 58px;
+  bottom: calc(58px + env(safe-area-inset-bottom));
   left: 50%;
   transform: translateX(-50%);
-  width: 364px;
+  width: min(364px, calc(100dvw - 24px - env(safe-area-inset-left) - env(safe-area-inset-right)));
   display: flex;
   justify-content: space-between;
   align-items: flex-end;
@@ -287,10 +299,10 @@ html, body {
 /* Experience Bar */
 #exp-container {
   position: absolute;
-  bottom: 46px;
+  bottom: calc(46px + env(safe-area-inset-bottom));
   left: 50%;
   transform: translateX(-50%);
-  width: 364px;
+  width: min(364px, calc(100dvw - 24px - env(safe-area-inset-left) - env(safe-area-inset-right)));
   height: 8px;
   background: rgba(16, 18, 22, 0.85);
   border: 1px solid #090b0e;
@@ -330,7 +342,7 @@ html, body {
 
 #held-item-name {
   position: absolute;
-  bottom: 85px;
+  bottom: calc(85px + env(safe-area-inset-bottom));
   left: 50%;
   transform: translateX(-50%);
   pointer-events: none;
@@ -346,7 +358,7 @@ html, body {
 
 .photo-mode-toast {
   position: fixed;
-  bottom: 18px;
+  bottom: calc(18px + env(safe-area-inset-bottom));
   left: 50%;
   transform: translateX(-50%);
   background: rgba(14, 18, 26, 0.78);
@@ -365,7 +377,7 @@ html, body {
 /* Hotbar */
 #hotbar-container {
   position: absolute;
-  bottom: 6px;
+  bottom: calc(6px + env(safe-area-inset-bottom));
   left: 50%;
   transform: translateX(-50%);
   pointer-events: auto;
@@ -393,6 +405,7 @@ html, body {
   justify-content: center;
   position: relative;
   cursor: pointer;
+  touch-action: manipulation;
 }
 
 .hotbar-slot.active {
@@ -403,10 +416,15 @@ html, body {
 }
 
 .slot-icon {
-  width: 30px;
-  height: 30px;
+  width: calc(var(--slot-size) * 0.82);
+  height: calc(var(--slot-size) * 0.82);
   image-rendering: pixelated;
   pointer-events: none;
+}
+
+.hotbar-slot .slot-icon {
+  width: 30px;
+  height: 30px;
 }
 
 .slot-count {
@@ -446,6 +464,7 @@ html, body {
   padding: 10px 18px;
   font-size: 13px;
   cursor: pointer;
+  touch-action: manipulation;
   text-shadow: 2px 2px #0b0e14;
   box-shadow:
     inset -2px -2px 0px rgba(8, 11, 16, 0.85),
@@ -487,6 +506,11 @@ html, body {
   width: 100%;
 }
 
+.mc-btn.active {
+  border-color: rgba(116, 235, 168, 0.85) rgba(24, 64, 42, 0.95) rgba(24, 64, 42, 0.95) rgba(116, 235, 168, 0.85);
+  color: #9effbf;
+}
+
 /* Title Screen */
 .title-screen-container {
   position: absolute;
@@ -499,6 +523,7 @@ html, body {
   align-items: center;
   justify-content: center;
   overflow: hidden;
+  padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
 }
 
 .title-panorama-overlay {
@@ -507,9 +532,67 @@ html, body {
   left: 0;
   width: 100%;
   height: 100%;
-  background: radial-gradient(circle at 50% 42%, rgba(10, 15, 24, 0.25) 0%, rgba(8, 12, 20, 0.62) 100%);
-  backdrop-filter: blur(2px);
+  background:
+    radial-gradient(circle at 50% 42%, rgba(8, 12, 20, 0.14) 0%, rgba(6, 10, 18, 0.56) 100%),
+    linear-gradient(to bottom, rgba(6, 10, 18, 0.25) 0%, transparent 25%, transparent 72%, rgba(6, 10, 18, 0.65) 100%);
   z-index: 1;
+  pointer-events: none;
+}
+
+.title-top-actions {
+  position: fixed;
+  top: calc(14px + env(safe-area-inset-top));
+  right: calc(14px + env(safe-area-inset-right));
+  z-index: 105;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.title-pill-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 7px 11px;
+  font-size: 10px;
+  color: #eef3f9;
+  background: rgba(16, 22, 32, 0.76);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  border: 2px solid rgba(180, 200, 224, 0.45);
+  border-radius: 999px;
+  cursor: pointer;
+  touch-action: manipulation;
+  text-shadow: 1px 1px #000;
+  box-shadow: 0 3px 12px rgba(0, 0, 0, 0.5);
+  transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+
+.title-pill-btn:hover {
+  background: rgba(34, 52, 48, 0.9);
+  border-color: rgba(116, 235, 168, 0.8);
+  color: #ffe885;
+}
+
+.title-pill-btn.active {
+  background: rgba(34, 68, 52, 0.88);
+  border-color: #74eba8;
+  color: #9effbf;
+}
+
+#title-rotate-btn {
+  display: none;
+}
+
+body.touch-device #title-rotate-btn,
+body.has-touch #title-rotate-btn {
+  display: inline-flex;
+}
+
+@media (pointer: coarse), (max-width: 900px) {
+  #title-rotate-btn {
+    display: inline-flex;
+  }
 }
 
 .title-content {
@@ -518,8 +601,12 @@ html, body {
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 32px;
-  padding: 20px;
+  justify-content: center;
+  gap: clamp(14px, 3.2dvh, 32px);
+  padding: 20px 16px 46px;
+  max-width: 100%;
+  max-height: 100%;
+  overflow-y: auto;
 }
 
 .logo-wrapper {
@@ -527,14 +614,16 @@ html, body {
   display: flex;
   flex-direction: column;
   align-items: center;
-  margin-bottom: 14px;
+  max-width: min(94dvw, 680px);
+  margin-bottom: 10px;
   padding-top: 12px;
 }
 
 .minecraft-logo-text {
-  font-size: 54px;
+  font-size: clamp(26px, 7.6vw, 54px);
   font-weight: 700;
-  letter-spacing: 5px;
+  letter-spacing: clamp(2px, 0.8vw, 5px);
+  text-align: center;
   color: #e6ebf2;
   text-shadow:
     0 4px #49525e,
@@ -546,10 +635,10 @@ html, body {
 }
 
 .horizon-edition-badge {
-  margin-top: 14px;
+  margin-top: clamp(8px, 1.8dvh, 14px);
   padding: 5px 14px;
-  font-size: 11px;
-  letter-spacing: 3px;
+  font-size: clamp(9px, 2.4vw, 11px);
+  letter-spacing: clamp(1.5px, 0.5vw, 3px);
   color: #ffd55a;
   background: rgba(16, 20, 28, 0.82);
   border: 2px solid #c9922a;
@@ -562,56 +651,69 @@ html, body {
 
 .splash-text {
   position: absolute;
-  top: -14px;
-  left: calc(100% - 24px);
+  top: -12px;
+  right: -12px;
   color: var(--mc-yellow-splash);
-  font-size: 13px;
+  font-size: clamp(9px, 2.5vw, 13px);
   font-weight: 700;
   text-shadow: 2px 2px #3b3600, 0 0 10px rgba(255, 255, 85, 0.35);
-  transform: rotate(-14deg);
-  transform-origin: left center;
+  transform: rotate(-12deg);
+  transform-origin: center center;
   animation: splashPulse 1.3s infinite alternate ease-in-out;
   white-space: nowrap;
+  max-width: 82dvw;
   pointer-events: none;
   z-index: 3;
 }
 
-@media (max-width: 640px) {
-  .minecraft-logo-text {
-    font-size: 36px;
-    letter-spacing: 3px;
+@media (max-width: 720px) {
+  .logo-wrapper {
+    padding-top: 4px;
+    margin-bottom: 4px;
   }
   .splash-text {
-    top: -16px;
-    right: -8px;
+    position: relative;
+    top: auto;
+    right: auto;
     left: auto;
-    font-size: 11px;
+    margin-top: 10px;
+    transform: rotate(-4deg);
+    animation: splashPulseCompact 1.3s infinite alternate ease-in-out;
+    white-space: normal;
+    text-align: center;
   }
 }
 
 @media (max-height: 520px) {
   .title-content {
-    gap: 14px;
-    padding: 10px 16px 26px;
+    gap: 10px;
+    padding: 10px 16px 34px;
+  }
+  .logo-wrapper {
+    padding-top: 2px;
+    margin-bottom: 2px;
   }
   .minecraft-logo-text {
-    font-size: 42px;
+    font-size: clamp(24px, 6vw, 38px);
     letter-spacing: 3px;
   }
   .horizon-edition-badge {
-    font-size: 10px;
+    font-size: 9px;
     padding: 3px 10px;
     margin-top: 4px;
   }
   .splash-text {
-    top: 22px;
-    right: -4px;
+    position: relative;
+    top: auto;
+    right: auto;
     left: auto;
-    transform: rotate(-6deg);
+    margin-top: 5px;
+    transform: rotate(-3deg);
+    animation: splashPulseCompact 1.3s infinite alternate ease-in-out;
     font-size: 10px;
   }
   .title-buttons {
-    gap: 7px;
+    gap: 6px;
     width: 260px;
   }
   .title-btn {
@@ -619,17 +721,26 @@ html, body {
     font-size: 12px;
   }
   .title-footer {
-    bottom: 6px;
+    bottom: calc(6px + env(safe-area-inset-bottom));
     font-size: 9px;
   }
 }
 
 @keyframes splashPulse {
   0% {
-    transform: rotate(-16deg) scale(0.95);
+    transform: rotate(-12deg) scale(0.95);
   }
   100% {
-    transform: rotate(-16deg) scale(1.06);
+    transform: rotate(-12deg) scale(1.05);
+  }
+}
+
+@keyframes splashPulseCompact {
+  0% {
+    transform: rotate(-4deg) scale(0.96);
+  }
+  100% {
+    transform: rotate(-4deg) scale(1.04);
   }
 }
 
@@ -638,7 +749,7 @@ html, body {
   flex-direction: column;
   gap: 12px;
   width: 320px;
-  max-width: 88vw;
+  max-width: 88dvw;
 }
 
 .title-btn {
@@ -649,15 +760,25 @@ html, body {
 
 .title-footer {
   position: fixed;
-  bottom: 12px;
-  left: 16px;
-  right: 16px;
+  bottom: calc(10px + env(safe-area-inset-bottom));
+  left: calc(16px + env(safe-area-inset-left));
+  right: calc(16px + env(safe-area-inset-right));
   display: flex;
+  flex-wrap: wrap;
   justify-content: space-between;
-  font-size: 11px;
+  gap: 6px 14px;
+  font-size: 10px;
   color: #c2cad4;
   text-shadow: 1px 1px #000;
   pointer-events: none;
+}
+
+@media (max-width: 540px) {
+  .title-footer {
+    justify-content: center;
+    text-align: center;
+    font-size: 9px;
+  }
 }
 
 /* Modals & Dialogs */
@@ -672,26 +793,37 @@ html, body {
   display: flex;
   align-items: center;
   justify-content: center;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding:
+    calc(10px + env(safe-area-inset-top))
+    calc(10px + env(safe-area-inset-right))
+    calc(10px + env(safe-area-inset-bottom))
+    calc(10px + env(safe-area-inset-left));
 }
 
 .menu-dialog {
   background: #2b2b2b;
   border: 4px solid #1a1a1a;
   box-shadow: inset 2px 2px 0 #555, inset -2px -2px 0 #111, 0 8px 32px rgba(0,0,0,0.8);
-  padding: 24px;
+  padding: 20px;
   width: 440px;
-  max-width: 90vw;
+  max-width: calc(100dvw - 20px - env(safe-area-inset-left) - env(safe-area-inset-right));
+  max-height: calc(100dvh - 20px - env(safe-area-inset-top) - env(safe-area-inset-bottom));
+  overflow-y: auto;
+  overscroll-behavior: contain;
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 16px;
+  gap: 14px;
 }
 
 .menu-title {
   font-size: 18px;
   color: #fff;
   text-shadow: 2px 2px #000;
-  margin-bottom: 8px;
+  margin-bottom: 4px;
+  flex-shrink: 0;
 }
 
 .menu-button-group {
@@ -701,13 +833,44 @@ html, body {
   width: 100%;
 }
 
+.pause-utility-row {
+  display: flex;
+  gap: 8px;
+  width: 100%;
+}
+
+.pause-utility-row .mc-btn {
+  flex: 1;
+  padding: 9px 8px;
+  font-size: 11px;
+}
+
+@media (max-height: 520px) {
+  .menu-dialog {
+    padding: 12px 16px;
+    gap: 8px;
+  }
+  .menu-title {
+    font-size: 15px;
+    margin-bottom: 2px;
+  }
+  .menu-button-group {
+    gap: 6px;
+  }
+  .menu-button-group .mc-btn {
+    padding: 7px 10px;
+    font-size: 11px;
+  }
+}
+
 /* Options dialog */
 .options-dialog {
   max-width: 680px;
-  width: 92%;
-  max-height: 86vh;
+  width: 94%;
+  max-height: calc(100dvh - 20px - env(safe-area-inset-top) - env(safe-area-inset-bottom));
   display: flex;
   flex-direction: column;
+  overflow: hidden;
 }
 
 .options-sections-container {
@@ -715,10 +878,12 @@ html, body {
   flex-direction: column;
   gap: 12px;
   width: 100%;
-  max-height: 64vh;
+  flex: 1;
+  min-height: 0;
   overflow-y: auto;
+  overscroll-behavior: contain;
   padding-right: 6px;
-  margin-bottom: 10px;
+  margin-bottom: 6px;
 }
 
 .options-primary-grid {
@@ -860,14 +1025,16 @@ html, body {
   flex-direction: column;
   gap: 8px;
   width: 100%;
-  max-height: 50vh;
+  max-height: min(50dvh, 360px);
   overflow-y: auto;
+  overscroll-behavior: contain;
   font-size: 11px;
 }
 
 .control-item {
   display: flex;
   justify-content: space-between;
+  gap: 10px;
   padding: 6px 8px;
   background: #1e1e1e;
   border-bottom: 1px solid #333;
@@ -880,6 +1047,7 @@ html, body {
 
 .control-item span:last-child {
   color: #ddd;
+  text-align: right;
 }
 
 /* World Select */
@@ -887,6 +1055,7 @@ html, body {
   width: 100%;
   max-height: 200px;
   overflow-y: auto;
+  overscroll-behavior: contain;
   display: flex;
   flex-direction: column;
   gap: 6px;
@@ -939,13 +1108,14 @@ html, body {
 
 .world-select-actions, .create-world-actions {
   display: flex;
+  flex-wrap: wrap;
   gap: 10px;
   width: 100%;
   margin-top: 8px;
 }
 
 .world-select-actions .mc-btn, .create-world-actions .mc-btn {
-  flex: 1;
+  flex: 1 1 120px;
 }
 
 .create-world-form {
@@ -961,14 +1131,41 @@ html, body {
   margin-top: 4px;
 }
 
+@media (max-width: 600px) {
+  .control-item {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 4px;
+  }
+  .control-item span:last-child {
+    text-align: left;
+  }
+  .world-item {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .world-item-meta {
+    justify-content: space-between;
+  }
+  .world-select-actions,
+  .create-world-actions {
+    flex-direction: column;
+  }
+  .world-select-actions .mc-btn,
+  .create-world-actions .mc-btn {
+    flex: none;
+    width: 100%;
+  }
+}
+
 /* Inventory Window GUI */
 .inventory-layout-wrapper {
   display: flex;
   align-items: stretch;
   justify-content: center;
   gap: 12px;
-  max-width: 96vw;
-  max-height: 92vh;
+  max-width: calc(100dvw - 16px - env(safe-area-inset-left) - env(safe-area-inset-right));
+  max-height: calc(100dvh - 16px - env(safe-area-inset-top) - env(safe-area-inset-bottom));
 }
 
 .minecraft-window {
@@ -980,8 +1177,12 @@ html, body {
   color: #3f3f3f;
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 10px;
   position: relative;
+  max-width: calc(100dvw - 16px - env(safe-area-inset-left) - env(safe-area-inset-right));
+  max-height: calc(100dvh - 16px - env(safe-area-inset-top) - env(safe-area-inset-bottom));
+  overflow-y: auto;
+  overscroll-behavior: contain;
 }
 
 .window-header {
@@ -990,6 +1191,7 @@ html, body {
   align-items: center;
   font-size: 13px;
   font-weight: bold;
+  flex-shrink: 0;
 }
 
 .window-header-actions {
@@ -1007,6 +1209,7 @@ html, body {
   width: 248px;
   max-height: 520px;
   overflow: hidden;
+  flex-shrink: 0;
 }
 
 .recipe-book-list {
@@ -1014,6 +1217,7 @@ html, body {
   flex-direction: column;
   gap: 6px;
   overflow-y: auto;
+  overscroll-behavior: contain;
   max-height: 440px;
   padding: 4px;
   background: #8b8b8b;
@@ -1032,6 +1236,7 @@ html, body {
   color: #ffffff;
   font-size: 10px;
   cursor: pointer;
+  touch-action: manipulation;
   text-shadow: 1px 1px #000;
 }
 
@@ -1082,10 +1287,11 @@ html, body {
 
 .creative-catalog-grid {
   display: grid;
-  grid-template-columns: repeat(9, 36px);
+  grid-template-columns: repeat(9, var(--slot-size));
   gap: 4px;
   max-height: 152px;
   overflow-y: auto;
+  overscroll-behavior: contain;
   background: #8b8b8b;
   padding: 4px;
   border: 2px solid;
@@ -1098,27 +1304,29 @@ html, body {
   font-size: 18px;
   font-weight: bold;
   cursor: pointer;
+  touch-action: manipulation;
   color: #3f3f3f;
+  padding: 2px 6px;
 }
 
 .crafting-section {
   display: flex;
-  gap: 20px;
+  gap: 18px;
   align-items: center;
   justify-content: center;
-  padding: 8px 0;
+  padding: 4px 0;
 }
 
 .player-avatar-box {
   display: flex;
   gap: 8px;
   align-items: center;
-  margin-right: 18px;
+  margin-right: 10px;
 }
 
 .player-avatar-preview {
-  width: 56px;
-  height: 156px;
+  width: 58px;
+  height: 148px;
   background: #080808;
   border: 2px solid;
   border-color: #373737 #ffffff #ffffff #373737;
@@ -1126,12 +1334,44 @@ html, body {
   align-items: center;
   justify-content: center;
   position: relative;
+  overflow: hidden;
+}
+
+.paperdoll-svg {
+  image-rendering: pixelated;
+  filter: drop-shadow(0 2px 4px rgba(0, 0, 0, 0.6));
+}
+
+.player-avatar-preview.has-enchanted-armor {
+  box-shadow: inset 0 0 12px rgba(187, 134, 252, 0.5);
+}
+
+.paperdoll-enchanted {
+  filter: drop-shadow(0 0 2px rgba(210, 120, 255, 0.85));
+}
+
+.paperdoll-held-item {
+  position: absolute;
+  right: 2px;
+  top: 66px;
+  width: 18px;
+  height: 18px;
+  pointer-events: none;
+  transform: rotate(-18deg);
+  filter: drop-shadow(1px 1px 0 #000);
+}
+
+.paperdoll-held-item img {
+  width: 100%;
+  height: 100%;
+  display: block;
+  image-rendering: pixelated;
 }
 
 .crafting-area {
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: 10px;
 }
 
 .crafting-grid {
@@ -1144,29 +1384,29 @@ html, body {
 }
 
 .grid-2x2 {
-  grid-template-columns: repeat(2, 36px);
-  grid-template-rows: repeat(2, 36px);
+  grid-template-columns: repeat(2, var(--slot-size));
+  grid-template-rows: repeat(2, var(--slot-size));
 }
 
 .grid-3x3 {
-  grid-template-columns: repeat(3, 36px);
-  grid-template-rows: repeat(3, 36px);
+  grid-template-columns: repeat(3, var(--slot-size));
+  grid-template-rows: repeat(3, var(--slot-size));
 }
 
 .craft-arrow {
-  font-size: 24px;
+  font-size: 22px;
   font-weight: bold;
   color: #373737;
 }
 
 .craft-output-slot {
-  width: 44px;
-  height: 44px;
+  width: calc(var(--slot-size) + 6px);
+  height: calc(var(--slot-size) + 6px);
 }
 
 .slots-grid {
   display: grid;
-  grid-template-columns: repeat(9, 36px);
+  grid-template-columns: repeat(9, var(--slot-size));
   gap: 4px;
   background: #8b8b8b;
   padding: 4px;
@@ -1175,8 +1415,8 @@ html, body {
 }
 
 .slot {
-  width: 36px;
-  height: 36px;
+  width: var(--slot-size);
+  height: var(--slot-size);
   background: #8b8b8b;
   border: 2px solid;
   border-color: #373737 #ffffff #ffffff #373737;
@@ -1185,16 +1425,66 @@ html, body {
   justify-content: center;
   position: relative;
   cursor: pointer;
+  touch-action: manipulation;
 }
 
 .slot:hover {
   background: #a0a0a0;
 }
 
+.slot.touch-source-slot {
+  box-shadow: inset 0 0 0 2px #55ff99, 0 0 8px rgba(85, 255, 153, 0.75);
+  background: #7ca88c;
+}
+
+/* Touch Action Mode Switch Bar */
+.touch-action-mode-bar {
+  display: none;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 4px;
+  background: #a8a8a8;
+  border: 2px solid;
+  border-color: #373737 #ffffff #ffffff #373737;
+}
+
+body.has-touch .touch-action-mode-bar,
+body.touch-device .touch-action-mode-bar {
+  display: flex;
+}
+
+@media (pointer: coarse), (max-width: 900px) and (max-height: 900px) {
+  .touch-action-mode-bar {
+    display: flex;
+  }
+}
+
+.touch-mode-pill {
+  flex: 1;
+  padding: 6px 8px;
+  font-size: 9px;
+  color: #eef3f9;
+  background: rgba(24, 30, 40, 0.85);
+  border: 2px solid;
+  border-color: #7c8594 #1a1f28 #1a1f28 #7c8594;
+  cursor: pointer;
+  touch-action: manipulation;
+  text-shadow: 1px 1px #000;
+  text-align: center;
+}
+
+.touch-mode-pill.active {
+  background: #2e7d47;
+  border-color: #74eba8 #153c21 #153c21 #74eba8;
+  color: #ffffff;
+  box-shadow: inset 0 0 6px rgba(120, 255, 165, 0.35);
+}
+
 .inventory-title {
   font-size: 11px;
   color: #3f3f3f;
-  margin-top: 4px;
+  margin-top: 2px;
 }
 
 /* Floating Dragged Item */
@@ -1202,8 +1492,8 @@ html, body {
   position: fixed;
   pointer-events: none;
   z-index: 1000;
-  width: 36px;
-  height: 36px;
+  width: var(--slot-size);
+  height: var(--slot-size);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -1213,11 +1503,12 @@ html, body {
 /* F3 Debug Screen */
 #debug-screen {
   position: absolute;
-  top: 10px;
-  left: 10px;
-  right: 10px;
+  top: calc(10px + env(safe-area-inset-top));
+  left: calc(10px + env(safe-area-inset-left));
+  right: calc(10px + env(safe-area-inset-right));
   display: flex;
   justify-content: space-between;
+  gap: 8px;
   pointer-events: none;
   z-index: 20;
   font-size: 11px;
@@ -1235,10 +1526,10 @@ html, body {
 /* Chat Screen */
 #chat-container {
   position: absolute;
-  bottom: 80px;
-  left: 16px;
+  bottom: calc(80px + env(safe-area-inset-bottom));
+  left: calc(16px + env(safe-area-inset-left));
   width: 480px;
-  max-width: calc(100% - 32px);
+  max-width: calc(100dvw - 32px - env(safe-area-inset-left) - env(safe-area-inset-right));
   z-index: 30;
   display: flex;
   flex-direction: column;
@@ -2040,13 +2331,13 @@ body.has-touch #hud:not(.hidden):not(.hud-hidden) .touch-movement-overlay {
   transform: scale(0.92);
 }
 
-/* Touch Corner Action Buttons (Chat, Pause, Perspective, Inventory) */
+/* Touch Corner Action Buttons (Fullscreen, Rotate, Chat, Perspective, Inventory, Pause) */
 .touch-corner-actions {
   position: fixed;
-  top: 14px;
-  right: 14px;
+  top: calc(10px + env(safe-area-inset-top));
+  right: calc(10px + env(safe-area-inset-right));
   display: none;
-  gap: 8px;
+  gap: 7px;
   z-index: 45;
   pointer-events: auto;
 }
@@ -2056,9 +2347,9 @@ body.has-touch #hud:not(.hidden):not(.hud-hidden) .touch-corner-actions {
 }
 
 .touch-corner-btn {
-  width: 42px;
-  height: 42px;
-  background: rgba(18, 22, 30, 0.62);
+  width: 40px;
+  height: 40px;
+  background: rgba(18, 22, 30, 0.64);
   backdrop-filter: blur(8px);
   -webkit-backdrop-filter: blur(8px);
   border: 2px solid rgba(255, 255, 255, 0.35);
@@ -2073,7 +2364,7 @@ body.has-touch #hud:not(.hidden):not(.hud-hidden) .touch-corner-actions {
   user-select: none;
   -webkit-user-select: none;
   box-shadow: 0 2px 10px rgba(0, 0, 0, 0.55);
-  transition: background 0.15s, border-color 0.15s;
+  transition: background 0.15s, border-color 0.15s, box-shadow 0.15s;
 }
 
 .touch-corner-btn:active {
@@ -2081,9 +2372,70 @@ body.has-touch #hud:not(.hidden):not(.hud-hidden) .touch-corner-actions {
   border-color: #ffffff;
 }
 
+.touch-corner-btn.active {
+  background: rgba(56, 132, 245, 0.42);
+  border-color: #93c5fd;
+  box-shadow: 0 0 12px rgba(96, 165, 250, 0.45);
+}
+
+/* Left & Right Thumb Clusters + Floating Pill Toggles (RUN / DROP) */
+.touch-left-cluster,
+.touch-right-cluster {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  pointer-events: none;
+}
+
+.touch-left-cluster {
+  align-items: flex-start;
+}
+
+.touch-right-cluster {
+  align-items: flex-end;
+}
+
+.touch-pill-btn {
+  min-width: 60px;
+  height: 28px;
+  padding: 0 12px;
+  border-radius: 999px;
+  background: rgba(18, 22, 30, 0.68);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  border: 2px solid rgba(255, 255, 255, 0.34);
+  color: #f1f5f9;
+  font-family: inherit;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  text-shadow: 1px 1px 0 rgba(0, 0, 0, 0.85);
+  box-shadow: 0 3px 10px rgba(0, 0, 0, 0.48);
+  cursor: pointer;
+  pointer-events: auto;
+  touch-action: manipulation;
+  user-select: none;
+  -webkit-user-select: none;
+  transition: background 0.14s, border-color 0.14s, box-shadow 0.14s, transform 0.08s;
+}
+
+.touch-pill-btn:active {
+  background: rgba(255, 255, 255, 0.28);
+  border-color: #ffffff;
+  transform: scale(0.94);
+}
+
+.touch-sprint-btn.active {
+  background: rgba(46, 184, 108, 0.42);
+  border-color: #86efac;
+  color: #ffffff;
+  box-shadow: 0 0 12px rgba(74, 222, 128, 0.5);
+}
+
 @media (max-width: 760px) {
   body.has-touch #hotbar-container {
-    bottom: 8px;
+    bottom: calc(8px + env(safe-area-inset-bottom));
   }
   body.has-touch .hotbar-slot {
     width: 32px;
@@ -2095,35 +2447,208 @@ body.has-touch #hud:not(.hidden):not(.hud-hidden) .touch-corner-actions {
   }
   body.has-touch #status-bars,
   body.has-touch #exp-container {
-    width: 300px;
+    width: min(306px, calc(100dvw - 24px));
   }
   body.has-touch #exp-container {
-    bottom: 44px;
+    bottom: calc(44px + env(safe-area-inset-bottom));
   }
   body.has-touch #status-bars {
-    bottom: 56px;
+    bottom: calc(56px + env(safe-area-inset-bottom));
   }
   body.has-touch .touch-movement-overlay {
-    bottom: 62px;
-    left: 12px;
-    right: 12px;
+    bottom: calc(62px + env(safe-area-inset-bottom));
+    left: max(12px, env(safe-area-inset-left));
+    right: max(12px, env(safe-area-inset-right));
   }
   body.has-touch .touch-joystick-zone {
-    width: 112px;
-    height: 112px;
+    width: 110px;
+    height: 110px;
   }
   body.has-touch .touch-joystick-knob {
-    width: 46px;
-    height: 46px;
+    width: 44px;
+    height: 44px;
   }
   body.has-touch .touch-action-pad {
-    grid-template-columns: repeat(2, 52px);
-    grid-template-rows: repeat(2, 52px);
-    gap: 8px;
+    grid-template-columns: repeat(2, 50px);
+    grid-template-rows: repeat(2, 50px);
+    gap: 7px;
   }
   body.has-touch .touch-pad-btn {
-    width: 52px;
-    height: 52px;
+    width: 50px;
+    height: 50px;
+  }
+}
+
+/* Hide touch overlays cleanly whenever a container or modal menu is open */
+body:has(.screen-modal:not(.hidden)) .touch-movement-overlay,
+body:has(.screen-modal:not(.hidden)) .touch-corner-actions {
+  opacity: 0;
+  pointer-events: none;
+}
+
+/* Portrait Phone Layout (e.g., 390x844): lift thumb clusters cleanly above status bars & stack container GUIs */
+@media (orientation: portrait) and (max-width: 600px) {
+  body.has-touch .touch-corner-actions {
+    gap: 5px;
+  }
+  body.has-touch .touch-corner-btn {
+    width: 34px;
+    height: 34px;
+    border-radius: 7px;
+  }
+  body.has-touch .touch-movement-overlay {
+    bottom: calc(98px + env(safe-area-inset-bottom));
+    left: max(10px, env(safe-area-inset-left));
+    right: max(10px, env(safe-area-inset-right));
+  }
+  body.has-touch .touch-joystick-zone {
+    width: 106px;
+    height: 106px;
+  }
+  body.has-touch .touch-joystick-knob {
+    width: 42px;
+    height: 42px;
+  }
+  body.has-touch .touch-action-pad {
+    grid-template-columns: repeat(2, 48px);
+    grid-template-rows: repeat(2, 48px);
+    gap: 7px;
+  }
+  body.has-touch .touch-pad-btn {
+    width: 48px;
+    height: 48px;
+    font-size: 9px;
+  }
+
+  .inventory-layout-wrapper {
+    flex-direction: column;
+    align-items: center;
+    justify-content: flex-start;
+    overflow-y: auto;
+    gap: 8px;
+    padding: 4px 0;
+  }
+  .minecraft-window {
+    --slot-size: 28px;
+    max-width: calc(100dvw - 16px - env(safe-area-inset-left) - env(safe-area-inset-right));
+    max-height: calc(100dvh - 16px - env(safe-area-inset-top) - env(safe-area-inset-bottom));
+    overflow-y: auto;
+    padding: 10px;
+  }
+  .recipe-book-panel {
+    order: 2;
+    width: min(368px, calc(100dvw - 16px - env(safe-area-inset-left) - env(safe-area-inset-right)));
+    max-height: 205px;
+    flex-shrink: 0;
+  }
+  .recipe-book-list {
+    max-height: 145px;
+  }
+  .furnace-window,
+  .chest-window,
+  .enchanting-window,
+  .trading-window {
+    width: min(368px, calc(100dvw - 16px - env(safe-area-inset-left) - env(safe-area-inset-right)));
+  }
+  .furnace-body {
+    gap: 12px;
+    padding: 10px 0;
+  }
+  .chest-grid {
+    grid-template-rows: repeat(3, var(--slot-size));
+  }
+  .enchanting-body {
+    flex-direction: column;
+    gap: 10px;
+    padding: 8px;
+  }
+  .trade-row {
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: 6px;
+    padding: 6px 8px;
+  }
+}
+
+/* Compact Mobile Landscape Layout (e.g., 844x390): wide horizontal clearance around centered hotbar */
+@media (orientation: landscape) and (max-height: 520px) {
+  .title-top-actions {
+    top: calc(8px + env(safe-area-inset-top));
+    right: calc(10px + env(safe-area-inset-right));
+    gap: 6px;
+  }
+  .title-pill-btn {
+    padding: 5px 10px;
+    font-size: 10px;
+  }
+  .minecraft-logo-text {
+    font-size: clamp(22px, 4.8vw, 31px);
+  }
+  body.has-touch .touch-corner-actions {
+    top: calc(8px + env(safe-area-inset-top));
+    right: calc(10px + env(safe-area-inset-right));
+    gap: 6px;
+  }
+  body.has-touch .touch-corner-btn {
+    width: 36px;
+    height: 36px;
+  }
+  body.has-touch #hotbar-container {
+    bottom: calc(6px + env(safe-area-inset-bottom));
+  }
+  body.has-touch .hotbar-slot {
+    width: 32px;
+    height: 32px;
+  }
+  body.has-touch .slot-icon {
+    width: 24px;
+    height: 24px;
+  }
+  body.has-touch #exp-container {
+    bottom: calc(42px + env(safe-area-inset-bottom));
+    width: 300px;
+  }
+  body.has-touch #status-bars {
+    bottom: calc(54px + env(safe-area-inset-bottom));
+    width: 300px;
+  }
+  body.has-touch .touch-movement-overlay {
+    bottom: calc(10px + env(safe-area-inset-bottom));
+    left: max(14px, env(safe-area-inset-left));
+    right: max(14px, env(safe-area-inset-right));
+  }
+  body.has-touch .touch-joystick-zone {
+    width: 102px;
+    height: 102px;
+  }
+  body.has-touch .touch-joystick-knob {
+    width: 42px;
+    height: 42px;
+  }
+  body.has-touch .touch-action-pad {
+    grid-template-columns: repeat(2, 48px);
+    grid-template-rows: repeat(2, 48px);
+    gap: 6px;
+  }
+  body.has-touch .touch-pad-btn {
+    width: 48px;
+    height: 48px;
+    font-size: 9px;
+  }
+
+  .inventory-layout-wrapper {
+    max-height: calc(100dvh - 12px - env(safe-area-inset-top) - env(safe-area-inset-bottom));
+    align-items: flex-start;
+    overflow-y: auto;
+  }
+  .minecraft-window {
+    --slot-size: 30px;
+    max-height: calc(100dvh - 14px - env(safe-area-inset-top) - env(safe-area-inset-bottom));
+    overflow-y: auto;
+    padding: 10px;
+  }
+  .chest-grid {
+    grid-template-rows: repeat(3, var(--slot-size));
   }
 }
 

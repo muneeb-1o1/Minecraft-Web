@@ -93,10 +93,28 @@ export class ParticleEmitterSystem {
 
   private scanTimer: number = 0;
   private scanSliceIndex: number = 0;
+  private biomeCheckTimer: number = 0;
+  private cachedBiome: BiomeType = BiomeType.PLAINS;
+  private prevActiveCount: number = 0;
   private heldTorchTimer: number = 0;
   private ambientTimer: number = 0;
   private fireflyTimer: number = 0;
   private elapsedSeconds: number = 0;
+
+  public spawnSprintDust(x: number, y: number, z: number, vx: number, vy: number, vz: number) {
+    this.allocateParticle(
+      KIND_DUST,
+      x, y, z,
+      vx, vy, vz,
+      0.35 + Math.random() * 0.15,
+      0.065 * (0.8 + Math.random() * 0.4),
+      0.025,
+      0xffffff,
+      2.0,
+      0.04,
+      0
+    );
+  }
 
   // Reusable scratch math objects (zero allocations per frame)
   private dummyMatrix: THREE.Matrix4 = new THREE.Matrix4();
@@ -563,8 +581,13 @@ export class ParticleEmitterSystem {
         this.scanAroundPlayer(playerPos, world, 8, true);
       }
 
-      // Check biome for Cherry Blossom petals & dusk/night fireflies
-      const biome = world.generator.getBiome(Math.floor(playerPos.x), Math.floor(playerPos.z));
+      // Check biome (cached every 0.35s) for Cherry Blossom petals & dusk/night fireflies
+      this.biomeCheckTimer -= dt;
+      if (this.biomeCheckTimer <= 0) {
+        this.biomeCheckTimer = 0.35;
+        this.cachedBiome = world.generator.getBiome(Math.floor(playerPos.x), Math.floor(playerPos.z));
+      }
+      const biome = this.cachedBiome;
       if (this.isCherryGroveOrBlossomBiome(biome)) {
         this.ambientTimer += dt;
         if (this.ambientTimer >= 0.08) {
@@ -606,8 +629,7 @@ export class ParticleEmitterSystem {
         this.heldTorchTimer = 0;
         this.tempRight.set(-playerLookDir.z, 0, playerLookDir.x).normalize();
         this.tempVec
-          .copy(playerPos)
-          .add(new THREE.Vector3(0, 1.25, 0))
+          .set(playerPos.x, playerPos.y + 1.25, playerPos.z)
           .addScaledVector(playerLookDir, 0.45)
           .addScaledVector(this.tempRight, 0.32);
 
@@ -705,10 +727,13 @@ export class ParticleEmitterSystem {
       this.instancedMesh.setColorAt(i, this.dummyColor);
     }
 
-    this.instancedMesh.count = this.activeCount;
-    this.instancedMesh.instanceMatrix.needsUpdate = true;
-    if (this.instancedMesh.instanceColor) {
-      this.instancedMesh.instanceColor.needsUpdate = true;
+    if (this.activeCount > 0 || this.prevActiveCount > 0) {
+      this.instancedMesh.count = this.activeCount;
+      this.instancedMesh.instanceMatrix.needsUpdate = true;
+      if (this.instancedMesh.instanceColor) {
+        this.instancedMesh.instanceColor.needsUpdate = true;
+      }
+      this.prevActiveCount = this.activeCount;
     }
   }
 

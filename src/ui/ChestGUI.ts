@@ -64,7 +64,7 @@ export class ChestGUI {
       const slot = document.createElement('div');
       slot.className = 'slot';
       slot.dataset.slotIndex = i.toString();
-      slot.addEventListener('mousedown', (e) => {
+      this.dragDrop.bindSlotPress(slot, (e) => {
         const chest = this.getActiveChest();
         if (!chest) return;
         this.dragDrop.handleSlotInteraction(
@@ -92,7 +92,7 @@ export class ChestGUI {
       const slot = document.createElement('div');
       slot.className = 'slot';
       slot.dataset.slotIndex = i.toString();
-      slot.addEventListener('mousedown', (e) => {
+      this.dragDrop.bindSlotPress(slot, (e) => {
         this.dragDrop.handleSlotInteraction(
           e,
           () => this.inventory.getSlot(i),
@@ -113,7 +113,7 @@ export class ChestGUI {
       const slot = document.createElement('div');
       slot.className = 'slot';
       slot.dataset.slotIndex = i.toString();
-      slot.addEventListener('mousedown', (e) => {
+      this.dragDrop.bindSlotPress(slot, (e) => {
         this.dragDrop.handleSlotInteraction(
           e,
           () => this.inventory.getSlot(i),

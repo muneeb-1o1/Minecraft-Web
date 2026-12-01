@@ -112,6 +112,13 @@ class Game {
   private titleCenter: THREE.Vector3 = new THREE.Vector3(0, 62, 0);
   private fogSkyScratch: THREE.Color = new THREE.Color();
   private fogTargetScratch: THREE.Color = new THREE.Color();
+  private ripplePosScratch: THREE.Vector3 = new THREE.Vector3();
+  private lastAtmosPx: number = Number.NaN;
+  private lastAtmosPz: number = Number.NaN;
+  private cachedSurfaceY: number = 62;
+  private lastBiomeBlockX: number = Number.NaN;
+  private lastBiomeBlockZ: number = Number.NaN;
+  private cachedAtmosBiome: BiomeType = BiomeType.PLAINS;
 
   constructor() {
     this.canvas = document.getElementById('webgl-canvas') as HTMLCanvasElement;
@@ -255,12 +262,51 @@ class Game {
     }
   }
 
-  public toggleFullscreen() {
-    if (!document.fullscreenElement) {
-      document.documentElement.requestFullscreen().catch(() => {});
-    } else {
-      document.exitFullscreen().catch(() => {});
+  public showSystemToast(message: string) {
+    if (this.player) {
+      this.player.showToast(message);
+      return;
     }
+    if (typeof document === 'undefined') return;
+    let el = document.getElementById('camera-toast');
+    if (!el) {
+      el = document.createElement('div');
+      el.id = 'camera-toast';
+      document.body.appendChild(el);
+    }
+    el.textContent = message;
+    el.classList.add('visible');
+    window.setTimeout(() => {
+      el?.classList.remove('visible');
+    }, 2600);
+  }
+
+  private syncFullscreenUI(active: boolean) {
+    this.mainMenu?.syncFullscreenState(active);
+    this.pauseMenu?.syncFullscreenState(active);
+    this.options?.syncFullscreenState(active);
+    this.hud?.syncFullscreenState(active);
+  }
+
+  private syncOrientationUI(locked: boolean) {
+    this.mainMenu?.syncOrientationState(locked);
+    this.pauseMenu?.syncOrientationState(locked);
+    this.options?.syncOrientationState(locked);
+    this.hud?.syncOrientationState(locked);
+  }
+
+  public async handleFullscreenToggle() {
+    if (!this.controls) return;
+    await this.controls.toggleFullscreen();
+  }
+
+  public async handleOrientationToggle() {
+    if (!this.controls) return;
+    await this.controls.toggleOrientationLock();
+  }
+
+  public toggleFullscreen() {
+    void this.handleFullscreenToggle();
   }
 
   public captureScreenshot() {
@@ -315,6 +361,9 @@ class Game {
       this.splashSystem.spawnSplash(pos, count);
       this.interaction.spawnWaterSplashParticles(pos, count);
     };
+    this.player.onSpawnSprintParticle = (x, y, z, vx, vy, vz) => {
+      this.particleEmitter.spawnSprintDust(x, y, z, vx, vy, vz);
+    };
 
     // Mobs Manager
     this.mobManager = new MobManager(this.scene, this.world, this.sounds);
@@ -353,7 +402,13 @@ class Game {
     this.chat = new Chat(this.player, this.inventory, this.dayNight);
 
     // Dynamic Weather System
-    this.weatherSystem = new WeatherSystem(this.scene, this.sounds);
+    this.weatherSystem = new WeatherSystem(this.scene, this.sounds, this.world);
+    this.weatherSystem.onRainSplash = (x, y, z, isWater) => {
+      if (isWater) {
+        this.ripplePosScratch.set(x, y, z);
+        this.splashSystem.spawnRipple(this.ripplePosScratch, 0.35, 1);
+      }
+    };
     this.chat.weatherSystem = this.weatherSystem;
 
     // Redstone Circuit & Automation Engine
@@ -399,7 +454,9 @@ class Game {
         setExposure: (val) => this.setExposure(val),
         setToneMapping: (mode) => this.setToneMapping(mode),
         setTargetFps: (fps) => this.setTargetFps(fps),
-        toggleFullscreen: () => this.toggleFullscreen(),
+        toggleFullscreen: () => { void this.handleFullscreenToggle(); },
+        toggleOrientation: () => { void this.handleOrientationToggle(); },
+        setTouchHaptics: (enabled) => this.controls.setTouchHaptics(enabled),
         toggleGodRays: () => this.rtxPipeline.toggleGodRays(),
         toggleBloom: () => this.rtxPipeline.toggleBloom(),
         setFogEnabled: (enabled) => this.setFogEnabled(enabled),
@@ -407,6 +464,13 @@ class Game {
       },
       this.weatherSystem
     );
+
+    this.options.onToggleOrientation = () => {
+      void this.handleOrientationToggle();
+    };
+    this.options.onToggleHaptics = (enabled) => {
+      this.controls.setTouchHaptics(enabled);
+    };
 
     this.options.onSettingsChanged = () => {
       WorldStorage.saveOptions(this.options.getSettingsState());
@@ -594,6 +658,13 @@ class Game {
       WorldStorage.deleteWorld(worldId);
     };
 
+    this.mainMenu.onToggleFullscreen = () => {
+      void this.handleFullscreenToggle();
+    };
+    this.mainMenu.onToggleOrientation = () => {
+      void this.handleOrientationToggle();
+    };
+
     // Pause menu Save & Quit callbacks
     this.pauseMenu.onSaveWorld = async () => {
       await this.saveCurrentWorld();
@@ -604,6 +675,36 @@ class Game {
       await this.saveCurrentWorld();
       this.quitToTitle();
     };
+
+    this.pauseMenu.onToggleFullscreen = () => {
+      void this.handleFullscreenToggle();
+    };
+    this.pauseMenu.onToggleOrientation = () => {
+      void this.handleOrientationToggle();
+    };
+
+    // Unified fullscreen & orientation state sync across HUD, Menus, and Options
+    this.controls.onFullscreenChange = (active) => {
+      this.syncFullscreenUI(active);
+    };
+    this.controls.onFullscreenAttempt = (res) => {
+      this.syncFullscreenUI(res.active);
+      if (!res.supported) {
+        this.showSystemToast('Fullscreen unavailable — Share > Add to Home Screen on iOS');
+      }
+    };
+    this.controls.onOrientationChange = (locked) => {
+      this.syncOrientationUI(locked);
+    };
+    this.controls.onOrientationAttempt = (res) => {
+      this.syncOrientationUI(res.locked);
+      if (!res.supported) {
+        this.showSystemToast('Rotate your device between portrait and landscape');
+      }
+    };
+
+    this.syncFullscreenUI(this.controls.isFullscreenActive());
+    this.syncOrientationUI(this.controls.isLandscapeLocked);
   }
 
   private loadPersistedOptions() {
@@ -740,6 +841,12 @@ class Game {
     this.debugScreen.world = this.world;
     this.player.world = this.world;
     this.interaction.world = this.world;
+    this.splashSystem.world = this.world;
+    this.weatherSystem.world = this.world;
+    this.lastAtmosPx = Number.NaN;
+    this.lastAtmosPz = Number.NaN;
+    this.lastBiomeBlockX = Number.NaN;
+    this.lastBiomeBlockZ = Number.NaN;
 
     // Reapply current graphics preset & render distance
     this.setGraphicsPreset(this.options.currentGraphicsPreset);
@@ -899,19 +1006,21 @@ class Game {
 
   private startLoop() {
     this.lastTime = performance.now();
+    this.lastRenderTime = this.lastTime;
 
-    const loop = (now: number) => {
+    const loop = (_rafTime: number) => {
       requestAnimationFrame(loop);
 
+      const now = performance.now();
       if (this.fpsInterval > 0) {
         const elapsed = now - this.lastRenderTime;
-        if (elapsed < this.fpsInterval) return;
-        this.lastRenderTime = now - (elapsed % this.fpsInterval);
+        if (elapsed < this.fpsInterval - 0.5) return;
+        this.lastRenderTime = now - Math.min(elapsed % this.fpsInterval, this.fpsInterval);
       } else {
         this.lastRenderTime = now;
       }
 
-      const dt = Math.min((now - this.lastTime) / 1000, 0.1);
+      const dt = Math.max(0.0001, Math.min((now - this.lastTime) / 1000, 0.05));
       const timeSec = now * 0.001;
       this.lastTime = now;
 
@@ -1014,11 +1123,21 @@ class Game {
           this.furnaceGui.render();
         }
 
-        // Weather (supports cold/alpine snow!)
-        const pBiome = this.world.generator.getBiome(this.player.position.x, this.player.position.z);
+        // Weather (supports cold/alpine snow with cached biome check)
+        const bx = Math.floor(this.player.position.x);
+        const bz = Math.floor(this.player.position.z);
+        if (
+          Number.isNaN(this.lastBiomeBlockX) ||
+          Math.abs(bx - this.lastBiomeBlockX) >= 4 ||
+          Math.abs(bz - this.lastBiomeBlockZ) >= 4
+        ) {
+          this.lastBiomeBlockX = bx;
+          this.lastBiomeBlockZ = bz;
+          this.cachedAtmosBiome = this.world.generator.getBiome(this.player.position.x, this.player.position.z);
+        }
         const isColdOrAlpine =
-          pBiome === BiomeType.SNOWY_TAIGA ||
-          (pBiome === BiomeType.MOUNTAINS && this.player.position.y >= 78);
+          this.cachedAtmosBiome === BiomeType.SNOWY_TAIGA ||
+          (this.cachedAtmosBiome === BiomeType.MOUNTAINS && this.player.position.y >= 78);
         this.weatherSystem.update(dt, this.player.position, this.dayNight, isColdOrAlpine);
 
         // Pooled Water Splashes & Instanced Particles
@@ -1038,12 +1157,12 @@ class Game {
         this.updateAtmosphereAndFog();
         this.debugScreen.update(now);
       } else {
-        // Golden-hour 3D vista orbit on title screen
+        // Golden-hour 3D vista orbit on title screen (non-blocking height sample)
         this.titlePanoramaAngle += dt * 0.065;
         const radius = 26;
         const camX = this.titleCenter.x + Math.sin(this.titlePanoramaAngle) * radius;
         const camZ = this.titleCenter.z + Math.cos(this.titlePanoramaAngle) * radius;
-        const groundY = this.world.getSafeSpawnHeight(camX, camZ);
+        const groundY = this.world.getLoadedOrEstimatedHeight(camX, camZ);
         const camY = Math.max(this.titleCenter.y + 8, groundY + 7);
         this.camera.position.set(camX, camY, camZ);
         this.camera.lookAt(this.titleCenter.x, this.titleCenter.y - 2, this.titleCenter.z);
@@ -1053,6 +1172,7 @@ class Game {
       }
 
       // Sync PBR World Shaders + Post-processing Sun
+      const isHeadUnderwater = this.isInGame && this.player ? this.player.isHeadUnderwater : false;
       const sunIntensity =
         this.world.currentDimension === 'overworld'
           ? Math.max(0.05, this.dayNight.sunLight.intensity)
@@ -1062,10 +1182,11 @@ class Game {
         this.dayNight.getSunDirection(),
         this.dayNight.getSunColor(),
         this.dayNight.getSkyColor(),
-        sunIntensity
+        sunIntensity,
+        isHeadUnderwater,
+        this.dayNight.getAtmosphericHorizonColor()
       );
 
-      const isHeadUnderwater = this.isInGame && this.player ? this.player.isHeadUnderwater : false;
       this.rtxPipeline.updateSun(
         this.dayNight.getSunPosition(),
         this.dayNight.getSunElevation(),
@@ -1113,19 +1234,34 @@ class Game {
     this.fogSkyScratch.copy(this.dayNight.getSkyColor());
     const horizonRayleigh = this.dayNight.getAtmosphericHorizonColor();
     const sunElev = this.dayNight.getSunElevation();
-    if (sunElev > -0.15 && sunElev < 0.25) {
-      this.fogSkyScratch.lerp(horizonRayleigh, 0.42);
+    if (sunElev > -0.18 && sunElev < 0.28) {
+      const sunDir = this.dayNight.getSunDirection();
+      const horizLen = Math.hypot(sunDir.x, sunDir.z);
+      const lookHorizLen = Math.hypot(this.tempLookDir.x, this.tempLookDir.z);
+      let azimuthFactor = 0.42;
+      if (horizLen > 0.001 && lookHorizLen > 0.001) {
+        const dot =
+          (sunDir.x * this.tempLookDir.x + sunDir.z * this.tempLookDir.z) /
+          (horizLen * lookHorizLen);
+        const facingSun = Math.max(0, dot);
+        azimuthFactor = 0.28 + facingSun * 0.48;
+      }
+      this.fogSkyScratch.lerp(horizonRayleigh, azimuthFactor);
     }
     if (this.weatherSystem.rainIntensity > 0.01) {
       this.fogTargetScratch.setHex(0x465160);
       this.fogSkyScratch.lerp(this.fogTargetScratch, this.weatherSystem.rainIntensity * 0.72);
     }
 
-    // Subterranean cave fog blend
+    // Subterranean cave fog blend (cached by block column coordinate)
     const px = Math.floor(this.player.position.x);
     const pz = Math.floor(this.player.position.z);
-    const surfaceY = this.world.getColumnHeight(px, pz);
-    const depthUnderground = (surfaceY - 3.0) - this.player.position.y;
+    if (px !== this.lastAtmosPx || pz !== this.lastAtmosPz) {
+      this.lastAtmosPx = px;
+      this.lastAtmosPz = pz;
+      this.cachedSurfaceY = this.world.getColumnHeight(px, pz);
+    }
+    const depthUnderground = (this.cachedSurfaceY - 3.0) - this.player.position.y;
     const undergroundFactor = THREE.MathUtils.clamp(depthUnderground / 7.0, 0.0, 1.0);
 
     if (undergroundFactor > 0.01) {

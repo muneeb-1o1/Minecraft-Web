@@ -33,6 +33,10 @@ export class MobManager {
   private sharedExplosionMats: THREE.MeshBasicMaterial[];
   private sharedMaterialsSet: Set<THREE.Material>;
   private sharedGeometriesSet: Set<THREE.BufferGeometry>;
+  private readonly zeroKnockback = new THREE.Vector3(0, 0, 0);
+  private readonly rayScratch = new THREE.Ray();
+  private readonly boxScratch = new THREE.Box3();
+  private readonly hitScratch = new THREE.Vector3();
 
   // Callbacks
   public onVillagerInteract?: (villager: Mob) => void;
@@ -190,7 +194,7 @@ export class MobManager {
         const exposedToSky = this.isExposedToSky(mob.position.x, mob.position.y, mob.position.z);
         if (exposedToSky) {
           this.spawnBurnParticles(mob.position);
-          mob.takeDamage(1, new THREE.Vector3(0, 0, 0));
+          mob.takeDamage(1, this.zeroKnockback);
         }
       }
 
@@ -252,9 +256,9 @@ export class MobManager {
     let closestMob: Mob | null = null;
     let closestDist = maxDist;
 
-    const ray = new THREE.Ray(rayOrigin, rayDir);
-    const mobBox = new THREE.Box3();
-    const intersection = new THREE.Vector3();
+    this.rayScratch.set(rayOrigin, rayDir);
+    const mobBox = this.boxScratch;
+    const intersection = this.hitScratch;
 
     for (const mob of this.mobs) {
       if (!mob.isAlive) continue;
@@ -264,7 +268,7 @@ export class MobManager {
       mobBox.min.set(mob.position.x - halfW, mob.position.y, mob.position.z - halfD);
       mobBox.max.set(mob.position.x + halfW, mob.position.y + mob.height, mob.position.z + halfD);
 
-      if (ray.intersectBox(mobBox, intersection)) {
+      if (this.rayScratch.intersectBox(mobBox, intersection)) {
         const dist = rayOrigin.distanceTo(intersection);
         if (dist < closestDist) {
           closestDist = dist;
@@ -280,11 +284,12 @@ export class MobManager {
     if (this.mobs.length >= this.MAX_MOBS) return;
 
     if (this.world.currentDimension === 'nether') {
-      // Nether mob spawning algorithm
+      // Nether mob spawning algorithm (only inside already-loaded chunks)
       const angle = Math.random() * Math.PI * 2;
       const dist = 24 + Math.random() * 18;
       const x = Math.floor(playerPos.x + Math.sin(angle) * dist);
       const z = Math.floor(playerPos.z + Math.cos(angle) * dist);
+      if (!this.world.getChunk(x >> 4, z >> 4)) return;
 
       const roll = Math.random();
       if (roll < 0.28) {
@@ -295,19 +300,20 @@ export class MobManager {
         }
       } else if (roll < 0.55) {
         // Blaze spawn
-        const safeY = this.world.getSafeSpawnHeight(x, z);
+        const safeY = this.world.getLoadedOrEstimatedHeight(x, z);
         if (safeY > 5 && safeY < 60) {
           this.spawnMob(MobType.BLAZE, x + 0.5, safeY + 0.5, z + 0.5);
         }
       } else {
         // Zombie Pigman pack (1 to 3 pigmen)
-        const safeY = this.world.getSafeSpawnHeight(x, z);
+        const safeY = this.world.getLoadedOrEstimatedHeight(x, z);
         if (safeY > 5 && safeY < 60) {
           const packSize = 1 + Math.floor(Math.random() * 3);
           for (let p = 0; p < packSize; p++) {
             const px = x + Math.floor((Math.random() - 0.5) * 4);
             const pz = z + Math.floor((Math.random() - 0.5) * 4);
-            const py = this.world.getSafeSpawnHeight(px, pz);
+            if (!this.world.getChunk(px >> 4, pz >> 4)) continue;
+            const py = this.world.getLoadedOrEstimatedHeight(px, pz);
             this.spawnMob(MobType.ZOMBIE_PIGMAN, px + 0.5, py + 0.1, pz + 0.5);
           }
         }
@@ -315,20 +321,22 @@ export class MobManager {
       return;
     }
 
-    // 1. Underground Dark Cave monster spawning (Zombies & Creepers below Y=44, unexposed to sky)
+    // 1. Underground Dark Cave monster spawning (only inside already-loaded chunks)
     const caveAngle = Math.random() * Math.PI * 2;
     const caveDist = 16 + Math.random() * 24;
     const caveX = Math.floor(playerPos.x + Math.sin(caveAngle) * caveDist);
     const caveZ = Math.floor(playerPos.z + Math.cos(caveAngle) * caveDist);
-    for (let cy = 6; cy <= 44; cy++) {
-      const block = this.world.getBlock(caveX, cy, caveZ);
-      const floorBlock = this.world.getBlock(caveX, cy - 1, caveZ);
-      if (block === Block.AIR && BLOCK_DEFS[floorBlock]?.solid && floorBlock !== Block.LAVA && floorBlock !== Block.WATER) {
-        if (!this.isExposedToSky(caveX, cy, caveZ)) {
-          if (Math.random() < 0.45) {
-            const mob = Math.random() < 0.6 ? MobType.ZOMBIE : MobType.CREEPER;
-            this.spawnMob(mob, caveX + 0.5, cy + 0.1, caveZ + 0.5);
-            return;
+    if (this.world.getChunk(caveX >> 4, caveZ >> 4)) {
+      for (let cy = 6; cy <= 44; cy++) {
+        const block = this.world.getBlock(caveX, cy, caveZ);
+        const floorBlock = this.world.getBlock(caveX, cy - 1, caveZ);
+        if (block === Block.AIR && BLOCK_DEFS[floorBlock]?.solid && floorBlock !== Block.LAVA && floorBlock !== Block.WATER) {
+          if (!this.isExposedToSky(caveX, cy, caveZ)) {
+            if (Math.random() < 0.45) {
+              const mob = Math.random() < 0.6 ? MobType.ZOMBIE : MobType.CREEPER;
+              this.spawnMob(mob, caveX + 0.5, cy + 0.1, caveZ + 0.5);
+              return;
+            }
           }
         }
       }
@@ -341,12 +349,13 @@ export class MobManager {
       }
     }
 
-    // 3. Surface spawning (Plains, Forests, Mountains, Deserts, Villages)
+    // 3. Surface spawning (Plains, Forests, Mountains, Deserts, Villages) - loaded chunks only!
     const angle = Math.random() * Math.PI * 2;
-    const dist = 28 + Math.random() * 16;
+    const dist = 24 + Math.random() * 18;
     const x = Math.floor(playerPos.x + Math.sin(angle) * dist);
     const z = Math.floor(playerPos.z + Math.cos(angle) * dist);
-    const y = this.world.getSafeSpawnHeight(x, z);
+    if (!this.world.getChunk(x >> 4, z >> 4)) return;
+    const y = this.world.getLoadedOrEstimatedHeight(x, z);
 
     const surfaceBlock = this.world.getBlock(x, y - 1, z);
     if (!BLOCK_DEFS[surfaceBlock]?.solid) return;
@@ -393,12 +402,13 @@ export class MobManager {
     const currentFish = this.mobs.filter(m => m.isFish && m.isAlive).length;
     if (currentFish >= 12) return false;
 
-    // Scan for nearby water body within 28 blocks of player
+    // Scan loaded nearby chunks for water bodies within 28 blocks of player
     for (let attempts = 0; attempts < 14; attempts++) {
       const angle = Math.random() * Math.PI * 2;
-      const dist = 8 + Math.random() * 22;
+      const dist = 8 + Math.random() * 20;
       const wx = Math.floor(playerPos.x + Math.sin(angle) * dist);
       const wz = Math.floor(playerPos.z + Math.cos(angle) * dist);
+      if (!this.world.getChunk(wx >> 4, wz >> 4)) continue;
 
       for (let wy = 20; wy <= 48; wy++) {
         if (this.world.getBlock(wx, wy, wz) === Block.WATER) {

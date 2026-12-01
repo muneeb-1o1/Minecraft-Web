@@ -28,6 +28,11 @@ export class MainMenu {
   private selectedWorldId: string | null = null;
   public onStartWorld?: (meta: WorldSaveMetadata) => void;
   public onDeleteWorld?: (id: string) => void;
+  public onToggleFullscreen?: () => void;
+  public onToggleOrientation?: () => void;
+
+  private titleFullscreenBtn: HTMLButtonElement | null = null;
+  private titleRotateBtn: HTMLButtonElement | null = null;
 
   private splashes = [
     '100% Pure WebGL!',
@@ -55,9 +60,29 @@ export class MainMenu {
     this.loadingScreenEl = document.getElementById('loading-screen')!;
     this.loadingBarFill = document.getElementById('loading-bar-fill')!;
     this.loadingStatus = document.getElementById('loading-status')!;
+    this.titleFullscreenBtn = document.getElementById('title-fullscreen-btn') as HTMLButtonElement | null;
+    this.titleRotateBtn = document.getElementById('title-rotate-btn') as HTMLButtonElement | null;
 
     this.initSplashText();
     this.initButtons();
+  }
+
+  public syncFullscreenState(active: boolean) {
+    if (!this.titleFullscreenBtn) {
+      this.titleFullscreenBtn = document.getElementById('title-fullscreen-btn') as HTMLButtonElement | null;
+    }
+    if (!this.titleFullscreenBtn) return;
+    this.titleFullscreenBtn.classList.toggle('active', active);
+    this.titleFullscreenBtn.textContent = active ? '⛶ Exit Full' : '⛶ Fullscreen';
+  }
+
+  public syncOrientationState(locked: boolean) {
+    if (!this.titleRotateBtn) {
+      this.titleRotateBtn = document.getElementById('title-rotate-btn') as HTMLButtonElement | null;
+    }
+    if (!this.titleRotateBtn) return;
+    this.titleRotateBtn.classList.toggle('active', locked);
+    this.titleRotateBtn.textContent = locked ? '↻ Landscape' : '↻ Rotate';
   }
 
   private initSplashText() {
@@ -66,6 +91,23 @@ export class MainMenu {
   }
 
   private initButtons() {
+    // 0. Title Corner Native Action Pills
+    this.titleFullscreenBtn?.addEventListener('click', () => {
+      this.sounds.playClick();
+      this.onToggleFullscreen?.();
+    });
+
+    this.titleRotateBtn?.addEventListener('click', () => {
+      this.sounds.playClick();
+      this.onToggleOrientation?.();
+    });
+
+    if (typeof document !== 'undefined') {
+      document.addEventListener('fullscreenchange', () => {
+        this.syncFullscreenState(!!document.fullscreenElement);
+      });
+    }
+
     // 1. Singleplayer
     document.getElementById('singleplayer-btn')?.addEventListener('click', () => {
       this.sounds.playClick();

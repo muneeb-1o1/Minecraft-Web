@@ -55,6 +55,13 @@ export class DayNightCycle {
   public cloudBaseY: number = 104;
   private cloudOffset: THREE.Vector2 = new THREE.Vector2(0, 0);
   private cloudMaterials: THREE.Material[] = [];
+  private cloudShaderUniforms = {
+    uSunDir: { value: new THREE.Vector3(0, 1, 0) },
+    uSunColor: { value: new THREE.Color(0xfffaea) },
+    uCloudTint: { value: new THREE.Color(0xffffff) },
+    uNightFactor: { value: 0.0 },
+    uRainFactor: { value: 0.0 }
+  };
 
   // Time of day: 0 to 24000 ticks
   // 0 = sunrise, 6000 = noon, 12000 = sunset, 18000 = midnight
@@ -76,11 +83,19 @@ export class DayNightCycle {
   private sunColor: THREE.Color = new THREE.Color(0xfffaea);
   private zenithColor: THREE.Color = new THREE.Color(0x3a7be0);
   private horizonColor: THREE.Color = new THREE.Color(0x9bc8ff);
+  private tempSkyColor: THREE.Color = new THREE.Color(0x71a5f5);
+  private tempCloudTint: THREE.Color = new THREE.Color(0xffffff);
+  private tempColorA: THREE.Color = new THREE.Color();
+  private tempColorB: THREE.Color = new THREE.Color();
+  private sunPosOut: THREE.Vector3 = new THREE.Vector3();
+  private sunDirOut: THREE.Vector3 = new THREE.Vector3();
+  private sunColorOut: THREE.Color = new THREE.Color();
+  private horizonColorOut: THREE.Color = new THREE.Color();
+  private rayleighColorOut: THREE.Color = new THREE.Color();
   private tempVecA: THREE.Vector3 = new THREE.Vector3();
   private tempVecB: THREE.Vector3 = new THREE.Vector3();
   private tempRight: THREE.Vector3 = new THREE.Vector3();
   private tempUp: THREE.Vector3 = new THREE.Vector3();
-  private tempMat4: THREE.Matrix4 = new THREE.Matrix4();
   private elapsedSeconds: number = 0;
   private rainAttenuation: number = 1.0;
 
@@ -246,9 +261,10 @@ export class DayNightCycle {
   public setShadowResolution(res: number) {
     this.shadowResolution = res;
     if (res <= 0) {
-      this.sunLight.castShadow = false;
+      this.sunLight.shadow.autoUpdate = false;
     } else {
       this.sunLight.castShadow = true;
+      this.sunLight.shadow.autoUpdate = true;
       this.sunLight.shadow.mapSize.width = res;
       this.sunLight.shadow.mapSize.height = res;
       if (this.sunLight.shadow.map) {
@@ -272,8 +288,15 @@ export class DayNightCycle {
     const res = Math.max(256, this.shadowResolution || 2048);
     const texelWorldSize = (this.shadowFrustumHalf * 2) / res;
 
-    // Build light basis aligned to sunDir
-    const lightForward = this.tempVecA.copy(this.sunDir).normalize();
+    // Quantize shadow light direction slightly (12-tick steps) & clamp minimum elevation
+    // so shadow edges remain rock-solid without per-frame rotation shimmer
+    const quantizedTicks = Math.round(this.time / 12) * 12;
+    const lightForward = this.computeSunDirection(quantizedTicks, this.tempVecA);
+    if (lightForward.y < 0.14) {
+      lightForward.y = 0.14;
+      lightForward.normalize();
+    }
+
     const worldUp = Math.abs(lightForward.y) > 0.98
       ? this.tempVecB.set(0, 0, 1)
       : this.tempVecB.set(0, 1, 0);
@@ -308,93 +331,39 @@ export class DayNightCycle {
       return new THREE.CanvasTexture({} as HTMLCanvasElement);
     }
     const canvas = document.createElement('canvas');
-    canvas.width = 256;
-    canvas.height = 256;
+    canvas.width = 64;
+    canvas.height = 64;
     const ctx = canvas.getContext('2d')!;
-    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingEnabled = false;
+    ctx.clearRect(0, 0, 64, 64);
 
-    const cx = 128;
-    const cy = 128;
+    // Subtle soft outer voxel aura (main bloom handled by sunGlowMesh + SkyDome Mie)
+    const aura = ctx.createRadialGradient(32, 32, 12, 32, 32, 31);
+    aura.addColorStop(0.0, 'rgba(255, 224, 110, 0.55)');
+    aura.addColorStop(0.55, 'rgba(255, 168, 48, 0.16)');
+    aura.addColorStop(1.0, 'rgba(255, 110, 20, 0.0)');
+    ctx.fillStyle = aura;
+    ctx.fillRect(0, 0, 64, 64);
 
-    const coronaGrad = ctx.createRadialGradient(cx, cy, 38, cx, cy, 126);
-    coronaGrad.addColorStop(0.00, 'rgba(255, 240, 140, 0.95)');
-    coronaGrad.addColorStop(0.25, 'rgba(255, 190, 50, 0.65)');
-    coronaGrad.addColorStop(0.55, 'rgba(255, 130, 20, 0.28)');
-    coronaGrad.addColorStop(0.85, 'rgba(255, 80, 10, 0.08)');
-    coronaGrad.addColorStop(1.00, 'rgba(255, 60, 0, 0.0)');
-    ctx.fillStyle = coronaGrad;
-    ctx.beginPath();
-    ctx.arc(cx, cy, 126, 0, Math.PI * 2);
-    ctx.fill();
+    // Tack-sharp iconic stepped voxel Sun core (pixel-crisp layered golden square)
+    ctx.fillStyle = '#f5a623';
+    ctx.fillRect(16, 16, 32, 32);
 
-    ctx.save();
-    const flareRays = 24;
-    for (let i = 0; i < flareRays; i++) {
-      const angle = (i / flareRays) * Math.PI * 2 + (i % 2 === 0 ? 0.05 : -0.05);
-      const length = 55 + (i % 3 === 0 ? 55 : i % 2 === 0 ? 35 : 20);
-      const width = i % 3 === 0 ? 0.08 : 0.04;
-      ctx.beginPath();
-      ctx.moveTo(cx, cy);
-      ctx.arc(cx, cy, length, angle - width, angle + width);
-      ctx.closePath();
-      const flareGrad = ctx.createRadialGradient(cx, cy, 40, cx, cy, length);
-      flareGrad.addColorStop(0, 'rgba(255, 235, 120, 0.45)');
-      flareGrad.addColorStop(0.5, 'rgba(255, 160, 30, 0.22)');
-      flareGrad.addColorStop(1, 'rgba(255, 100, 10, 0.0)');
-      ctx.fillStyle = flareGrad;
-      ctx.fill();
-    }
-    ctx.restore();
+    ctx.fillStyle = '#ffd24c';
+    ctx.fillRect(18, 18, 28, 28);
 
-    ctx.save();
-    const spikeLengths = [122, 105, 92, 80];
-    for (let i = 0; i < 4; i++) {
-      const baseAngle = (i * Math.PI) / 4;
-      const len = spikeLengths[i];
-      ctx.beginPath();
-      ctx.moveTo(cx + Math.cos(baseAngle) * len, cy + Math.sin(baseAngle) * len);
-      ctx.lineTo(cx + Math.cos(baseAngle + Math.PI / 2) * 5, cy + Math.sin(baseAngle + Math.PI / 2) * 5);
-      ctx.lineTo(cx - Math.cos(baseAngle) * len, cy - Math.sin(baseAngle) * len);
-      ctx.lineTo(cx - Math.cos(baseAngle + Math.PI / 2) * 5, cy - Math.sin(baseAngle + Math.PI / 2) * 5);
-      ctx.closePath();
-      const spikeGrad = ctx.createRadialGradient(cx, cy, 20, cx, cy, len);
-      spikeGrad.addColorStop(0, 'rgba(255, 255, 220, 0.60)');
-      spikeGrad.addColorStop(0.4, 'rgba(255, 200, 70, 0.20)');
-      spikeGrad.addColorStop(1, 'rgba(255, 140, 30, 0.0)');
-      ctx.fillStyle = spikeGrad;
-      ctx.fill();
-    }
-    ctx.restore();
+    ctx.fillStyle = '#ffef8a';
+    ctx.fillRect(21, 21, 22, 22);
 
-    const rDisc = 48;
-    ctx.beginPath();
-    ctx.arc(cx, cy, rDisc, 0, Math.PI * 2);
-    ctx.fillStyle = '#f39c12';
-    ctx.fill();
+    ctx.fillStyle = '#fffbe0';
+    ctx.fillRect(24, 24, 16, 16);
 
-    ctx.beginPath();
-    ctx.arc(cx, cy, rDisc - 5, 0, Math.PI * 2);
-    ctx.fillStyle = '#f1c40f';
-    ctx.fill();
-
-    ctx.beginPath();
-    ctx.arc(cx, cy, rDisc - 12, 0, Math.PI * 2);
-    ctx.fillStyle = '#ffea3b';
-    ctx.fill();
-
-    ctx.beginPath();
-    ctx.arc(cx, cy, rDisc - 22, 0, Math.PI * 2);
-    ctx.fillStyle = '#fff9c4';
-    ctx.fill();
-
-    ctx.beginPath();
-    ctx.arc(cx, cy, rDisc - 30, 0, Math.PI * 2);
     ctx.fillStyle = '#ffffff';
-    ctx.fill();
+    ctx.fillRect(27, 27, 10, 10);
 
     const tex = new THREE.CanvasTexture(canvas);
-    tex.magFilter = THREE.LinearFilter;
-    tex.minFilter = THREE.LinearFilter;
+    tex.magFilter = THREE.NearestFilter;
+    tex.minFilter = THREE.NearestFilter;
     tex.colorSpace = THREE.SRGBColorSpace;
     return tex;
   }
@@ -617,43 +586,101 @@ export class DayNightCycle {
     this.buildClouds();
   }
 
-  private createCloudMaterial(opacity: number, isFlat: boolean, map?: THREE.Texture): THREE.MeshBasicMaterial {
-    const mat = new THREE.MeshBasicMaterial({
-      map: map ?? null,
-      vertexColors: !isFlat,
+  private createCloudMaterial(opacity: number, isFlat: boolean, map?: THREE.Texture): THREE.ShaderMaterial {
+    const hasVertexColor = !isFlat;
+    const hasMap = Boolean(map);
+    const repeat = map ? map.repeat : new THREE.Vector2(1, 1);
+
+    const mat = new THREE.ShaderMaterial({
+      uniforms: {
+        uSunDir: this.cloudShaderUniforms.uSunDir,
+        uSunColor: this.cloudShaderUniforms.uSunColor,
+        uCloudTint: this.cloudShaderUniforms.uCloudTint,
+        uNightFactor: this.cloudShaderUniforms.uNightFactor,
+        uRainFactor: this.cloudShaderUniforms.uRainFactor,
+        uOpacity: { value: opacity },
+        uMap: { value: map ?? null },
+        uMapRepeat: { value: repeat }
+      },
+      vertexShader: /* glsl */ `
+        ${hasVertexColor ? 'attribute vec3 color;' : ''}
+        varying vec3 vCloudLocalPos;
+        varying vec3 vCloudWorldPos;
+        varying vec3 vCloudNormal;
+        varying vec3 vCloudColor;
+        varying vec2 vCloudUv;
+
+        void main() {
+          vCloudLocalPos = position;
+          vec4 worldPos = modelMatrix * vec4(position, 1.0);
+          vCloudWorldPos = worldPos.xyz;
+          vCloudNormal = normalize(mat3(modelMatrix) * normal);
+          vCloudColor = ${hasVertexColor ? 'color' : 'vec3(1.0)'};
+          vCloudUv = uv;
+          gl_Position = projectionMatrix * viewMatrix * worldPos;
+        }
+      `,
+      fragmentShader: /* glsl */ `
+        uniform vec3 uSunDir;
+        uniform vec3 uSunColor;
+        uniform vec3 uCloudTint;
+        uniform float uNightFactor;
+        uniform float uRainFactor;
+        uniform float uOpacity;
+        ${hasMap ? 'uniform sampler2D uMap;\nuniform vec2 uMapRepeat;' : ''}
+
+        varying vec3 vCloudLocalPos;
+        varying vec3 vCloudWorldPos;
+        varying vec3 vCloudNormal;
+        varying vec3 vCloudColor;
+        varying vec2 vCloudUv;
+
+        void main() {
+          float texAlpha = 1.0;
+          vec3 baseCol = vCloudColor;
+          ${hasMap ? `
+            vec4 texel = texture2D(uMap, vCloudUv * uMapRepeat);
+            if (texel.a < 0.15) discard;
+            baseCol *= texel.rgb;
+            texAlpha = texel.a;
+          ` : ''}
+
+          vec3 N = normalize(vCloudNormal);
+          vec3 S = normalize(uSunDir);
+          vec3 V = normalize(cameraPosition - vCloudWorldPos);
+
+          // Directional sun illumination + cool sky underside shading
+          float NdotL = dot(N, S);
+          float sunWrap = smoothstep(-0.45, 0.85, NdotL);
+          float topBoost = smoothstep(-0.3, 0.9, N.y) * 0.14;
+
+          // Warm golden-hour rim & Mie forward-scatter silver lining facing the sun
+          float goldenWindow = smoothstep(-0.18, 0.03, S.y) * (1.0 - smoothstep(0.06, 0.36, S.y));
+          float forwardScatter = pow(max(dot(-V, S), 0.0), 3.2);
+          float sunRim = (0.35 + 0.65 * sunWrap) * forwardScatter;
+
+          vec3 dayLit = uCloudTint * mix(0.76, 1.08, sunWrap + topBoost);
+          vec3 goldenRim = mix(vec3(1.0, 0.56, 0.24), uSunColor, 0.45) * goldenWindow * (0.28 + 0.72 * sunRim) * (1.0 - uRainFactor * 0.7);
+          vec3 nightShade = vec3(0.14, 0.20, 0.36) * mix(0.75, 1.15, max(N.y, 0.0));
+
+          vec3 finalCol = baseCol * mix(dayLit, nightShade, uNightFactor * 0.78);
+          finalCol += baseCol * goldenRim * 0.68;
+
+          // Overcast storm flattening
+          finalCol = mix(finalCol, uCloudTint * 0.82, uRainFactor * 0.45);
+
+          // Soft radial horizon fade so cloud sheets never show hard edges
+          float cloudDist = length(vCloudLocalPos.xz);
+          float edgeFade = 1.0 - smoothstep(130.0, 212.0, cloudDist);
+
+          gl_FragColor = vec4(finalCol, uOpacity * texAlpha * edgeFade);
+        }
+      `,
       transparent: true,
-      opacity,
       side: isFlat ? THREE.DoubleSide : THREE.FrontSide,
       depthWrite: !isFlat,
       fog: false
     });
-
-    // Inject smooth radial distance fade so cloud sheets never terminate with sharp rectangular edges
-    mat.onBeforeCompile = (shader) => {
-      shader.vertexShader = `
-        varying vec3 vCloudLocalPos;
-        ${shader.vertexShader}
-      `.replace(
-        '#include <begin_vertex>',
-        `
-        #include <begin_vertex>
-        vCloudLocalPos = position;
-        `
-      );
-
-      shader.fragmentShader = `
-        varying vec3 vCloudLocalPos;
-        ${shader.fragmentShader}
-      `.replace(
-        '#include <dithering_fragment>',
-        `
-        float cloudDist = length(vCloudLocalPos.xz);
-        float edgeFade = 1.0 - smoothstep(135.0, 215.0, cloudDist);
-        gl_FragColor.a *= edgeFade;
-        #include <dithering_fragment>
-        `
-      );
-    };
 
     this.cloudMaterials.push(mat);
     return mat;
@@ -915,23 +942,20 @@ export class DayNightCycle {
       }
     }
 
-    // Dynamic shadows off when sun is below horizon or in Nether/End
-    const canCastShadow = isOverworld && this.shadowResolution > 0 && sunElevation > -0.10;
-    if (this.sunLight.castShadow !== canCastShadow) {
-      this.sunLight.castShadow = canCastShadow;
-    }
+    // Keep castShadow permanently enabled to avoid shader recompilation stalls; toggle shadow map autoUpdate instead
+    this.sunLight.shadow.autoUpdate = isOverworld && this.shadowResolution > 0 && sunElevation > -0.10;
 
     // Hide sun/moon discs in Nether & End
     this.sunMesh.visible = isOverworld && sunElevation > -0.20;
     this.moonMesh.visible = isOverworld && sunElevation < 0.20;
 
-    let skyColor: THREE.Color;
+    const skyColor = this.tempSkyColor;
+    const cloudTint = this.tempCloudTint;
     let starOpacity = 0;
     let nightFactor = 0;
-    let cloudTint = new THREE.Color(0xffffff);
 
     if (dimension === 'nether') {
-      skyColor = new THREE.Color(0x350808);
+      skyColor.setHex(0x350808);
       this.zenithColor.setHex(0x1f0404);
       this.horizonColor.setHex(0x55120a);
       this.sunColor.setHex(0xff5522);
@@ -945,7 +969,7 @@ export class DayNightCycle {
       this.sunGlowMesh.visible = false;
       this.moonGlowMesh.visible = false;
     } else if (dimension === 'end') {
-      skyColor = new THREE.Color(0x0c0818);
+      skyColor.setHex(0x0c0818);
       this.zenithColor.setHex(0x05030c);
       this.horizonColor.setHex(0x1a0e2c);
       this.sunColor.setHex(0xbb88ff);
@@ -961,10 +985,10 @@ export class DayNightCycle {
     } else if (sunElevation > 0.20) {
       // 1. Broad Sunny Daylight
       const t = Math.min(1, (sunElevation - 0.20) / 0.55);
-      skyColor = new THREE.Color(0x9bc2ff).lerp(new THREE.Color(0x71a5f5), t);
-      this.zenithColor.setHex(0x4c87eb).lerp(new THREE.Color(0x2e6be0), t);
-      this.horizonColor.setHex(0xb8d7ff).lerp(new THREE.Color(0x9dc6fc), t);
-      this.sunColor.setHex(0xfff4d4).lerp(new THREE.Color(0xfffaea), t);
+      skyColor.setHex(0x9bc2ff).lerp(this.tempColorB.setHex(0x71a5f5), t);
+      this.zenithColor.setHex(0x4c87eb).lerp(this.tempColorB.setHex(0x2e6be0), t);
+      this.horizonColor.setHex(0xb8d7ff).lerp(this.tempColorB.setHex(0x9dc6fc), t);
+      this.sunColor.setHex(0xfff4d4).lerp(this.tempColorB.setHex(0xfffaea), t);
 
       this.ambientLight.intensity = THREE.MathUtils.lerp(0.50, 0.58, t) * (0.65 + 0.35 * this.rainAttenuation);
       this.ambientLight.color.setHex(0xf4f8ff);
@@ -982,33 +1006,33 @@ export class DayNightCycle {
         this.sunGlowMesh.material.color.setHex(0xffffff);
         this.sunGlowMesh.material.opacity = 1.0 - rainFactor * 0.78;
       }
-      cloudTint.setHex(0xffffff).lerp(new THREE.Color(0x7d8a9c), rainFactor * 0.75);
+      cloudTint.setHex(0xffffff).lerp(this.tempColorB.setHex(0x7d8a9c), rainFactor * 0.75);
       nightFactor = 0.0;
     } else if (sunElevation > -0.15) {
       // 2. Sunset / Sunrise (Golden Hour & Vivid Rayleigh Twilight)
       const t = (sunElevation + 0.15) / 0.35; // 0 = dusk/night, 1 = daytime
-      skyColor = this.getRayleighScatteringColor(sunElevation);
-      this.zenithColor.setHex(0x0c1330).lerp(new THREE.Color(0x4b77c4), t);
+      skyColor.copy(this.getRayleighScatteringColor(sunElevation));
+      this.zenithColor.setHex(0x0c1330).lerp(this.tempColorB.setHex(0x4b77c4), t);
       this.horizonColor.copy(this.getAtmosphericHorizonColor());
-      this.sunColor.setHex(0xff5b24).lerp(new THREE.Color(0xffd27d), t);
+      this.sunColor.setHex(0xff5b24).lerp(this.tempColorB.setHex(0xffd27d), t);
 
       if (t > 0.5) {
         const subT = (t - 0.5) * 2;
-        cloudTint.setHex(0xffa866).lerp(new THREE.Color(0xffffff), subT);
+        cloudTint.setHex(0xffa866).lerp(this.tempColorB.setHex(0xffffff), subT);
       } else {
         const subT = t * 2;
-        cloudTint.setHex(0x9a5c7e).lerp(new THREE.Color(0xffa866), subT);
+        cloudTint.setHex(0x9a5c7e).lerp(this.tempColorB.setHex(0xffa866), subT);
       }
-      cloudTint.lerp(new THREE.Color(0x5d6675), rainFactor * 0.72);
+      cloudTint.lerp(this.tempColorB.setHex(0x5d6675), rainFactor * 0.72);
 
       this.ambientLight.intensity = THREE.MathUtils.lerp(0.36, 0.52, t) * (0.65 + 0.35 * this.rainAttenuation);
-      this.ambientLight.color.setHex(0x8899cc).lerp(new THREE.Color(0xffbd88), t);
+      this.ambientLight.color.setHex(0x8899cc).lerp(this.tempColorB.setHex(0xffbd88), t);
       this.hemisphereLight.intensity = THREE.MathUtils.lerp(0.24, 0.40, t) * (0.68 + 0.32 * this.rainAttenuation);
-      this.hemisphereLight.color.setHex(0x5566aa).lerp(new THREE.Color(0xffc694), t);
+      this.hemisphereLight.color.setHex(0x5566aa).lerp(this.tempColorB.setHex(0xffc694), t);
       this.hemisphereLight.groundColor.setHex(0x6b4a32);
 
       this.sunLight.intensity = THREE.MathUtils.lerp(0.0, 0.68, t) * this.rainAttenuation;
-      this.sunLight.color.setHex(0xff8a3c).lerp(new THREE.Color(0xffca7a), t);
+      this.sunLight.color.setHex(0xff8a3c).lerp(this.tempColorB.setHex(0xffca7a), t);
       this.moonLight.intensity = THREE.MathUtils.lerp(0.25, 0.0, t) * (0.6 + 0.4 * this.rainAttenuation);
 
       this.sunGlowMesh.visible = t > 0.12 && rainFactor < 0.85;
@@ -1018,12 +1042,12 @@ export class DayNightCycle {
 
       if (this.sunGlowMesh.material instanceof THREE.MeshBasicMaterial) {
         const goldenFactor = THREE.MathUtils.clamp(1.0 - Math.abs(sunElevation - 0.04) / 0.16, 0.0, 1.0);
-        this.sunGlowMesh.material.color.setHex(0xffffff).lerp(new THREE.Color(0xffb244), goldenFactor * 0.82);
+        this.sunGlowMesh.material.color.setHex(0xffffff).lerp(this.tempColorB.setHex(0xffb244), goldenFactor * 0.82);
         this.sunGlowMesh.material.opacity = (1.0 - rainFactor * 0.8) * Math.min(1, t * 1.6);
       }
     } else {
       // 3. Nighttime (Moonlit Indigo Vault + Milky Way + Twinkling Stars)
-      skyColor = new THREE.Color(0x060a14);
+      skyColor.setHex(0x060a14);
       this.zenithColor.setHex(0x050918);
       this.horizonColor.setHex(0x0e1830);
       this.sunColor.setHex(0xff6633);
@@ -1045,21 +1069,22 @@ export class DayNightCycle {
       }
       starOpacity = 1.0 * (1.0 - rainFactor * 0.85);
       nightFactor = 1.0;
-      cloudTint.setHex(0x384a66).lerp(new THREE.Color(0x202836), rainFactor * 0.65);
+      cloudTint.setHex(0x384a66).lerp(this.tempColorB.setHex(0x202836), rainFactor * 0.65);
     }
 
     // Dynamic lightning flash illumination
     if (this.lightningFlashFactor > 0.005) {
-      skyColor.lerp(new THREE.Color(0xf2f7ff), this.lightningFlashFactor * 0.95);
-      this.zenithColor.lerp(new THREE.Color(0xdbeaff), this.lightningFlashFactor * 0.85);
-      this.horizonColor.lerp(new THREE.Color(0xf2f7ff), this.lightningFlashFactor * 0.95);
+      this.tempColorA.setHex(0xf2f7ff);
+      skyColor.lerp(this.tempColorA, this.lightningFlashFactor * 0.95);
+      this.zenithColor.lerp(this.tempColorB.setHex(0xdbeaff), this.lightningFlashFactor * 0.85);
+      this.horizonColor.lerp(this.tempColorA, this.lightningFlashFactor * 0.95);
       this.ambientLight.intensity = THREE.MathUtils.lerp(this.ambientLight.intensity, 3.2, this.lightningFlashFactor);
-      this.ambientLight.color.lerp(new THREE.Color(0xf5f8ff), this.lightningFlashFactor);
+      this.ambientLight.color.lerp(this.tempColorB.setHex(0xf5f8ff), this.lightningFlashFactor);
       this.hemisphereLight.intensity = THREE.MathUtils.lerp(this.hemisphereLight.intensity, 2.6, this.lightningFlashFactor);
-      this.hemisphereLight.color.lerp(new THREE.Color(0xeef6ff), this.lightningFlashFactor);
+      this.hemisphereLight.color.lerp(this.tempColorB.setHex(0xeef6ff), this.lightningFlashFactor);
       this.sunLight.intensity = THREE.MathUtils.lerp(this.sunLight.intensity, 4.2, this.lightningFlashFactor);
-      this.sunLight.color.lerp(new THREE.Color(0xffffff), this.lightningFlashFactor);
-      cloudTint.lerp(new THREE.Color(0xeef6ff), this.lightningFlashFactor * 0.92);
+      this.sunLight.color.lerp(this.tempColorB.setHex(0xffffff), this.lightningFlashFactor);
+      cloudTint.lerp(this.tempColorB.setHex(0xeef6ff), this.lightningFlashFactor * 0.92);
     }
 
     if (this.isNightVisionActive) {
@@ -1069,21 +1094,21 @@ export class DayNightCycle {
     }
 
     this.currentSkyColor.copy(skyColor);
-    this.scene.background = skyColor;
+    this.scene.background = this.currentSkyColor;
     if (this.scene.fog && !(this.scene.fog as { userData?: { isUnderwater?: boolean } }).userData?.isUnderwater) {
-      this.scene.fog.color.copy(skyColor);
+      this.scene.fog.color.copy(this.currentSkyColor);
     }
 
     if (this.stars.material instanceof THREE.PointsMaterial) {
       this.stars.material.opacity = starOpacity;
     }
 
-    // Apply atmospheric tint to all cloud layers
-    for (const mat of this.cloudMaterials) {
-      if (mat instanceof THREE.MeshBasicMaterial) {
-        mat.color.copy(cloudTint);
-      }
-    }
+    // Update shared sun-lit cloud shader uniforms
+    this.cloudShaderUniforms.uSunDir.value.copy(this.sunDir);
+    this.cloudShaderUniforms.uSunColor.value.copy(this.sunColor);
+    this.cloudShaderUniforms.uCloudTint.value.copy(cloudTint);
+    this.cloudShaderUniforms.uNightFactor.value = nightFactor;
+    this.cloudShaderUniforms.uRainFactor.value = rainFactor;
 
     // Update GPU SkyDome shader uniforms
     if (this.skyDome) {
@@ -1122,15 +1147,15 @@ export class DayNightCycle {
   }
 
   public getSunPosition(): THREE.Vector3 {
-    return this.sunWorldPos.clone();
+    return this.sunPosOut.copy(this.sunWorldPos);
   }
 
   public getSunDirection(): THREE.Vector3 {
-    return this.sunDir.clone();
+    return this.sunDirOut.copy(this.sunDir);
   }
 
   public getSunColor(): THREE.Color {
-    return this.sunColor.clone();
+    return this.sunColorOut.copy(this.sunColor);
   }
 
   public getSunElevation(): number {
@@ -1173,28 +1198,22 @@ export class DayNightCycle {
 
     if (elevation > 0.20) {
       const t = Math.min(1.0, (elevation - 0.20) / 0.5);
-      return new THREE.Color(0x9bc2ff).lerp(new THREE.Color(0x71a5f5), t);
+      return this.rayleighColorOut.setHex(0x9bc2ff).lerp(this.tempColorA.setHex(0x71a5f5), t);
     } else if (elevation < -0.15) {
-      return new THREE.Color(0x060a14);
+      return this.rayleighColorOut.setHex(0x060a14);
     }
 
     const t = (elevation + 0.15) / 0.35;
 
     if (t > 0.55) {
       const subT = (t - 0.55) / 0.45;
-      const goldenScatter = new THREE.Color(0xff9a2b);
-      const daylightSky = new THREE.Color(0x8cb4ff);
-      return goldenScatter.lerp(daylightSky, subT);
+      return this.rayleighColorOut.setHex(0xff9a2b).lerp(this.tempColorA.setHex(0x8cb4ff), subT);
     } else if (t > 0.25) {
       const subT = (t - 0.25) / 0.30;
-      const sunsetCrimson = new THREE.Color(0xeb481e);
-      const goldenAmber = new THREE.Color(0xff9a2b);
-      return sunsetCrimson.lerp(goldenAmber, subT);
+      return this.rayleighColorOut.setHex(0xeb481e).lerp(this.tempColorA.setHex(0xff9a2b), subT);
     } else {
       const subT = t / 0.25;
-      const duskIndigo = new THREE.Color(0x18102e);
-      const sunsetCrimson = new THREE.Color(0xeb481e);
-      return duskIndigo.lerp(sunsetCrimson, subT);
+      return this.rayleighColorOut.setHex(0x18102e).lerp(this.tempColorA.setHex(0xeb481e), subT);
     }
   }
 
@@ -1202,10 +1221,8 @@ export class DayNightCycle {
     const elev = this.getSunElevation();
     if (elev > -0.12 && elev < 0.22) {
       const goldenIntensity = 1.0 - Math.abs(elev - 0.05) / 0.17;
-      const crimson = new THREE.Color(0xf05020);
-      const gold = new THREE.Color(0xffb238);
-      return crimson.lerp(gold, Math.max(0, Math.min(1, goldenIntensity)));
+      return this.horizonColorOut.setHex(0xf05020).lerp(this.tempColorA.setHex(0xffb238), Math.max(0, Math.min(1, goldenIntensity)));
     }
-    return this.currentSkyColor.clone();
+    return this.horizonColorOut.copy(this.currentSkyColor);
   }
 }

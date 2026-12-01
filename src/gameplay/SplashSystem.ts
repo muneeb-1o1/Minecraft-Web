@@ -44,7 +44,7 @@ const MAX_DROPLETS = 256;
 export class SplashSystem {
   public group: THREE.Group;
   private scene: THREE.Scene;
-  private world?: World;
+  public world?: World;
 
   public ripples: WaterRipple[] = [];
   public droplets: WaterDroplet[] = [];
@@ -65,6 +65,9 @@ export class SplashSystem {
   private dummyEuler: THREE.Euler = new THREE.Euler();
   private dummyScale: THREE.Vector3 = new THREE.Vector3();
   private dummyColor: THREE.Color = new THREE.Color();
+  private prevRippleCount: number = 0;
+  private prevDropletCount: number = 0;
+  private readonly ripplePosScratch: THREE.Vector3 = new THREE.Vector3();
 
   private static readonly DROPLET_COLORS = [0xa6d8fc, 0xcbe7ff, 0xffffff, 0x88c4f5, 0x6bb5ed];
 
@@ -232,25 +235,28 @@ export class SplashSystem {
     }
 
     const rCount = Math.min(this.ripples.length, MAX_RIPPLES);
-    this.dummyQuat.identity();
-    for (let i = 0; i < rCount; i++) {
-      const rip = this.ripples[i];
-      const progress = rip.age / rip.maxAge;
-      const fade = Math.max(0, 1.0 - progress);
-      const brightness = Math.max(0.1, fade * fade);
+    if (rCount > 0 || this.prevRippleCount > 0) {
+      this.dummyQuat.identity();
+      for (let i = 0; i < rCount; i++) {
+        const rip = this.ripples[i];
+        const progress = rip.age / rip.maxAge;
+        const fade = Math.max(0, 1.0 - progress);
+        const brightness = Math.max(0.1, fade * fade);
 
-      this.dummyPos.set(rip.x, rip.y, rip.z);
-      this.dummyScale.set(rip.currentScale, 1.0, rip.currentScale);
-      this.dummyMatrix.compose(this.dummyPos, this.dummyQuat, this.dummyScale);
-      this.rippleInstanced.setMatrixAt(i, this.dummyMatrix);
+        this.dummyPos.set(rip.x, rip.y, rip.z);
+        this.dummyScale.set(rip.currentScale, 1.0, rip.currentScale);
+        this.dummyMatrix.compose(this.dummyPos, this.dummyQuat, this.dummyScale);
+        this.rippleInstanced.setMatrixAt(i, this.dummyMatrix);
 
-      this.dummyColor.setHex(0x9ed6ff).multiplyScalar(brightness);
-      this.rippleInstanced.setColorAt(i, this.dummyColor);
-    }
-    this.rippleInstanced.count = rCount;
-    this.rippleInstanced.instanceMatrix.needsUpdate = true;
-    if (this.rippleInstanced.instanceColor) {
-      this.rippleInstanced.instanceColor.needsUpdate = true;
+        this.dummyColor.setHex(0x9ed6ff).multiplyScalar(brightness);
+        this.rippleInstanced.setColorAt(i, this.dummyColor);
+      }
+      this.rippleInstanced.count = rCount;
+      this.rippleInstanced.instanceMatrix.needsUpdate = true;
+      if (this.rippleInstanced.instanceColor) {
+        this.rippleInstanced.instanceColor.needsUpdate = true;
+      }
+      this.prevRippleCount = rCount;
     }
 
     // 2. Update pooled water droplets
@@ -272,32 +278,36 @@ export class SplashSystem {
       const belowWater = drop.y <= drop.waterY && drop.vy < 0;
       if (drop.age >= drop.maxAge || belowWater) {
         if (belowWater && Math.random() < 0.25 && this.ripples.length < 16) {
-          this.spawnRipple(new THREE.Vector3(drop.x, drop.waterY, drop.z), 0.35, 1);
+          this.ripplePosScratch.set(drop.x, drop.waterY, drop.z);
+          this.spawnRipple(this.ripplePosScratch, 0.35, 1);
         }
         this.droplets.splice(i, 1);
       }
     }
 
     const dCount = Math.min(this.droplets.length, MAX_DROPLETS);
-    for (let i = 0; i < dCount; i++) {
-      const drop = this.droplets[i];
-      const lifeRatio = Math.max(0.05, 1.0 - drop.age / drop.maxAge);
-      const s = drop.size * lifeRatio;
+    if (dCount > 0 || this.prevDropletCount > 0) {
+      for (let i = 0; i < dCount; i++) {
+        const drop = this.droplets[i];
+        const lifeRatio = Math.max(0.05, 1.0 - drop.age / drop.maxAge);
+        const s = drop.size * lifeRatio;
 
-      this.dummyPos.set(drop.x, drop.y, drop.z);
-      this.dummyEuler.set(drop.rx, drop.ry, drop.rz);
-      this.dummyQuat.setFromEuler(this.dummyEuler);
-      this.dummyScale.set(s, s, s);
-      this.dummyMatrix.compose(this.dummyPos, this.dummyQuat, this.dummyScale);
-      this.dropletInstanced.setMatrixAt(i, this.dummyMatrix);
+        this.dummyPos.set(drop.x, drop.y, drop.z);
+        this.dummyEuler.set(drop.rx, drop.ry, drop.rz);
+        this.dummyQuat.setFromEuler(this.dummyEuler);
+        this.dummyScale.set(s, s, s);
+        this.dummyMatrix.compose(this.dummyPos, this.dummyQuat, this.dummyScale);
+        this.dropletInstanced.setMatrixAt(i, this.dummyMatrix);
 
-      this.dummyColor.setHex(drop.colorHex);
-      this.dropletInstanced.setColorAt(i, this.dummyColor);
-    }
-    this.dropletInstanced.count = dCount;
-    this.dropletInstanced.instanceMatrix.needsUpdate = true;
-    if (this.dropletInstanced.instanceColor) {
-      this.dropletInstanced.instanceColor.needsUpdate = true;
+        this.dummyColor.setHex(drop.colorHex);
+        this.dropletInstanced.setColorAt(i, this.dummyColor);
+      }
+      this.dropletInstanced.count = dCount;
+      this.dropletInstanced.instanceMatrix.needsUpdate = true;
+      if (this.dropletInstanced.instanceColor) {
+        this.dropletInstanced.instanceColor.needsUpdate = true;
+      }
+      this.prevDropletCount = dCount;
     }
   }
 
@@ -306,6 +316,8 @@ export class SplashSystem {
     this.droplets = [];
     this.rippleInstanced.count = 0;
     this.dropletInstanced.count = 0;
+    this.prevRippleCount = 0;
+    this.prevDropletCount = 0;
     this.rippleInstanced.instanceMatrix.needsUpdate = true;
     this.dropletInstanced.instanceMatrix.needsUpdate = true;
   }

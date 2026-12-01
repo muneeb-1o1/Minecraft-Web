@@ -35,10 +35,13 @@ function isStackEnchanted(stack: RichItemStack | null | undefined): boolean {
   );
 }
 
+export type TouchActionMode = 'tap' | 'quick' | 'split';
+
 export class DragDropManager {
   public atlas: TextureAtlas;
   public sounds: SoundManager;
   public heldStack: ItemStack | null = null;
+  public touchActionMode: TouchActionMode = 'tap';
 
   private isContainerOpen: boolean = false;
   private draggedItemEl: HTMLElement | null = null;
@@ -47,6 +50,8 @@ export class DragDropManager {
   private boundTooltipEls: WeakSet<HTMLElement> = new WeakSet();
   private lastMouseX: number = 0;
   private lastMouseY: number = 0;
+  private touchTooltipTimer: number | null = null;
+  private activeSourceSlotEl: HTMLElement | null = null;
 
   constructor(atlas: TextureAtlas, sounds: SoundManager) {
     this.atlas = atlas;
@@ -64,6 +69,14 @@ export class DragDropManager {
         }
       });
 
+      window.addEventListener('pointermove', (e: PointerEvent) => {
+        this.lastMouseX = e.clientX;
+        this.lastMouseY = e.clientY;
+        if (this.isContainerOpen && this.heldStack) {
+          this.positionDraggedEl(e.clientX, e.clientY);
+        }
+      }, { passive: true });
+
       const updateFromTouch = (e: TouchEvent) => {
         const touch = e.touches[0] || e.changedTouches[0];
         if (!touch) return;
@@ -75,6 +88,59 @@ export class DragDropManager {
       };
       window.addEventListener('touchstart', updateFromTouch, { passive: true });
       window.addEventListener('touchmove', updateFromTouch, { passive: true });
+
+      // Global delegation for Touch Action Mode Switch pills across Inventory, Furnace, Chest, Enchanting
+      document.addEventListener('click', (e: MouseEvent) => {
+        const target = e.target as HTMLElement | null;
+        const pill = target?.closest?.('.touch-mode-pill[data-touch-action-mode]') as HTMLElement | null;
+        if (!pill) return;
+        const mode = pill.dataset.touchActionMode as TouchActionMode | undefined;
+        if (mode === 'tap' || mode === 'quick' || mode === 'split') {
+          e.preventDefault();
+          e.stopPropagation();
+          this.setTouchActionMode(mode);
+          this.sounds.playClick();
+        }
+      });
+    }
+  }
+
+  public setTouchActionMode(mode: TouchActionMode): void {
+    this.touchActionMode = mode;
+    if (typeof document === 'undefined') return;
+    const pills = document.querySelectorAll('.touch-mode-pill[data-touch-action-mode]');
+    pills.forEach((el) => {
+      const pill = el as HTMLElement;
+      pill.classList.toggle('active', pill.dataset.touchActionMode === mode);
+    });
+  }
+
+  public bindSlotPress(
+    el: HTMLElement,
+    handler: (e: PointerEvent | MouseEvent) => void
+  ): void {
+    let lastPointerDownAt = 0;
+    const hasPointerEvent = typeof window !== 'undefined' && 'PointerEvent' in window;
+    if (hasPointerEvent) {
+      el.addEventListener('pointerdown', (e: PointerEvent) => {
+        lastPointerDownAt = performance.now();
+        handler(e);
+      });
+      el.addEventListener('mousedown', (e: MouseEvent) => {
+        if (performance.now() - lastPointerDownAt < 450) return;
+        handler(e);
+      });
+    } else {
+      el.addEventListener('mousedown', (e: MouseEvent) => {
+        handler(e);
+      });
+    }
+  }
+
+  private clearTouchSourceHighlight(): void {
+    if (this.activeSourceSlotEl) {
+      this.activeSourceSlotEl.classList.remove('touch-source-slot');
+      this.activeSourceSlotEl = null;
     }
   }
 
@@ -82,6 +148,7 @@ export class DragDropManager {
     this.isContainerOpen = open;
     if (!open) {
       this.hideTooltip();
+      this.clearTouchSourceHighlight();
     }
     this.updateDraggedPreview();
   }
@@ -126,12 +193,14 @@ export class DragDropManager {
   }
 
   public handleSlotInteraction(
-    e: MouseEvent,
+    e: MouseEvent | PointerEvent,
     getter: () => ItemStack | null,
     setter: (s: ItemStack | null) => void,
     options?: SlotInteractionOptions
   ): void {
     e.preventDefault();
+    const isTouch = 'pointerType' in e && e.pointerType === 'touch';
+
     if (e.clientX > 0 || e.clientY > 0) {
       this.lastMouseX = e.clientX;
       this.lastMouseY = e.clientY;
@@ -142,9 +211,15 @@ export class DragDropManager {
     }
 
     const current = getter();
+    const useQuick =
+      e.shiftKey ||
+      (this.touchActionMode === 'quick' && !this.heldStack && (e.button === 0 || isTouch));
+    const useSplit =
+      e.button === 2 ||
+      (this.touchActionMode === 'split' && (e.button === 0 || isTouch));
 
-    // Shift+Click quick-move
-    if (e.shiftKey) {
+    // Shift+Click or Quick Move mode transfer
+    if (useQuick) {
       if (current && options?.onShiftClick) {
         const snapshot = this.cloneStack(current);
         const beforeRef = current;
@@ -156,6 +231,7 @@ export class DragDropManager {
           this.hideTooltip();
         }
       }
+      this.clearTouchSourceHighlight();
       this.updateDraggedPreview();
       return;
     }
@@ -179,13 +255,17 @@ export class DragDropManager {
           this.sounds.playPop();
         }
       }
-      this.hideTooltip();
+      if (isTouch && this.heldStack && e.currentTarget instanceof HTMLElement) {
+        this.showTouchTooltip(e.currentTarget, this.heldStack, 1400);
+      } else {
+        this.hideTooltip();
+      }
       this.updateDraggedPreview();
       return;
     }
 
-    if (e.button === 0) {
-      // Left click: pick up, place, merge, or swap
+    if (!useSplit && (e.button === 0 || isTouch)) {
+      // Left click / Tap: pick up, place, merge, or swap
       if (!this.heldStack) {
         if (current) {
           const picked = this.cloneStack(current);
@@ -193,6 +273,12 @@ export class DragDropManager {
           setter(null);
           options?.onPickup?.(this.cloneStack(picked));
           this.sounds.playClick();
+          if (isTouch && e.currentTarget instanceof HTMLElement) {
+            this.clearTouchSourceHighlight();
+            this.activeSourceSlotEl = e.currentTarget;
+            e.currentTarget.classList.add('touch-source-slot');
+            this.showTouchTooltip(e.currentTarget, picked, 1400);
+          }
         }
       } else {
         if (options?.filter && !options.filter(this.heldStack)) {
@@ -220,10 +306,16 @@ export class DragDropManager {
           setter(this.cloneStack(this.heldStack));
           this.heldStack = tmp;
           this.sounds.playClick();
+          if (isTouch && e.currentTarget instanceof HTMLElement) {
+            this.clearTouchSourceHighlight();
+            this.activeSourceSlotEl = e.currentTarget;
+            e.currentTarget.classList.add('touch-source-slot');
+            this.showTouchTooltip(e.currentTarget, tmp, 1400);
+          }
         }
       }
-    } else if (e.button === 2) {
-      // Right click: half-split when empty hand, or place 1 item when holding
+    } else if (useSplit) {
+      // Right click or Split Half mode: half-split when empty hand, or place 1 item when holding
       if (!this.heldStack) {
         if (current) {
           const half = Math.ceil(current.count / 2);
@@ -232,6 +324,12 @@ export class DragDropManager {
           setter(remainder > 0 ? this.cloneStack(current, remainder) : null);
           options?.onPickup?.(this.cloneStack(this.heldStack));
           this.sounds.playClick();
+          if (isTouch && e.currentTarget instanceof HTMLElement) {
+            this.clearTouchSourceHighlight();
+            this.activeSourceSlotEl = e.currentTarget;
+            e.currentTarget.classList.add('touch-source-slot');
+            this.showTouchTooltip(e.currentTarget, this.heldStack, 1400);
+          }
         }
       } else {
         if (options?.filter && !options.filter(this.heldStack)) {
@@ -259,7 +357,10 @@ export class DragDropManager {
       }
     }
 
-    if (this.heldStack) {
+    if (!this.heldStack) {
+      this.clearTouchSourceHighlight();
+    }
+    if (!isTouch && this.heldStack) {
       this.hideTooltip();
     }
     this.updateDraggedPreview();
@@ -291,6 +392,32 @@ export class DragDropManager {
     el.addEventListener('mouseleave', () => {
       this.hideTooltip();
     });
+
+    if (typeof window !== 'undefined' && 'PointerEvent' in window) {
+      el.addEventListener('pointerdown', (e: PointerEvent) => {
+        if (e.pointerType !== 'touch') return;
+        const stack = this.tooltipGetters.get(el)?.();
+        if (stack && !this.heldStack) {
+          this.showTouchTooltip(el, stack, 1600);
+        }
+      });
+    }
+  }
+
+  public showTouchTooltip(el: HTMLElement, item: ItemStack, durationMs: number = 1500): void {
+    const rect = el.getBoundingClientRect();
+    const fakeCoords = {
+      clientX: Math.round(rect.left + rect.width * 0.5 - 60),
+      clientY: Math.max(12, Math.round(rect.top - 58))
+    } as MouseEvent;
+    this.showTooltip(fakeCoords, item);
+    if (this.touchTooltipTimer !== null) {
+      clearTimeout(this.touchTooltipTimer);
+    }
+    this.touchTooltipTimer = window.setTimeout(() => {
+      this.touchTooltipTimer = null;
+      this.hideTooltip();
+    }, durationMs);
   }
 
   public renderSlotContent(el: HTMLElement, stack: ItemStack | null, atlas: TextureAtlas): void {
@@ -360,6 +487,7 @@ export class DragDropManager {
     }
 
     this.heldStack = null;
+    this.clearTouchSourceHighlight();
     this.hideTooltip();
     this.updateDraggedPreview();
   }
@@ -453,6 +581,10 @@ export class DragDropManager {
   }
 
   public hideTooltip(): void {
+    if (this.touchTooltipTimer !== null) {
+      clearTimeout(this.touchTooltipTimer);
+      this.touchTooltipTimer = null;
+    }
     if (!this.tooltipEl && typeof document !== 'undefined') {
       this.tooltipEl = document.getElementById('mc-tooltip');
     }
@@ -478,7 +610,10 @@ export class DragDropManager {
 
   private positionDraggedEl(x: number, y: number): void {
     if (!this.draggedItemEl) return;
-    if (document.body.classList.contains('has-touch')) {
+    const isTouchBody =
+      document.body.classList.contains('has-touch') ||
+      document.body.classList.contains('touch-device');
+    if (isTouchBody) {
       if (x > 0 || y > 0) {
         const clampedX = Math.max(24, Math.min(window.innerWidth - 24, x));
         const clampedY = Math.max(24, Math.min(window.innerHeight - 24, y - 28));
