@@ -85,23 +85,53 @@ export class ChestManager {
       return s - Math.floor(s);
     };
 
-    // Authentic Minecraft village & dungeon loot pool
-    const lootPool = [
-      { id: ItemId.BREAD, min: 2, max: 6 },
-      { id: ItemId.APPLE, min: 1, max: 4 },
-      { id: ItemId.IRON_INGOT, min: 2, max: 5 },
-      { id: ItemId.GOLD_INGOT, min: 1, max: 3 },
-      { id: ItemId.EMERALD, min: 1, max: 4 },
-      { id: ItemId.DIAMOND, min: 1, max: 2 },
-      { id: ItemId.IRON_PICKAXE, min: 1, max: 1 },
-      { id: ItemId.IRON_SWORD, min: 1, max: 1 },
-      { id: ItemId.BOW, min: 1, max: 1 },
-      { id: ItemId.ARROW, min: 4, max: 12 },
-      { id: ItemId.WHEAT, min: 3, max: 7 },
-      { id: Block.TORCH, min: 4, max: 8 },
-      { id: ItemId.COAL, min: 3, max: 8 },
-      { id: ItemId.RAW_FISH, min: 1, max: 3 }
-    ];
+    const isSubterranean = y < 40;
+    const isFortressBand = y >= 40 && y <= 50 && (Math.abs(x) > 20 || Math.abs(z) > 20);
+
+    // Authentic Minecraft village, dungeon, temple & nether fortress loot pool
+    const lootPool = isSubterranean
+      ? [
+          { id: ItemId.STRING, min: 2, max: 5 },
+          { id: ItemId.BONE, min: 2, max: 5 },
+          { id: ItemId.GUNPOWDER, min: 1, max: 4 },
+          { id: ItemId.ENDER_PEARL, min: 1, max: 2 },
+          { id: ItemId.IRON_INGOT, min: 2, max: 5 },
+          { id: ItemId.GOLD_INGOT, min: 1, max: 3 },
+          { id: ItemId.DIAMOND, min: 1, max: 2 },
+          { id: ItemId.SUGAR, min: 1, max: 3 },
+          { id: ItemId.IRON_PICKAXE, min: 1, max: 1 },
+          { id: Block.TORCH, min: 4, max: 8 },
+          { id: ItemId.BREAD, min: 2, max: 5 },
+          { id: ItemId.COAL, min: 3, max: 8 }
+        ]
+      : isFortressBand
+      ? [
+          { id: ItemId.BLAZE_ROD, min: 1, max: 2 },
+          { id: ItemId.NETHER_WART, min: 2, max: 5 },
+          { id: ItemId.GOLD_INGOT, min: 2, max: 5 },
+          { id: ItemId.DIAMOND, min: 1, max: 2 },
+          { id: ItemId.IRON_SWORD, min: 1, max: 1 },
+          { id: ItemId.GLOWSTONE_DUST, min: 2, max: 6 },
+          { id: ItemId.GLASS_BOTTLE, min: 1, max: 3 },
+          { id: ItemId.BREAD, min: 2, max: 4 }
+        ]
+      : [
+          { id: ItemId.BREAD, min: 2, max: 6 },
+          { id: ItemId.APPLE, min: 1, max: 4 },
+          { id: ItemId.IRON_INGOT, min: 2, max: 5 },
+          { id: ItemId.GOLD_INGOT, min: 1, max: 3 },
+          { id: ItemId.EMERALD, min: 1, max: 4 },
+          { id: ItemId.DIAMOND, min: 1, max: 2 },
+          { id: ItemId.IRON_PICKAXE, min: 1, max: 1 },
+          { id: ItemId.IRON_SWORD, min: 1, max: 1 },
+          { id: ItemId.BOW, min: 1, max: 1 },
+          { id: ItemId.ARROW, min: 4, max: 12 },
+          { id: ItemId.WHEAT, min: 3, max: 7 },
+          { id: ItemId.ENDER_PEARL, min: 1, max: 1 },
+          { id: Block.TORCH, min: 4, max: 8 },
+          { id: ItemId.COAL, min: 3, max: 8 },
+          { id: ItemId.RAW_FISH, min: 1, max: 3 }
+        ];
 
     // Populate 5 to 8 randomized distinct slots
     const numItems = 5 + Math.floor(pseudoRand(1) * 4);

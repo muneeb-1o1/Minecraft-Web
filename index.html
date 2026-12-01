@@ -21,6 +21,12 @@
 
   <!-- In-Game HUD -->
   <div id="hud" class="hidden">
+    <div id="boss-bar-container" class="hidden">
+      <div id="boss-bar-title">Ender Dragon</div>
+      <div class="boss-bar-track">
+        <div id="boss-bar-fill"></div>
+      </div>
+    </div>
     <!-- Live Corner FPS Pill -->
     <div id="fps-pill" class="fps-pill">60 FPS</div>
 
@@ -448,6 +454,41 @@
   <div id="dragged-item" class="dragged-item hidden"></div>
 
   <!-- Pause Menu (ESC) -->
+  <!-- Brewing Stand GUI -->
+  <div id="brewing-screen" class="screen-modal hidden">
+    <div class="minecraft-window brewing-window">
+      <div class="window-header">
+        <span>Brewing Stand</span>
+        <button class="close-btn" id="brewing-close-btn">&times;</button>
+      </div>
+
+      <div class="brewing-station">
+        <div class="brewing-top-row">
+          <div class="brewing-fuel-wrap">
+            <div class="slot" id="brewing-fuel-slot" title="Blaze Powder Fuel"></div>
+            <div class="brewing-fuel-bar-track"><div id="brewing-fuel-fill"></div></div>
+          </div>
+          <div class="slot" id="brewing-ingredient-slot" title="Brewing Ingredient"></div>
+          <div class="brewing-progress-track"><div id="brewing-progress-fill"></div></div>
+        </div>
+        <div class="brewing-bottles-row">
+          <div class="slot" id="brewing-bottle-0"></div>
+          <div class="slot brewing-bottle-middle" id="brewing-bottle-1"></div>
+          <div class="slot" id="brewing-bottle-2"></div>
+        </div>
+      </div>
+
+      <div class="touch-action-mode-bar" id="brewing-touch-actions" role="group" aria-label="Touch Brewing Mode">
+        <button type="button" class="touch-mode-pill active" data-touch-action-mode="tap">Tap</button>
+        <button type="button" class="touch-mode-pill" data-touch-action-mode="quick">Quick Move</button>
+        <button type="button" class="touch-mode-pill" data-touch-action-mode="split">Split Half</button>
+      </div>
+      <div class="inventory-title">Inventory</div>
+      <div class="slots-grid main-inventory" id="brewing-player-slots"></div>
+      <div class="slots-grid hotbar-inventory" id="brewing-hotbar-slots"></div>
+    </div>
+  </div>
+
   <div id="pause-menu" class="screen-modal hidden">
     <div class="menu-dialog">
       <h2 class="menu-title">Game Paused</h2>

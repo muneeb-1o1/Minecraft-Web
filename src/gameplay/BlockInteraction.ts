@@ -26,6 +26,7 @@ import { RedstoneManager } from './RedstoneManager';
 import { SplashSystem } from './SplashSystem';
 import { ParticleEmitterSystem } from './ParticleEmitter';
 import { ChestManager } from './ChestManager';
+import { BrewingManager } from './BrewingManager';
 import { BoatEntity } from '../entities/BoatEntity';
 import { MinecartEntity } from '../entities/MinecartEntity';
 import { TerrainGenerator } from '../world/TerrainGenerator';
@@ -52,6 +53,7 @@ export class BlockInteraction {
   public redstoneManager?: RedstoneManager;
   public advancements?: AdvancementManager;
   public chestManager?: ChestManager;
+  public brewingManager?: BrewingManager;
 
   // Real-time eating & drinking mechanics
   public isEating: boolean = false;
@@ -129,6 +131,7 @@ export class BlockInteraction {
   public onOpenChest?: (pos: THREE.Vector3) => void;
   public onOpenBed?: (pos: THREE.Vector3) => void;
   public onOpenEnchanting?: (pos: THREE.Vector3) => void;
+  public onOpenBrewing?: (pos: THREE.Vector3) => void;
 
   constructor(
     scene: THREE.Scene,
@@ -399,12 +402,15 @@ export class BlockInteraction {
       ItemId.PORKCHOP,
       ItemId.RAW_CHICKEN,
       ItemId.RAW_FISH,
-      ItemId.COOKED_FISH
+      ItemId.COOKED_FISH,
+      ItemId.SPIDER_EYE
     ].includes(id);
   }
 
   private isPotionItem(id: number): boolean {
     return [
+      ItemId.WATER_BOTTLE,
+      ItemId.AWKWARD_POTION,
       ItemId.POTION_HEALING,
       ItemId.POTION_SPEED,
       ItemId.POTION_FIRE_RESISTANCE,
@@ -423,6 +429,7 @@ export class BlockInteraction {
       case ItemId.RAW_CHICKEN: return { hunger: 2, health: 1 };
       case ItemId.RAW_FISH: return { hunger: 2, health: 1 };
       case ItemId.COOKED_FISH: return { hunger: 5, health: 3 };
+      case ItemId.SPIDER_EYE: return { hunger: 2, health: -2 };
       default: return { hunger: 2, health: 1 };
     }
   }
@@ -622,7 +629,30 @@ export class BlockInteraction {
         return;
       }
 
-      // 5. Bucket Fluid Scooping (Raycast targeting water/lava blocks)
+      // 5. Bucket & Glass Bottle Fluid Scooping (Raycast targeting water/lava blocks)
+      if (held && held.id === ItemId.GLASS_BOTTLE) {
+        const isIso = this.player.perspective === CameraPerspective.THIRD_PERSON_ISOMETRIC;
+        const maxRayDist = isIso ? (this.player.isoDistance + 6.0) : 5.5;
+        const fluidHit = this.world.raycast(rayOrigin, rayDir, maxRayDist, true, this.secondaryRayHitScratch);
+
+        if (fluidHit.hit && fluidHit.block === Block.WATER) {
+          this.sounds.playSplash();
+          this.player.triggerSwing();
+          if (this.player.gameMode === 'survival') {
+            const slot = this.inventory.getSelectedSlot();
+            if (held.count <= 1) {
+              this.inventory.setSlot(slot, { id: ItemId.WATER_BOTTLE, count: 1 });
+            } else {
+              this.inventory.removeFromSlot(slot, 1);
+              this.inventory.addItem(ItemId.WATER_BOTTLE, 1);
+            }
+          } else {
+            this.inventory.addItem(ItemId.WATER_BOTTLE, 1);
+          }
+          return;
+        }
+      }
+
       if (held && held.id === ItemId.BUCKET) {
         const isIso = this.player.perspective === CameraPerspective.THIRD_PERSON_ISOMETRIC;
         const maxRayDist = isIso ? (this.player.isoDistance + 6.0) : 5.5;
@@ -825,6 +855,13 @@ export class BlockInteraction {
         } else {
           this.enchantingManager.applyEnchantment(0, hitPos);
         }
+        return;
+      }
+
+      // Right-click Brewing Stand
+      if (hitBlock === Block.BREWING_STAND) {
+        this.sounds.playClick();
+        this.onOpenBrewing?.(hitPos);
         return;
       }
 
@@ -1418,6 +1455,17 @@ export class BlockInteraction {
     if (success) {
       if (block === Block.ENCHANTING_TABLE) {
         this.enchantingManager.unregisterTable(pos.x, pos.y, pos.z);
+      }
+      if (block === Block.BREWING_STAND && this.brewingManager) {
+        const stand = this.brewingManager.removeStand(pos);
+        if (stand) {
+          const dropCenter = new THREE.Vector3(pos.x + 0.5, pos.y + 0.5, pos.z + 0.5);
+          if (stand.ingredient) this.spawnDroppedItem(stand.ingredient.id, stand.ingredient.count, dropCenter);
+          if (stand.fuel) this.spawnDroppedItem(stand.fuel.id, stand.fuel.count, dropCenter);
+          for (const b of stand.bottles) {
+            if (b) this.spawnDroppedItem(b.id, b.count, dropCenter);
+          }
+        }
       }
       if (block === Block.CHEST) {
         this.chestManager?.removeChest(pos);

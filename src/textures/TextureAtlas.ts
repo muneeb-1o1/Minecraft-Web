@@ -3029,6 +3029,8 @@ export class TextureAtlas {
 
       if (
         itemId === ItemId.GLASS_BOTTLE ||
+        itemId === ItemId.WATER_BOTTLE ||
+        itemId === ItemId.AWKWARD_POTION ||
         itemId === ItemId.POTION_HEALING ||
         itemId === ItemId.POTION_SPEED ||
         itemId === ItemId.POTION_FIRE_RESISTANCE ||
@@ -3037,7 +3039,9 @@ export class TextureAtlas {
       ) {
         let liq = '';
         let hi = '';
-        if (itemId === ItemId.POTION_HEALING) { liq = '#ff3838'; hi = '#ff8585'; }
+        if (itemId === ItemId.WATER_BOTTLE) { liq = '#3b82f6'; hi = '#93c5fd'; }
+        else if (itemId === ItemId.AWKWARD_POTION) { liq = '#4f5de8'; hi = '#93a2ff'; }
+        else if (itemId === ItemId.POTION_HEALING) { liq = '#ff3838'; hi = '#ff8585'; }
         else if (itemId === ItemId.POTION_SPEED) { liq = '#1ecbe1'; hi = '#88efff'; }
         else if (itemId === ItemId.POTION_FIRE_RESISTANCE) { liq = '#ff9933'; hi = '#ffd17a'; }
         else if (itemId === ItemId.POTION_NIGHT_VISION) { liq = '#17c296'; hi = '#6ef2ce'; }
@@ -3054,6 +3058,44 @@ export class TextureAtlas {
           rect(6, 7, 4, 5, '#e8f4fa');
           rect(6, 8, 1, 3, '#ffffff');
         }
+        return;
+      }
+
+      if (itemId === ItemId.STRING) {
+        rect(4, 10, 2, 2, '#cbd5e1');
+        rect(6, 8, 2, 2, '#f8fafc');
+        rect(8, 6, 2, 2, '#e2e8f0');
+        rect(10, 4, 2, 2, '#f8fafc');
+        put(5, 9, '#94a3b8'); put(7, 7, '#cbd5e1'); put(9, 5, '#cbd5e1');
+        return;
+      }
+
+      if (itemId === ItemId.SPIDER_EYE) {
+        rect(5, 4, 6, 8, '#7f1d1d');
+        rect(4, 5, 8, 6, '#991b1b');
+        rect(6, 6, 4, 4, '#dc2626');
+        rect(7, 6, 2, 2, '#a3e635');
+        put(6, 5, '#fca5a5');
+        return;
+      }
+
+      if (itemId === ItemId.SUGAR) {
+        rect(4, 10, 8, 2, '#cbd5e1');
+        rect(5, 8, 6, 2, '#e2e8f0');
+        rect(6, 6, 4, 2, '#f8fafc');
+        rect(7, 5, 2, 1, '#ffffff');
+        put(6, 10, '#ffffff'); put(9, 9, '#ffffff');
+        return;
+      }
+
+      if (itemId === ItemId.DRAGON_EGG) {
+        rect(5, 4, 6, 9, '#09090b');
+        rect(4, 6, 8, 6, '#18181b');
+        rect(6, 3, 4, 1, '#27272a');
+        rect(6, 13, 4, 1, '#09090b');
+        put(6, 5, '#c026d3'); put(9, 7, '#a21caf');
+        put(5, 9, '#e879f9'); put(8, 10, '#c026d3');
+        put(7, 6, '#581c87'); put(6, 11, '#701a75');
         return;
       }
 

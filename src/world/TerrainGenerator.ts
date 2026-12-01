@@ -575,6 +575,10 @@ export class TerrainGenerator {
     // 2. Abandoned Mineshafts (deterministic across chunk boundaries via continuous corridor grid)
     this.generateMineshaftNetwork(data, chunkX, chunkZ);
 
+    // 2b. Underground Monster Dungeons & Desert Temples (deterministic cross-chunk structures)
+    this.generateMonsterDungeons(data, chunkX, chunkZ);
+    this.generateDesertTemples(data, chunkX, chunkZ);
+
     // 3. Desert Palm Oasis (cross-chunk deterministic at sparse desert cells)
     for (let wx = startX - 5; wx < startX + 21; wx++) {
       for (let wz = startZ - 5; wz < startZ + 21; wz++) {
@@ -1485,6 +1489,9 @@ export class TerrainGenerator {
       }
     }
 
+    // Nether Fortresses (continuous Nether Brick viaducts, Blaze spawner keeps, Wart alcoves & loot chests)
+    this.generateNetherFortresses(data, chunkX, chunkZ);
+
     // Return Portal frame at chunk (0, 0)
     if (chunkX === 0 && chunkZ === 0) {
       const px = 6;
@@ -1511,6 +1518,236 @@ export class TerrainGenerator {
     }
 
     return data;
+  }
+
+  // Cross-chunk Underground Monster Dungeons (cobble chamber, center Spawner, corner Chests)
+  private generateMonsterDungeons(data: Uint8Array, chunkX: number, chunkZ: number) {
+    const startX = chunkX * TerrainGenerator.CHUNK_WIDTH;
+    const startZ = chunkZ * TerrainGenerator.CHUNK_DEPTH;
+
+    for (let cx = chunkX - 1; cx <= chunkX + 1; cx++) {
+      for (let cz = chunkZ - 1; cz <= chunkZ + 1; cz++) {
+        const modX = ((cx % 5) + 5) % 5;
+        const modZ = ((cz % 5) + 5) % 5;
+        if (modX !== 2 || modZ !== 2) continue;
+
+        const centerX = cx * 16 + 8;
+        const centerZ = cz * 16 + 8;
+        const baseY = 20 + Math.floor(hash2D(cx, cz, this.seed + 8811) * 14);
+
+        for (let dx = -3; dx <= 3; dx++) {
+          for (let dz = -3; dz <= 3; dz++) {
+            for (let dy = 0; dy <= 4; dy++) {
+              const isBoundaryX = Math.abs(dx) === 3;
+              const isBoundaryZ = Math.abs(dz) === 3;
+              const isWall = isBoundaryX || isBoundaryZ;
+              if (dy === 0 || dy === 4 || isWall) {
+                const isMossyAccent = ((cx * 7 + dx * 3 + dy + dz * 5) & 3) === 0;
+                const block = isMossyAccent ? Block.STONE : Block.COBBLESTONE;
+                this.setChunkBlockIfInBounds(data, startX, startZ, centerX + dx, baseY + dy, centerZ + dz, block, false);
+              } else {
+                this.setChunkBlockIfInBounds(data, startX, startZ, centerX + dx, baseY + dy, centerZ + dz, Block.AIR, false);
+              }
+            }
+          }
+        }
+
+        // Center Monster Spawner + loot chests + dungeon torches
+        this.setChunkBlockIfInBounds(data, startX, startZ, centerX, baseY + 1, centerZ, Block.SPAWNER, false);
+        this.setChunkBlockIfInBounds(data, startX, startZ, centerX - 2, baseY + 1, centerZ - 2, Block.CHEST, false);
+        this.setChunkBlockIfInBounds(data, startX, startZ, centerX + 2, baseY + 1, centerZ + 2, Block.CHEST, false);
+        this.setChunkBlockIfInBounds(data, startX, startZ, centerX - 2, baseY + 2, centerZ + 2, Block.TORCH, false);
+        this.setChunkBlockIfInBounds(data, startX, startZ, centerX + 2, baseY + 2, centerZ - 2, Block.TORCH, false);
+      }
+    }
+  }
+
+  // Cross-chunk Sandstone Desert Temples with Terracotta emblem & hidden 4-chest treasure vault
+  private generateDesertTemples(data: Uint8Array, chunkX: number, chunkZ: number) {
+    const startX = chunkX * TerrainGenerator.CHUNK_WIDTH;
+    const startZ = chunkZ * TerrainGenerator.CHUNK_DEPTH;
+
+    for (let cx = chunkX - 1; cx <= chunkX + 1; cx++) {
+      for (let cz = chunkZ - 1; cz <= chunkZ + 1; cz++) {
+        if (Math.abs(cx) < 2 && Math.abs(cz) < 2) continue;
+        const modX = ((cx % 8) + 8) % 8;
+        const modZ = ((cz % 8) + 8) % 8;
+        if (modX !== 3 || modZ !== 3) continue;
+
+        const centerX = cx * 16 + 8;
+        const centerZ = cz * 16 + 8;
+        if (this.getBiome(centerX, centerZ) !== BiomeType.DESERT) continue;
+
+        const surfaceY = this.getHeight(centerX, centerZ);
+        if (surfaceY < TerrainGenerator.SEA_LEVEL + 2 || surfaceY >= TerrainGenerator.CHUNK_HEIGHT - 18) continue;
+
+        const floorY = surfaceY;
+
+        // Solid foundation + outer sandstone enclosure (13x13 pyramid stepped inward)
+        for (let dx = -6; dx <= 6; dx++) {
+          for (let dz = -6; dz <= 6; dz++) {
+            for (let yOff = -8; yOff <= 0; yOff++) {
+              this.setChunkBlockIfInBounds(data, startX, startZ, centerX + dx, floorY + yOff, centerZ + dz, Block.SANDSTONE, false);
+            }
+          }
+        }
+
+        // Stepped pyramid facade & interior atrium
+        for (let tier = 0; tier <= 5; tier++) {
+          const half = 6 - tier;
+          const py = floorY + 1 + tier;
+          for (let dx = -half; dx <= half; dx++) {
+            for (let dz = -half; dz <= half; dz++) {
+              const onShell = Math.abs(dx) === half || Math.abs(dz) === half || tier === 5;
+              if (onShell) {
+                const isEmblem = tier >= 1 && tier <= 3 && (dx === 0 || dz === 0);
+                this.setChunkBlockIfInBounds(
+                  data,
+                  startX,
+                  startZ,
+                  centerX + dx,
+                  py,
+                  centerZ + dz,
+                  isEmblem ? Block.TERRACOTTA : Block.SANDSTONE,
+                  false
+                );
+              } else {
+                this.setChunkBlockIfInBounds(data, startX, startZ, centerX + dx, py, centerZ + dz, Block.AIR, false);
+              }
+            }
+          }
+        }
+
+        // Front archway doorway
+        for (let dy = 1; dy <= 3; dy++) {
+          for (let dx = -1; dx <= 1; dx++) {
+            this.setChunkBlockIfInBounds(data, startX, startZ, centerX + dx, floorY + dy, centerZ + 6, Block.AIR, false);
+          }
+        }
+
+        // Subterranean treasure vault below center Terracotta capstone
+        this.setChunkBlockIfInBounds(data, startX, startZ, centerX, floorY, centerZ, Block.TERRACOTTA, false);
+        this.setChunkBlockIfInBounds(data, startX, startZ, centerX + 1, floorY, centerZ, Block.TERRACOTTA, false);
+        this.setChunkBlockIfInBounds(data, startX, startZ, centerX - 1, floorY, centerZ, Block.TERRACOTTA, false);
+        this.setChunkBlockIfInBounds(data, startX, startZ, centerX, floorY, centerZ + 1, Block.TERRACOTTA, false);
+        this.setChunkBlockIfInBounds(data, startX, startZ, centerX, floorY, centerZ - 1, Block.TERRACOTTA, false);
+
+        for (let vy = floorY - 6; vy <= floorY - 1; vy++) {
+          for (let dx = -2; dx <= 2; dx++) {
+            for (let dz = -2; dz <= 2; dz++) {
+              this.setChunkBlockIfInBounds(data, startX, startZ, centerX + dx, vy, centerZ + dz, Block.AIR, false);
+            }
+          }
+        }
+        const vaultY = floorY - 6;
+        this.setChunkBlockIfInBounds(data, startX, startZ, centerX, vaultY, centerZ, Block.TNT, false);
+        this.setChunkBlockIfInBounds(data, startX, startZ, centerX + 2, vaultY, centerZ, Block.CHEST, false);
+        this.setChunkBlockIfInBounds(data, startX, startZ, centerX - 2, vaultY, centerZ, Block.CHEST, false);
+        this.setChunkBlockIfInBounds(data, startX, startZ, centerX, vaultY, centerZ + 2, Block.CHEST, false);
+        this.setChunkBlockIfInBounds(data, startX, startZ, centerX, vaultY, centerZ - 2, Block.CHEST, false);
+        this.setChunkBlockIfInBounds(data, startX, startZ, centerX + 1, floorY + 2, centerZ + 5, Block.TORCH, false);
+        this.setChunkBlockIfInBounds(data, startX, startZ, centerX - 1, floorY + 2, centerZ + 5, Block.TORCH, false);
+      }
+    }
+  }
+
+  // Deterministic cross-chunk Nether Fortresses (viaduct bridges, Blaze Spawner keep, Nether Wart alcove & chests)
+  private generateNetherFortresses(data: Uint8Array, chunkX: number, chunkZ: number) {
+    const regionX = Math.floor(chunkX / 6);
+    const regionZ = Math.floor(chunkZ / 6);
+    const isNearOrigin = regionX === 0 && regionZ === 0;
+    if (!isNearOrigin && hash2D(regionX, regionZ, this.seed + 9173) > 0.55) {
+      return;
+    }
+
+    const localCX = chunkX - regionX * 6;
+    const localCZ = chunkZ - regionZ * 6;
+    const onNSBridge = localCX === 2;
+    const onEWBridge = localCZ === 2;
+    if (!onNSBridge && !onEWBridge) return;
+
+    const BRIDGE_Y = 44;
+
+    if (onNSBridge) {
+      for (let z = 0; z < 16; z++) {
+        for (let x = 5; x <= 11; x++) {
+          data[TerrainGenerator.getIndex(x, BRIDGE_Y, z)] = Block.NETHER_BRICKS;
+          for (let dy = 1; dy <= 5; dy++) {
+            data[TerrainGenerator.getIndex(x, BRIDGE_Y + dy, z)] = Block.AIR;
+          }
+          if (x === 5 || x === 11) {
+            data[TerrainGenerator.getIndex(x, BRIDGE_Y + 1, z)] = Block.NETHER_BRICK_FENCE;
+          }
+        }
+      }
+      // Massive support arches down into magma/netherrack
+      if (localCZ % 2 === 0) {
+        for (let py = 16; py < BRIDGE_Y; py++) {
+          for (const px of [5, 6, 10, 11]) {
+            data[TerrainGenerator.getIndex(px, py, 7)] = Block.NETHER_BRICKS;
+            data[TerrainGenerator.getIndex(px, py, 8)] = Block.NETHER_BRICKS;
+          }
+        }
+      }
+    }
+
+    if (onEWBridge) {
+      for (let x = 0; x < 16; x++) {
+        for (let z = 5; z <= 11; z++) {
+          data[TerrainGenerator.getIndex(x, BRIDGE_Y, z)] = Block.NETHER_BRICKS;
+          for (let dy = 1; dy <= 5; dy++) {
+            data[TerrainGenerator.getIndex(x, BRIDGE_Y + dy, z)] = Block.AIR;
+          }
+          if (z === 5 || z === 11) {
+            data[TerrainGenerator.getIndex(x, BRIDGE_Y + 1, z)] = Block.NETHER_BRICK_FENCE;
+          }
+        }
+      }
+      if (localCX % 2 === 0) {
+        for (let py = 16; py < BRIDGE_Y; py++) {
+          for (const pz of [5, 6, 10, 11]) {
+            data[TerrainGenerator.getIndex(7, py, pz)] = Block.NETHER_BRICKS;
+            data[TerrainGenerator.getIndex(8, py, pz)] = Block.NETHER_BRICKS;
+          }
+        }
+      }
+    }
+
+    // Fortress Intersection Keep: Blaze Spawner Arena + Nether Wart Alcove + Fortress Chests
+    if (onNSBridge && onEWBridge) {
+      for (let x = 2; x <= 13; x++) {
+        for (let z = 2; z <= 13; z++) {
+          data[TerrainGenerator.getIndex(x, BRIDGE_Y, z)] = Block.NETHER_BRICKS;
+          for (let dy = 1; dy <= 6; dy++) {
+            data[TerrainGenerator.getIndex(x, BRIDGE_Y + dy, z)] = Block.AIR;
+          }
+          const isRim = x === 2 || x === 13 || z === 2 || z === 13;
+          if (isRim && !(x >= 6 && x <= 10) && !(z >= 6 && z <= 10)) {
+            data[TerrainGenerator.getIndex(x, BRIDGE_Y + 1, z)] = Block.NETHER_BRICK_FENCE;
+          }
+        }
+      }
+
+      // Central Blaze Spawner dais
+      for (let x = 6; x <= 10; x++) {
+        for (let z = 6; z <= 10; z++) {
+          data[TerrainGenerator.getIndex(x, BRIDGE_Y + 1, z)] = Block.NETHER_BRICKS;
+        }
+      }
+      data[TerrainGenerator.getIndex(8, BRIDGE_Y + 2, 8)] = Block.SPAWNER;
+
+      // Soul Sand & Nether Wart garden corner
+      for (let x = 3; x <= 4; x++) {
+        for (let z = 11; z <= 12; z++) {
+          data[TerrainGenerator.getIndex(x, BRIDGE_Y, z)] = Block.SOUL_SAND;
+          data[TerrainGenerator.getIndex(x, BRIDGE_Y + 1, z)] = Block.NETHER_WART_BLOCK;
+        }
+      }
+
+      // Fortress Treasure Chests
+      data[TerrainGenerator.getIndex(3, BRIDGE_Y + 1, 3)] = Block.CHEST;
+      data[TerrainGenerator.getIndex(12, BRIDGE_Y + 1, 3)] = Block.CHEST;
+    }
   }
 
   // Generate a full thriving village settlement at spawn chunk (1, 0)

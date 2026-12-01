@@ -9,6 +9,7 @@ import { AABB } from '../src/player/AABB.ts';
 import { Inventory } from '../src/gameplay/Inventory.ts';
 import { CraftingManager } from '../src/gameplay/Crafting.ts';
 import { FurnaceManager, SMELT_RECIPES, FUEL_DURATIONS } from '../src/gameplay/FurnaceManager.ts';
+import { BrewingManager } from '../src/gameplay/BrewingManager.ts';
 import { ChestManager } from '../src/gameplay/ChestManager.ts';
 import { Mob, MobResourceCache, MobType } from '../src/entities/Mob.ts';
 import { MobManager } from '../src/entities/MobManager.ts';
@@ -3603,5 +3604,213 @@ test('World: configures Horizon LOD tiles on cinematic preset, disables on potat
     world.dispose();
   }
 });
+
+// 91. BrewingManager & Sugar Crafting: 2-stage brewing tree, Blaze Powder 20-charge fuel & serialization
+test('BrewingManager: crafts sugar, brews Water -> Awkward -> Effect Potions with Blaze Powder fuel, and round-trips serialization', () => {
+  const crafting = new CraftingManager();
+  const inv = new Inventory();
+  inv.clear();
+  inv.addItem(Block.SUGAR_CANE, 4);
+  const sugarRecipe = crafting.getAllRecipes().find((r) => r.output.id === ItemId.SUGAR);
+  assert.ok(sugarRecipe && crafting.canCraftRecipe(sugarRecipe, inv), 'Sugar recipe exists and is craftable');
+  const evaluated = crafting.evaluate([{ id: Block.SUGAR_CANE, count: 1 }, null, null, null], 2);
+  assert.equal(evaluated?.id, ItemId.SUGAR, 'Sugar Cane evaluates to Sugar in 2x2 grid');
+
+  const brewing = new BrewingManager();
+  const stand = brewing.getOrCreateStand(10, 64, 12);
+  stand.fuel = { id: ItemId.BLAZE_POWDER, count: 1 };
+  stand.ingredient = { id: ItemId.NETHER_WART, count: 1 };
+  stand.bottles[0] = { id: ItemId.WATER_BOTTLE, count: 1 };
+  stand.bottles[1] = { id: ItemId.WATER_BOTTLE, count: 1 };
+  stand.bottles[2] = { id: ItemId.WATER_BOTTLE, count: 1 };
+
+  brewing.update(5.0);
+  assert.equal(stand.fuelCharges, 20, 'Blaze Powder converts into 20 brewing charges');
+  assert.equal(stand.fuel, null, 'Consumed Blaze Powder slot is emptied');
+  assert.ok(stand.brewTime > 0, 'Brew progress advances');
+
+  brewing.update(5.5);
+  assert.equal(stand.bottles[0]?.id, ItemId.AWKWARD_POTION);
+  assert.equal(stand.bottles[1]?.id, ItemId.AWKWARD_POTION);
+  assert.equal(stand.bottles[2]?.id, ItemId.AWKWARD_POTION);
+  assert.equal(stand.fuelCharges, 19);
+
+  // Stage 2: Awkward Potion + Sugar -> Potion of Swiftness
+  stand.ingredient = { id: ItemId.SUGAR, count: 1 };
+  brewing.update(10.5);
+  assert.equal(stand.bottles[0]?.id, ItemId.POTION_SPEED);
+  assert.equal(stand.bottles[2]?.id, ItemId.POTION_SPEED);
+  assert.equal(stand.fuelCharges, 18);
+
+  const restored = new BrewingManager();
+  restored.deserialize(brewing.serialize());
+  const rStand = restored.getStand(10, 64, 12);
+  assert.ok(rStand, 'Stand restored after serialization');
+  assert.equal(rStand!.bottles[0]?.id, ItemId.POTION_SPEED);
+  assert.equal(rStand!.fuelCharges, 18);
+});
+
+// 92. Phase 3 Mobs: Skeleton bow kiting, Spider climb/drops, Enderman teleport & hazard steering
+test('Phase 3 Mobs: Skeleton shoots arrows, Spider/Enderman share cached assets cleanly, and hazard steering avoids lava', () => {
+  const scene = new THREE.Scene();
+  const sounds = new SoundManager();
+  const world = new World(scene, new TextureAtlas(), 1337, 'default');
+  try {
+    world.generateImmediateSpawnArea(0, 0);
+    const mobMgr = new MobManager(scene, world, sounds);
+
+    const skel = mobMgr.spawnMob(MobType.SKELETON, 8, 66, 8);
+    const spider = mobMgr.spawnMob(MobType.SPIDER, 10, 66, 8);
+    const enderman = mobMgr.spawnMob(MobType.ENDERMAN, 12, 66, 8);
+
+    assert.equal(spider.legMeshes.length, 8, 'Spider builds 8 animated legs');
+    assert.ok(skel.getDeathDrops().some((d) => d.id === ItemId.BONE), 'Skeleton drops bones');
+    assert.ok(spider.getDeathDrops().some((d) => d.id === ItemId.STRING), 'Spider drops string');
+    assert.ok(enderman.getDeathDrops().some((d) => d.id === ItemId.ENDER_PEARL), 'Enderman drops Ender Pearl');
+
+    // Skeleton bow shot toward nearby player
+    const dayNight = new DayNightCycle(scene);
+    dayNight.setTime(18000); // night so spider stays hostile
+    const playerPos = new THREE.Vector3(0, 66, 8);
+    mobMgr.update(0.1, playerPos, dayNight);
+    assert.ok(mobMgr.enemyArrows.length >= 1, 'Skeleton launches projectile arrow at player within range');
+
+    // Spider provoked on damage
+    spider.takeDamage(1, new THREE.Vector3(1, 0, 0));
+    assert.equal(spider.isAngry, true);
+
+    // Hazard steering keeps grounded Skeleton out of foreground Lava block
+    world.setBlock(7, 65, 8, Block.STONE);
+    world.setBlock(6, 65, 8, Block.LAVA);
+    skel.position.set(7.4, 66, 8.5);
+    skel.velocity.set(-3.0, 0, 0);
+    skel.isMoving = true;
+    mobMgr.update(0.05, new THREE.Vector3(4, 66, 8.5), dayNight);
+    assert.ok(world.getBlock(Math.floor(skel.position.x), 65, Math.floor(skel.position.z)) !== Block.LAVA);
+
+    mobMgr.dispose();
+  } finally {
+    world.dispose();
+  }
+});
+
+// 93. Ender Dragon Boss & Spawner Ticking: Crystal heal, Boss Bar state, Dragon Egg drop & Return Portal
+test('EnderDragon & Spawners: Dragon exposes Boss Bar health, crystal healing, Egg drop, Return Portal & spawner cap', () => {
+  const scene = new THREE.Scene();
+  const sounds = new SoundManager();
+  const world = new World(scene, new TextureAtlas(), 4242, 'default');
+  try {
+    world.generateImmediateSpawnArea(0, 0);
+    const mobMgr = new MobManager(scene, world, sounds);
+    const dayNight = new DayNightCycle(scene);
+
+    // Block.SPAWNER ticking & cap test on loaded chunk (0,0)
+    for (let dx = -2; dx <= 2; dx++) {
+      for (let dz = -2; dz <= 2; dz++) {
+        world.setBlock(8 + dx, 80, 8 + dz, Block.AIR);
+        world.setBlock(8 + dx, 81, 8 + dz, Block.AIR);
+      }
+    }
+    world.setBlock(8, 80, 8, Block.SPAWNER);
+    mobMgr.tickSpawners(0.1, new THREE.Vector3(8, 80, 12));
+    assert.ok(mobMgr.mobs.length >= 1, 'Loaded Block.SPAWNER spawns monster when player is within 16 blocks');
+
+    // Switch to End dimension: Dragon spawns + crystal heal + boss bar + defeat portal
+    world.switchDimension('end');
+    world.generateImmediateSpawnArea(0, 0);
+    let defeatedEventFired = false;
+    mobMgr.onDragonDefeated = () => {
+      defeatedEventFired = true;
+    };
+
+    mobMgr.update(0.05, new THREE.Vector3(0, 56, 12), dayNight);
+    const dragon = mobMgr.mobs.find((m) => m.type === MobType.ENDER_DRAGON);
+    assert.ok(dragon && dragon.isBoss, 'Ender Dragon spawns automatically in The End as a boss');
+
+    const bossInfo = mobMgr.getActiveBossInfo();
+    assert.ok(bossInfo && bossInfo.name === 'Ender Dragon' && bossInfo.health === bossInfo.maxHealth);
+
+    dragon!.takeDamage(50, new THREE.Vector3(0, 1, 0));
+    assert.ok(mobMgr.getActiveBossInfo()!.health < bossInfo!.maxHealth);
+
+    // Kill dragon -> Egg drop, defeat flag, return END_PORTAL fountain
+    const drops = dragon!.getDeathDrops();
+    assert.equal(drops[0]?.id, ItemId.DRAGON_EGG);
+    dragon!.takeDamage(dragon!.maxHealth + 10, new THREE.Vector3(0, 0, 0));
+    mobMgr.update(0.05, new THREE.Vector3(0, 56, 12), dayNight);
+
+    assert.equal(mobMgr.dragonDefeated, true);
+    assert.equal(defeatedEventFired, true);
+    assert.equal(mobMgr.getActiveBossInfo(), null);
+    assert.equal(world.getBlock(0, 55, 0), Block.END_PORTAL, 'Return End Portal opens on dragon defeat');
+
+    mobMgr.dispose();
+  } finally {
+    world.dispose();
+  }
+});
+
+// 94. Cross-Chunk Structures & Loot: Monster Dungeons, Desert Temples & Nether Fortresses
+test('Cross-Chunk Structures: generates Monster Dungeons, Desert Temples, Nether Fortresses & structured loot pools', () => {
+  const gen = new TerrainGenerator(1337, 'default');
+  const chests = new ChestManager();
+  const idx = (x: number, y: number, z: number) => (y * TerrainGenerator.CHUNK_DEPTH + z) * TerrainGenerator.CHUNK_WIDTH + x;
+
+  // 1. Underground Dungeon in Overworld chunk (2,2)
+  const dungeonChunk = gen.generateChunkData(2, 2);
+  let foundDungeonSpawner = false;
+  let foundDungeonChest = false;
+  for (let y = 18; y <= 38; y++) {
+    for (let z = 0; z < 16; z++) {
+      for (let x = 0; x < 16; x++) {
+        const b = dungeonChunk[idx(x, y, z)];
+        if (b === Block.SPAWNER) foundDungeonSpawner = true;
+        if (b === Block.CHEST) foundDungeonChest = true;
+      }
+    }
+  }
+  assert.ok(foundDungeonSpawner, 'Monster Dungeon at (2,2) places center Block.SPAWNER');
+  assert.ok(foundDungeonChest, 'Monster Dungeon places chest loot');
+  const dungeonLoot = chests.getChest(38, 22, 38);
+  assert.ok(dungeonLoot.some((s) => s !== null));
+
+  // 2. Nether Fortress in Nether chunk (2,2)
+  const fortressChunk = gen.generateNetherChunkData(2, 2);
+  assert.equal(fortressChunk[idx(8, 44, 8)], Block.NETHER_BRICKS, 'Nether Fortress builds Nether Brick keep floor');
+  assert.equal(fortressChunk[idx(8, 46, 8)], Block.SPAWNER, 'Nether Fortress keep places Blaze Spawner pedestal');
+  assert.equal(fortressChunk[idx(3, 45, 3)], Block.CHEST, 'Nether Fortress places corner treasure chest');
+  assert.equal(fortressChunk[idx(3, 45, 11)], Block.NETHER_WART_BLOCK, 'Nether Fortress places Soul Sand & Nether Wart garden');
+
+  const fortressLoot = chests.getChest(35, 45, 35);
+  assert.ok(
+    fortressLoot.some(
+      (s) => s && (s.id === ItemId.BLAZE_ROD || s.id === ItemId.NETHER_WART || s.id === ItemId.DIAMOND || s.id === ItemId.GOLD_INGOT)
+    ),
+    'Fortress chest populates high-tier Nether/combat loot'
+  );
+
+  // 3. Desert Temple discovery across desert sector grid
+  let foundTemple = false;
+  for (let cx = -16; cx <= 24 && !foundTemple; cx += 8) {
+    for (let cz = -16; cz <= 24 && !foundTemple; cz += 8) {
+      const tx = cx + 3;
+      const tz = cz + 3;
+      if (gen.getBiome(tx * 16 + 8, tz * 16 + 8) === BiomeType.DESERT) {
+        const tc = gen.generateChunkData(tx, tz);
+        let hasTerracotta = false;
+        let hasTNT = false;
+        let hasChest = false;
+        for (let i = 0; i < tc.length; i++) {
+          if (tc[i] === Block.TERRACOTTA) hasTerracotta = true;
+          else if (tc[i] === Block.TNT) hasTNT = true;
+          else if (tc[i] === Block.CHEST) hasChest = true;
+        }
+        if (hasTerracotta && hasTNT && hasChest) foundTemple = true;
+      }
+    }
+  }
+  assert.ok(foundTemple, 'Desert biome grid cell generates Sandstone Desert Temple with Terracotta emblem, TNT trap & vault chests');
+});
+
 
 

@@ -188,7 +188,13 @@ export enum ItemId {
   NETHERITE_CHESTPLATE = 187,
   NETHERITE_LEGGINGS = 188,
   NETHERITE_BOOTS = 189,
-  NETHERITE_INGOT = 190
+  NETHERITE_INGOT = 190,
+  STRING = 191,
+  SPIDER_EYE = 192,
+  WATER_BOTTLE = 193,
+  AWKWARD_POTION = 194,
+  SUGAR = 195,
+  DRAGON_EGG = 196
 }
 
 export type SoundGroup = 'grass' | 'stone' | 'wood' | 'sand' | 'gravel' | 'glass';
@@ -1896,7 +1902,13 @@ export const ITEM_DEFS: Record<number, ItemDef> = {
   [ItemId.NETHERITE_CHESTPLATE]: { id: ItemId.NETHERITE_CHESTPLATE, name: 'Netherite Chestplate', isBlock: false, maxStack: 1, maxDurability: 592, armorSlot: 'chestplate', defensePoints: 8 },
   [ItemId.NETHERITE_LEGGINGS]: { id: ItemId.NETHERITE_LEGGINGS, name: 'Netherite Leggings', isBlock: false, maxStack: 1, maxDurability: 555, armorSlot: 'leggings', defensePoints: 6 },
   [ItemId.NETHERITE_BOOTS]: { id: ItemId.NETHERITE_BOOTS, name: 'Netherite Boots', isBlock: false, maxStack: 1, maxDurability: 481, armorSlot: 'boots', defensePoints: 3 },
-  [ItemId.NETHERITE_INGOT]: { id: ItemId.NETHERITE_INGOT, name: 'Netherite Ingot', isBlock: false, maxStack: 64 }
+  [ItemId.NETHERITE_INGOT]: { id: ItemId.NETHERITE_INGOT, name: 'Netherite Ingot', isBlock: false, maxStack: 64 },
+  [ItemId.STRING]: { id: ItemId.STRING, name: 'String', isBlock: false, maxStack: 64 },
+  [ItemId.SPIDER_EYE]: { id: ItemId.SPIDER_EYE, name: 'Spider Eye', isBlock: false, maxStack: 64, foodPoints: 2, saturation: 3.2 },
+  [ItemId.WATER_BOTTLE]: { id: ItemId.WATER_BOTTLE, name: 'Water Bottle', isBlock: false, maxStack: 1 },
+  [ItemId.AWKWARD_POTION]: { id: ItemId.AWKWARD_POTION, name: 'Awkward Potion', isBlock: false, maxStack: 1 },
+  [ItemId.SUGAR]: { id: ItemId.SUGAR, name: 'Sugar', isBlock: false, maxStack: 64 },
+  [ItemId.DRAGON_EGG]: { id: ItemId.DRAGON_EGG, name: 'Dragon Egg', isBlock: false, maxStack: 1 }
 };
 
 const NON_PLACEABLE_CREATIVE_BLOCKS = new Set<number>([
