@@ -2,6 +2,22 @@ import * as THREE from 'three';
 import { Player } from '../player/Player';
 import { SoundManager } from '../audio/SoundManager';
 import { ItemId } from '../world/BlockTypes';
+import type { ParticleEmitterSystem } from './ParticleEmitter';
+
+const _sharedPotionParticleGeo = new THREE.BoxGeometry(0.09, 0.09, 0.09);
+const _sharedPotionMats = new Map<string, THREE.MeshBasicMaterial>();
+function getSharedPotionMat(hexColor: string): THREE.MeshBasicMaterial {
+  let mat = _sharedPotionMats.get(hexColor);
+  if (!mat) {
+    mat = new THREE.MeshBasicMaterial({
+      color: new THREE.Color(hexColor),
+      transparent: true,
+      opacity: 0.88
+    });
+    _sharedPotionMats.set(hexColor, mat);
+  }
+  return mat;
+}
 
 export enum PotionType {
   SPEED = 'speed',
@@ -25,6 +41,7 @@ export class PotionManager {
   private player: Player;
   private scene: THREE.Scene;
   private sounds: SoundManager;
+  public particleEmitter?: ParticleEmitterSystem;
 
   public activeEffects: Map<PotionType, ActivePotionEffect> = new Map();
   private hudContainer!: HTMLElement;
@@ -320,16 +337,23 @@ export class PotionManager {
 
     const effects = Array.from(this.activeEffects.values());
     const chosen = effects[Math.floor(Math.random() * effects.length)];
-    const color = new THREE.Color(chosen.color);
 
-    const geo = new THREE.BoxGeometry(0.08, 0.08, 0.08);
-    const mat = new THREE.MeshBasicMaterial({
-      color,
-      transparent: true,
-      opacity: 0.85
-    });
-    const mesh = new THREE.Mesh(geo, mat);
+    if (this.particleEmitter) {
+      const hex = parseInt(chosen.color.replace('#', ''), 16) || 0xffffff;
+      const theta = Math.random() * Math.PI * 2;
+      const radius = 0.45 + Math.random() * 0.2;
+      this.particleEmitter.spawnBurst(
+        this.player.position.x + Math.cos(theta) * radius,
+        this.player.position.y + 0.2,
+        this.player.position.z + Math.sin(theta) * radius,
+        hex,
+        1,
+        { speed: 0.35, size: 0.085, maxAge: 1.0, upwardBias: 1.25, spread: 0.1, kind: 'smoke' }
+      );
+      return;
+    }
 
+    const mesh = new THREE.Mesh(_sharedPotionParticleGeo, getSharedPotionMat(chosen.color));
     const theta = Math.random() * Math.PI * 2;
     const radius = 0.45 + Math.random() * 0.2;
     mesh.position.set(
@@ -350,11 +374,22 @@ export class PotionManager {
   }
 
   private spawnEffectBurst(hexColor: string) {
-    const col = new THREE.Color(hexColor);
+    if (this.particleEmitter) {
+      const hex = parseInt(hexColor.replace('#', ''), 16) || 0xffffff;
+      this.particleEmitter.spawnBurst(
+        this.player.position.x,
+        this.player.position.y + 1.0,
+        this.player.position.z,
+        hex,
+        18,
+        { speed: 2.2, size: 0.11, maxAge: 0.6, upwardBias: 1.6, spread: 0.45, kind: 'crit' }
+      );
+      return;
+    }
+
+    const mat = getSharedPotionMat(hexColor);
     for (let i = 0; i < 20; i++) {
-      const geo = new THREE.BoxGeometry(0.1, 0.1, 0.1);
-      const mat = new THREE.MeshBasicMaterial({ color: col, transparent: true, opacity: 0.9 });
-      const mesh = new THREE.Mesh(geo, mat);
+      const mesh = new THREE.Mesh(_sharedPotionParticleGeo, mat);
       mesh.position.set(
         this.player.position.x + (Math.random() - 0.5) * 0.5,
         this.player.position.y + 1.0 + (Math.random() - 0.5) * 0.5,
@@ -391,9 +426,6 @@ export class PotionManager {
 
       if (data.age >= data.maxAge) {
         this.particleGroup.remove(p);
-        p.geometry.dispose();
-        if (Array.isArray(p.material)) p.material.forEach(m => m.dispose());
-        else p.material.dispose();
       }
     }
   }
@@ -404,5 +436,6 @@ export class PotionManager {
       this.hudContainer.parentNode.removeChild(this.hudContainer);
     }
     this.scene.remove(this.particleGroup);
+    this.particleGroup.clear();
   }
 }

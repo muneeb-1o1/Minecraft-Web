@@ -933,13 +933,17 @@ export class BlockInteraction {
           if (this.world.getBlock(ox + 3, fy, oz + i) !== Block.END_PORTAL_FRAME_FILLED) allFilled = false;
         }
         if (allFilled) {
+          const portalEdits: { x: number; y: number; z: number; block: Block }[] = [];
           for (let dx = 0; dx < 3; dx++) {
             for (let dz = 0; dz < 3; dz++) {
               const cur = this.world.getBlock(ox + dx, fy, oz + dz);
               if (cur === Block.AIR || cur === Block.END_PORTAL) {
-                this.world.setBlock(ox + dx, fy, oz + dz, Block.END_PORTAL);
+                portalEdits.push({ x: ox + dx, y: fy, z: oz + dz, block: Block.END_PORTAL });
               }
             }
+          }
+          if (portalEdits.length > 0) {
+            this.applyWorldBatch(portalEdits);
           }
           this.sounds.playPortalWarp();
           return true;
@@ -957,12 +961,16 @@ export class BlockInteraction {
       }
     }
     if (filledCount >= 12) {
+      const portalEdits: { x: number; y: number; z: number; block: Block }[] = [];
       for (let dx = -2; dx <= 2; dx++) {
         for (let dz = -2; dz <= 2; dz++) {
           if (this.world.getBlock(fx + dx, fy, fz + dz) === Block.AIR) {
-            this.world.setBlock(fx + dx, fy, fz + dz, Block.END_PORTAL);
+            portalEdits.push({ x: fx + dx, y: fy, z: fz + dz, block: Block.END_PORTAL });
           }
         }
+      }
+      if (portalEdits.length > 0) {
+        this.applyWorldBatch(portalEdits);
       }
       this.sounds.playPortalWarp();
       return true;
@@ -1365,11 +1373,13 @@ export class BlockInteraction {
     for (let testX = x - 2; testX <= x + 1; testX++) {
       for (let testY = y - 4; testY <= y; testY++) {
         if (checkFrameX(testX, testY, z)) {
+          const portalEdits: { x: number; y: number; z: number; block: Block }[] = [];
           for (let dx = 0; dx < 2; dx++) {
             for (let dy = 1; dy <= 3; dy++) {
-              this.world.setBlock(testX + dx, testY + dy, z, Block.PORTAL);
+              portalEdits.push({ x: testX + dx, y: testY + dy, z, block: Block.PORTAL });
             }
           }
+          this.applyWorldBatch(portalEdits);
           this.advancements?.award('into_the_nether');
           return true;
         }
@@ -1379,11 +1389,13 @@ export class BlockInteraction {
     for (let testZ = z - 2; testZ <= z + 1; testZ++) {
       for (let testY = y - 4; testY <= y; testY++) {
         if (checkFrameZ(x, testY, testZ)) {
+          const portalEdits: { x: number; y: number; z: number; block: Block }[] = [];
           for (let dz = 0; dz < 2; dz++) {
             for (let dy = 1; dy <= 3; dy++) {
-              this.world.setBlock(x, testY + dy, testZ + dz, Block.PORTAL);
+              portalEdits.push({ x, y: testY + dy, z: testZ + dz, block: Block.PORTAL });
             }
           }
+          this.applyWorldBatch(portalEdits);
           this.advancements?.award('into_the_nether');
           return true;
         }
@@ -1626,7 +1638,9 @@ export class BlockInteraction {
       }
     }
 
-    // Remove unsupported candidate leaves within [-4..4, -2..4, -4..4] of chopped trunk
+    // Collect all unsupported candidate leaves and remove them in a single coalesced batch
+    const decayEdits: { x: number; y: number; z: number; block: Block }[] = [];
+    const decayedLeaves: { x: number; y: number; z: number; b: Block }[] = [];
     for (let iy = 3; iy <= 9; iy++) {
       const wy = baseY + iy;
       if (wy < 0 || wy >= TerrainGenerator.CHUNK_HEIGHT) continue;
@@ -1639,14 +1653,33 @@ export class BlockInteraction {
           const b = blocks[idx];
           if (isLeaf(b) && dists[idx] === -1) {
             const lx = baseX + ix;
-            this.world.setBlock(lx, wy, wz, Block.AIR);
-            this.spawnBlockParticles(this.dropPosScratch.set(lx, wy, wz), b);
-            if (Math.random() < 0.15) {
-              const dropId = Math.random() < 0.4 ? ItemId.APPLE : ItemId.STICK;
-              this.spawnDroppedItem(dropId, 1, this.dropPosScratch.set(lx + 0.5, wy + 0.5, wz + 0.5));
-            }
+            decayEdits.push({ x: lx, y: wy, z: wz, block: Block.AIR });
+            decayedLeaves.push({ x: lx, y: wy, z: wz, b });
           }
         }
+      }
+    }
+    if (decayEdits.length > 0) {
+      this.applyWorldBatch(decayEdits);
+      for (let i = 0; i < decayedLeaves.length; i++) {
+        const d = decayedLeaves[i];
+        this.spawnBlockParticles(this.dropPosScratch.set(d.x, d.y, d.z), d.b);
+        if (Math.random() < 0.15) {
+          const dropId = Math.random() < 0.4 ? ItemId.APPLE : ItemId.STICK;
+          this.spawnDroppedItem(dropId, 1, this.dropPosScratch.set(d.x + 0.5, d.y + 0.5, d.z + 0.5));
+        }
+      }
+    }
+  }
+
+  private applyWorldBatch(edits: { x: number; y: number; z: number; block: Block }[]) {
+    if (edits.length === 0) return;
+    if (typeof this.world.setBlocksBatch === 'function') {
+      this.world.setBlocksBatch(edits);
+    } else {
+      for (let i = 0; i < edits.length; i++) {
+        const e = edits[i];
+        this.world.setBlock(e.x, e.y, e.z, e.block);
       }
     }
   }

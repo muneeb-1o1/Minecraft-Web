@@ -2,6 +2,35 @@ import * as THREE from 'three';
 import { World } from '../world/World';
 import { SoundManager } from '../audio/SoundManager';
 import { BLOCK_DEFS } from '../world/BlockTypes';
+import type { ParticleEmitterSystem } from '../gameplay/ParticleEmitter';
+
+interface SharedFireballAssets {
+  coreGeo: THREE.BoxGeometry;
+  coreMat: THREE.MeshBasicMaterial;
+  flameGeo: THREE.BoxGeometry;
+  flameMat: THREE.MeshBasicMaterial;
+  trailGeo: THREE.BoxGeometry;
+  trailMats: THREE.MeshBasicMaterial[];
+}
+
+let _sharedFireballAssets: SharedFireballAssets | null = null;
+const TRAIL_COLORS = [0xff2200, 0xff7700, 0xffbb00, 0x444444];
+
+export function getSharedFireballAssets(): SharedFireballAssets {
+  if (!_sharedFireballAssets) {
+    _sharedFireballAssets = {
+      coreGeo: new THREE.BoxGeometry(0.25, 0.25, 0.25),
+      coreMat: new THREE.MeshBasicMaterial({ color: 0xffffff }),
+      flameGeo: new THREE.BoxGeometry(0.38, 0.38, 0.38),
+      flameMat: new THREE.MeshBasicMaterial({ color: 0xff6600, transparent: true, opacity: 0.85 }),
+      trailGeo: new THREE.BoxGeometry(0.12, 0.12, 0.12),
+      trailMats: TRAIL_COLORS.map(
+        (color) => new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.8 })
+      )
+    };
+  }
+  return _sharedFireballAssets;
+}
 
 export class GhastFireball {
   public mesh: THREE.Group;
@@ -12,11 +41,10 @@ export class GhastFireball {
   private scene: THREE.Scene;
   private world: World;
   private sounds: SoundManager;
+  private particleEmitter?: ParticleEmitterSystem;
   private age: number = 0;
   private maxAge: number = 7.0;
   private trailParticles: THREE.Group;
-  private trailGeo: THREE.BoxGeometry;
-  private trailMats: THREE.MeshBasicMaterial[];
   private readonly _playerCenter = new THREE.Vector3();
 
   constructor(
@@ -25,44 +53,33 @@ export class GhastFireball {
     sounds: SoundManager,
     startPos: THREE.Vector3,
     direction: THREE.Vector3,
-    speed: number = 14.0
+    speed: number = 14.0,
+    particleEmitter?: ParticleEmitterSystem
   ) {
     this.scene = scene;
     this.world = world;
     this.sounds = sounds;
+    this.particleEmitter = particleEmitter;
     this.position = startPos.clone();
     this.velocity = direction.clone().normalize().multiplyScalar(speed);
+
+    const assets = getSharedFireballAssets();
 
     this.mesh = new THREE.Group();
     this.mesh.position.copy(this.position);
 
-    // Inner bright hot core
-    const coreGeo = new THREE.BoxGeometry(0.25, 0.25, 0.25);
-    const coreMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
-    const core = new THREE.Mesh(coreGeo, coreMat);
+    const core = new THREE.Mesh(assets.coreGeo, assets.coreMat);
     this.mesh.add(core);
 
-    // Outer blazing flame envelope
-    const flameGeo = new THREE.BoxGeometry(0.38, 0.38, 0.38);
-    const flameMat = new THREE.MeshBasicMaterial({ color: 0xff6600, transparent: true, opacity: 0.85 });
-    const flame = new THREE.Mesh(flameGeo, flameMat);
+    const flame = new THREE.Mesh(assets.flameGeo, assets.flameMat);
     this.mesh.add(flame);
-
-    // Fiery point light illuminating caverns as it flies
-    const light = new THREE.PointLight(0xff7700, 2.5, 12);
-    this.mesh.add(light);
 
     this.scene.add(this.mesh);
 
-    // Particle group & shared pool for smoke & sparks trail
     this.trailParticles = new THREE.Group();
-    this.scene.add(this.trailParticles);
-
-    this.trailGeo = new THREE.BoxGeometry(0.12, 0.12, 0.12);
-    const colors = [0xff2200, 0xff7700, 0xffbb00, 0x444444];
-    this.trailMats = colors.map(
-      (color) => new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.8 })
-    );
+    if (!this.particleEmitter) {
+      this.scene.add(this.trailParticles);
+    }
   }
 
   public update(
@@ -109,8 +126,9 @@ export class GhastFireball {
       return false;
     }
 
-    // Update trail particles
-    this.updateTrail(dt);
+    if (!this.particleEmitter) {
+      this.updateTrail(dt);
+    }
 
     return true;
   }
@@ -132,8 +150,21 @@ export class GhastFireball {
 
   private spawnTrailParticle() {
     if (Math.random() < 0.3) return;
-    const pMat = this.trailMats[Math.floor(Math.random() * this.trailMats.length)];
-    const p = new THREE.Mesh(this.trailGeo, pMat);
+    if (this.particleEmitter) {
+      const col = TRAIL_COLORS[Math.floor(Math.random() * TRAIL_COLORS.length)];
+      this.particleEmitter.spawnBurst(this.position.x, this.position.y, this.position.z, col, 1, {
+        speed: 0.4,
+        size: 0.14,
+        maxAge: 0.35,
+        upwardBias: 0.35,
+        spread: 0.15,
+        kind: col === 0x444444 ? 'smoke' : 'ember'
+      });
+      return;
+    }
+    const assets = getSharedFireballAssets();
+    const pMat = assets.trailMats[Math.floor(Math.random() * assets.trailMats.length)];
+    const p = new THREE.Mesh(assets.trailGeo, pMat);
     p.position.copy(this.position);
     this.trailParticles.add(p);
     p.userData = { age: 0, maxAge: 0.4 };
@@ -155,25 +186,7 @@ export class GhastFireball {
     this.isAlive = false;
     this.scene.remove(this.mesh);
     this.scene.remove(this.trailParticles);
-
-    this.mesh.traverse((child) => {
-      if ((child as THREE.Mesh).isMesh) {
-        const mesh = child as THREE.Mesh;
-        mesh.geometry?.dispose();
-        if (Array.isArray(mesh.material)) {
-          mesh.material.forEach((m) => m.dispose());
-        } else if (mesh.material) {
-          mesh.material.dispose();
-        }
-      } else if ((child as THREE.Light).isLight) {
-        (child as THREE.Light).dispose?.();
-      }
-    });
-
+    this.mesh.clear();
     this.trailParticles.clear();
-    this.trailGeo.dispose();
-    for (const mat of this.trailMats) {
-      mat.dispose();
-    }
   }
 }

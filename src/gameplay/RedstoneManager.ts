@@ -4,6 +4,19 @@ import { Block, BLOCK_DEFS } from '../world/BlockTypes';
 import { SoundManager } from '../audio/SoundManager';
 import { Player } from '../player/Player';
 import { MobManager } from '../entities/MobManager';
+import type { ParticleEmitterSystem } from './ParticleEmitter';
+
+const _sharedTntGeo = new THREE.BoxGeometry(0.98, 0.98, 0.98);
+const _sharedExplosionGeo = new THREE.BoxGeometry(0.2, 0.2, 0.2);
+const _sharedExplosionMats = new Map<number, THREE.MeshBasicMaterial>();
+function getSharedExplosionMat(colorHex: number): THREE.MeshBasicMaterial {
+  let mat = _sharedExplosionMats.get(colorHex);
+  if (!mat) {
+    mat = new THREE.MeshBasicMaterial({ color: colorHex });
+    _sharedExplosionMats.set(colorHex, mat);
+  }
+  return mat;
+}
 
 export interface PoweredNode {
   x: number;
@@ -26,6 +39,7 @@ export class RedstoneManager {
   private scene: THREE.Scene;
   private player?: Player;
   private mobManager?: MobManager;
+  public particleEmitter?: ParticleEmitterSystem;
 
   // Track coordinates of toggled levers: 'x,y,z' -> boolean (true = ON)
   public leverStates: Map<string, boolean> = new Map();
@@ -314,10 +328,9 @@ export class RedstoneManager {
   public primeTNT(x: number, y: number, z: number, fuseSeconds: number = 3.0) {
     this.world.setBlock(x, y, z, Block.AIR);
 
-    // Create 3D primed TNT mesh
-    const geo = new THREE.BoxGeometry(0.98, 0.98, 0.98);
+    // Create 3D primed TNT mesh using shared pooled geometry
     const mat = new THREE.MeshLambertMaterial({ color: 0xdb2b2b });
-    const mesh = new THREE.Mesh(geo, mat);
+    const mesh = new THREE.Mesh(_sharedTntGeo, mat);
     mesh.position.set(x + 0.5, y + 0.5, z + 0.5);
     this.tntGroup.add(mesh);
 
@@ -375,7 +388,6 @@ export class RedstoneManager {
       if (tnt.fuseTime <= 0) {
         this.detonate(tnt.position);
         this.tntGroup.remove(tnt.mesh);
-        tnt.mesh.geometry.dispose();
         (tnt.mesh.material as THREE.Material).dispose();
         this.primedTntList.splice(i, 1);
       }
@@ -384,7 +396,7 @@ export class RedstoneManager {
     this.updateParticles(dt);
   }
 
-  // Execute authentic Minecraft explosion
+  // Execute authentic Minecraft explosion (coalesced single batch edit = zero frame freeze)
   public detonate(pos: THREE.Vector3, blastRadius: number = 3.5) {
     this.sounds.playExplosion();
 
@@ -392,7 +404,8 @@ export class RedstoneManager {
     const originY = pos.y;
     const originZ = pos.z;
 
-    // 1. Destroy blocks in blast sphere
+    // 1. Collect all blocks destroyed in blast sphere and apply as a single coalesced batch
+    const edits: { x: number; y: number; z: number; block: Block }[] = [];
     const rInt = Math.ceil(blastRadius);
     for (let dx = -rInt; dx <= rInt; dx++) {
       for (let dy = -rInt; dy <= rInt; dy++) {
@@ -405,7 +418,7 @@ export class RedstoneManager {
 
             const block = this.world.getBlock(bx, by, bz);
             if (block !== Block.AIR && block !== Block.BEDROCK) {
-              this.world.setBlock(bx, by, bz, Block.AIR);
+              edits.push({ x: bx, y: by, z: bz, block: Block.AIR });
 
               // 40% chance to drop item
               if (Math.random() < 0.4) {
@@ -413,6 +426,16 @@ export class RedstoneManager {
               }
             }
           }
+        }
+      }
+    }
+    if (edits.length > 0) {
+      if (typeof this.world.setBlocksBatch === 'function') {
+        this.world.setBlocksBatch(edits);
+      } else {
+        for (let i = 0; i < edits.length; i++) {
+          const e = edits[i];
+          this.world.setBlock(e.x, e.y, e.z, e.block);
         }
       }
     }
@@ -445,49 +468,59 @@ export class RedstoneManager {
       }
     }
 
-    // 4. Spawn Explosion Particles
+    // 4. Spawn Explosion Particles via pooled InstancedMesh (or shared fallback pool)
     this.spawnExplosionParticles(pos);
   }
 
   private spawnExplosionParticles(pos: THREE.Vector3) {
     const colors = [0xffffff, 0x444444, 0x777777, 0xff7700, 0xff2200];
+    if (this.particleEmitter) {
+      for (let i = 0; i < colors.length; i++) {
+        this.particleEmitter.spawnBurst(pos.x, pos.y + 0.4, pos.z, colors[i], 10, {
+          speed: 7.5,
+          size: 0.24,
+          maxAge: 0.85,
+          upwardBias: 3.2,
+          spread: 0.9,
+          kind: i === 1 || i === 2 ? 'smoke' : 'ember'
+        });
+      }
+      return;
+    }
+
     for (let i = 0; i < 48; i++) {
       const col = colors[Math.floor(Math.random() * colors.length)];
-      const size = 0.15 + Math.random() * 0.25;
-      const pGeo = new THREE.BoxGeometry(size, size, size);
-      const pMat = new THREE.MeshBasicMaterial({ color: col });
-      const pMesh = new THREE.Mesh(pGeo, pMat);
+      const pMesh = new THREE.Mesh(_sharedExplosionGeo, getSharedExplosionMat(col));
       pMesh.position.copy(pos);
-
-      const vel = new THREE.Vector3(
-        (Math.random() - 0.5) * 12.0,
-        Math.random() * 10.0 + 2.0,
-        (Math.random() - 0.5) * 12.0
-      );
-
-      this.particleGroup.add(pMesh);
-
-      const startTime = performance.now();
-      const animate = () => {
-        const elapsed = (performance.now() - startTime) / 1000;
-        if (elapsed > 0.9) {
-          this.particleGroup.remove(pMesh);
-          pGeo.dispose();
-          pMat.dispose();
-          return;
-        }
-        vel.y -= 14.0 * 0.016;
-        pMesh.position.addScaledVector(vel, 0.016);
-        pMesh.rotation.x += 0.2;
-        pMesh.rotation.z += 0.2;
-        requestAnimationFrame(animate);
+      const s = 0.75 + Math.random() * 1.25;
+      pMesh.scale.setScalar(s);
+      pMesh.userData = {
+        vel: new THREE.Vector3(
+          (Math.random() - 0.5) * 12.0,
+          Math.random() * 10.0 + 2.0,
+          (Math.random() - 0.5) * 12.0
+        ),
+        age: 0,
+        maxAge: 0.9
       };
-      requestAnimationFrame(animate);
+      this.particleGroup.add(pMesh);
     }
   }
 
-  private updateParticles(_dt: number) {
-    // Particle animation handled per particle
+  private updateParticles(dt: number) {
+    for (let i = this.particleGroup.children.length - 1; i >= 0; i--) {
+      const pMesh = this.particleGroup.children[i] as THREE.Mesh;
+      const u = pMesh.userData;
+      u.age += dt;
+      if (u.age >= u.maxAge) {
+        this.particleGroup.remove(pMesh);
+        continue;
+      }
+      u.vel.y -= 14.0 * dt;
+      pMesh.position.addScaledVector(u.vel, dt);
+      pMesh.rotation.x += 12.0 * dt;
+      pMesh.rotation.z += 12.0 * dt;
+    }
   }
 
   public dispose() {

@@ -110,6 +110,11 @@ export class Game {
   public isVistaRevealed: boolean = false;
   private isSavingWorld: boolean = false;
   private readonly fpsGuardian: AdaptiveFpsGuardian = new AdaptiveFpsGuardian();
+  private isBenchmarkMode: boolean = false;
+  private benchPresetOverride: string | null = null;
+  private benchWarmupSec: number = 0;
+  private benchElapsedSec: number = 0;
+  private benchFramesMs: number[] = [];
 
   public isInGame: boolean = false;
   public currentWorldMeta: WorldSaveMetadata | null = null;
@@ -214,10 +219,29 @@ export class Game {
   }
 
   private async bootstrapAsync(): Promise<void> {
+    if (typeof window !== 'undefined' && typeof window.location?.search === 'string') {
+      const params = new URLSearchParams(window.location.search);
+      if (params.get('bench') === '1') {
+        this.isBenchmarkMode = true;
+        this.benchPresetOverride = params.get('preset');
+        this.pendingLaunchMeta = {
+          id: '__bench__',
+          name: 'Horizon Benchmark',
+          seed: 2026,
+          gameMode: 'creative',
+          worldType: 'default',
+          lastPlayed: Date.now()
+        };
+      }
+    }
+
     this.mainMenu.setBootProgress(42, 'Synthesizing PBR Textures & Audio...');
     this.initSystems();
     this.initEvents();
     this.loadPersistedOptions();
+    if (this.isBenchmarkMode && this.benchPresetOverride) {
+      this.setGraphicsPreset(this.benchPresetOverride as AnyGraphicsPreset);
+    }
     this.applyResolution(this.currentResolutionPreset, this.currentRenderScale);
 
     // Download all secondary GUI + post-FX chunks once upfront (<20 KB Brotli) so in-game UI & presets never network-stall
@@ -257,6 +281,7 @@ export class Game {
       this.pendingLaunchMeta = null;
       this.isVistaRevealed = true;
       this.mainMenu.dismissBootSplash();
+      this.mainMenu.hideTitleScreen();
       await this.startWorld(launch);
     }
   }
@@ -577,6 +602,7 @@ export class Game {
 
     // Mobs Manager
     this.mobManager = new MobManager(this.scene, this.world, this.sounds);
+    this.mobManager.particleSystem = this.particleEmitter;
     this.mobManager.particleEmitter = (type, pos) => {
       if (type === 'explosion') {
         this.particleEmitter.spawnEmbers(pos, 18);
@@ -593,6 +619,7 @@ export class Game {
 
     // Potion Manager
     this.potionManager = new PotionManager(this.player, this.scene, this.sounds);
+    this.potionManager.particleEmitter = this.particleEmitter;
     this.interaction.potionManager = this.potionManager;
 
     // Unified DragDrop & Core HUD / Inventory
@@ -604,6 +631,7 @@ export class Game {
     this.interaction.chestManager = this.chestManager;
 
     this.debugScreen = new DebugScreen(this.player, this.world);
+    this.debugScreen.renderer = this.renderer;
     this.pauseMenu = new PauseMenu(this.player, this.sounds);
     this.chat = new Chat(this.player, this.inventory, this.dayNight);
 
@@ -619,6 +647,7 @@ export class Game {
 
     // Redstone Circuit & Automation Engine
     this.redstoneManager = new RedstoneManager(this.world, this.sounds, this.scene);
+    this.redstoneManager.particleEmitter = this.particleEmitter;
     this.redstoneManager.setEntities(this.player, this.mobManager);
     this.interaction.redstoneManager = this.redstoneManager;
     this.redstoneManager.onSpawnDropItem = (id, count, pos) => {
@@ -969,7 +998,7 @@ export class Game {
   }
 
   public async saveCurrentWorld(): Promise<void> {
-    if (!this.isInGame || !this.currentWorldMeta || this.isSavingWorld) return;
+    if (!this.isInGame || !this.currentWorldMeta || this.isSavingWorld || this.currentWorldMeta.id === '__bench__') return;
     this.isSavingWorld = true;
     try {
       const modifiedRaw = this.world.exportModifiedChunks();
@@ -1028,8 +1057,11 @@ export class Game {
   }
 
   private async startWorld(meta: WorldSaveMetadata) {
-    await this.bootPromise;
+    if (!this.isBootReady) {
+      await this.bootPromise;
+    }
     await this.ensureSecondaryGuis();
+    this.mainMenu.hideTitleScreen();
     this.isInGame = true;
     this.currentWorldMeta = meta;
     this.autoSaveTimer = 30.0;
@@ -1037,7 +1069,7 @@ export class Game {
     this.hud.setHudVisible(true);
     this.fpsGuardian.notifySpawnOrTransition(2.5);
 
-    const saved = await WorldStorage.loadWorld(meta.id);
+    const saved = meta.id === '__bench__' ? null : await WorldStorage.loadWorld(meta.id);
 
     // Reset interaction transient entities
     for (const item of this.interaction.itemEntities) item.dispose();
@@ -1069,10 +1101,13 @@ export class Game {
     this.lastBiomeBlockZ = Number.NaN;
 
     // Reapply current graphics preset & render distance (preserving user's custom scale if locked)
-    this.setGraphicsPreset(this.options.currentGraphicsPreset, true);
-    this.world.renderDistance = this.options.currentRenderDistance || 6;
+    this.setGraphicsPreset((this.benchPresetOverride as AnyGraphicsPreset | null) || this.options.currentGraphicsPreset, true);
+    if (!this.benchPresetOverride) {
+      this.world.renderDistance = this.options.currentRenderDistance || 6;
+    }
 
     this.mobManager = new MobManager(this.scene, this.world, this.sounds);
+    this.mobManager.particleSystem = this.particleEmitter;
     this.mobManager.particleEmitter = (type, pos) => {
       if (type === 'explosion') {
         this.particleEmitter.spawnEmbers(pos, 18);
@@ -1104,6 +1139,7 @@ export class Game {
 
     this.redstoneManager.dispose();
     this.redstoneManager = new RedstoneManager(this.world, this.sounds, this.scene);
+    this.redstoneManager.particleEmitter = this.particleEmitter;
     this.redstoneManager.setEntities(this.player, this.mobManager);
     this.interaction.redstoneManager = this.redstoneManager;
     this.redstoneManager.onSpawnDropItem = (id, count, pos) => {
@@ -1237,7 +1273,8 @@ export class Game {
         this.lastRenderTime = now;
       }
 
-      const dt = Math.max(0.0001, Math.min((now - this.lastTime) / 1000, 0.05));
+      const rawDtMs = Math.max(0.1, now - this.lastTime);
+      const dt = Math.max(0.0001, Math.min(rawDtMs / 1000, 0.05));
       const timeSec = now * 0.001;
       this.lastTime = now;
 
@@ -1263,13 +1300,18 @@ export class Game {
           this.deathScreen.isOpen;
 
         if (!anyUiOpen) {
+          this.debugScreen.recordFrame(rawDtMs);
           const adaptedScale = this.fpsGuardian.recordFrame(dt);
           if (adaptedScale !== null && this.options) {
             this.currentRenderScale = adaptedScale;
             this.options.syncRenderScaleUI(adaptedScale);
           }
 
-          this.player.update(dt);
+          if (this.isBenchmarkMode) {
+            this.advanceBenchmarkFlight(dt, rawDtMs);
+          } else {
+            this.player.update(dt);
+          }
           this.interaction.update(dt);
           this.mobManager.update(dt, this.player.position, this.dayNight, this.player.currentHeldItemId);
           this.potionManager.update(dt);
@@ -1495,6 +1537,50 @@ export class Game {
     };
 
     requestAnimationFrame(loop);
+  }
+
+  private advanceBenchmarkFlight(dt: number, rawDtMs: number) {
+    this.benchWarmupSec += Math.max(dt, Math.min(0.25, rawDtMs * 0.001));
+    const isWarm = this.world.chunks.size >= 25 || this.benchWarmupSec >= 3.0;
+    const angle = isWarm ? this.benchElapsedSec * 0.55 : 0;
+    const radius = 18;
+    const cx = Math.cos(angle) * radius;
+    const cz = Math.sin(angle) * radius;
+    const surfaceY = this.world.getLoadedOrEstimatedHeight(cx, cz);
+    const cy = Math.max(66, surfaceY + 16);
+    const centerSurface = this.world.getLoadedOrEstimatedHeight(0, 0);
+    const lookY = Math.max(60, centerSurface + 4);
+
+    this.player.isFlying = true;
+    this.player.velocity.set(0, 0, 0);
+    this.player.setPosition(cx, cy, cz);
+    this.camera.position.set(cx, cy, cz);
+    this.camera.lookAt(0, lookY, 0);
+
+    if (!isWarm) return;
+
+    this.benchElapsedSec += Math.max(dt, Math.min(0.25, rawDtMs * 0.001));
+    this.benchFramesMs.push(rawDtMs);
+
+    if (this.benchElapsedSec >= 3.0 && this.benchFramesMs.length >= 12 && !(window as any).__BENCH_RESULT__?.done) {
+      const sorted = Float64Array.from(this.benchFramesMs).sort();
+      const n = Math.max(1, sorted.length);
+      let sum = 0;
+      for (let i = 0; i < sorted.length; i++) sum += sorted[i];
+      const avgBenchMs = sum / n;
+      const p99Ms = sorted[Math.min(n - 1, Math.floor(n * 0.99))];
+      const snap = this.debugScreen.getPerfSnapshot();
+      (window as any).__BENCH_RESULT__ = {
+        done: true,
+        preset: this.activeGraphicsPreset,
+        frames: this.benchFramesMs.length,
+        avgBenchMs: Math.round(avgBenchMs * 100) / 100,
+        avgBenchFps: Math.round((1000 / Math.max(0.1, avgBenchMs)) * 10) / 10,
+        low1PctBenchFps: Math.round((1000 / Math.max(0.1, p99Ms)) * 10) / 10,
+        maxBenchFrameMs: Math.round((sorted[n - 1] ?? avgBenchMs) * 100) / 100,
+        ...snap
+      };
+    }
   }
 
   private updateAtmosphereAndFog() {
