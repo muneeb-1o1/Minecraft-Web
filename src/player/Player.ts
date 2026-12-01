@@ -399,7 +399,10 @@ export class Player {
       if (!this.mountedVehicle.isAlive) {
         this.mountedVehicle = null;
       } else {
-        const wantsDismount = this.controls.isKeyDown('ShiftLeft') || this.controls.isKeyDown('ShiftRight');
+        const wantsDismount =
+          this.controls.isKeyDown('ShiftLeft') ||
+          this.controls.isKeyDown('ShiftRight') ||
+          Boolean(this.controls.virtualSneak);
         if (wantsDismount) {
           this.mountedVehicle.dismount();
           this.isSneaking = false;
@@ -465,13 +468,35 @@ export class Player {
       }
     }
 
-    // 2. Movement input & sprinting (requires forward input or active horizontal velocity > 0.1)
-    const movingForward = this.controls.isKeyDown('KeyW');
-    const horizSpeedSq = this.velocity.x * this.velocity.x + this.velocity.z * this.velocity.z;
-    this.isSneaking = this.controls.isKeyDown('ShiftLeft') || this.controls.isKeyDown('ShiftRight');
+    // 2. Movement input & sprinting (keyboard + analog virtual joystick)
+    const fwdRaw =
+      (this.controls.isKeyDown('KeyW') ? 1 : 0) -
+      (this.controls.isKeyDown('KeyS') ? 1 : 0) +
+      (this.controls.moveAxisY || 0);
+    const strafeRaw =
+      (this.controls.isKeyDown('KeyD') ? 1 : 0) -
+      (this.controls.isKeyDown('KeyA') ? 1 : 0) +
+      (this.controls.moveAxisX || 0);
+    const fwd = Math.max(-1, Math.min(1, fwdRaw));
+    const strafe = Math.max(-1, Math.min(1, strafeRaw));
 
-    const wantsSprint = this.controls.isKeyDown('ControlLeft') || this.controls.isKeyDown('ControlRight') || this.isSprinting;
-    this.isSprinting = !this.isSneaking && wantsSprint && (movingForward && (this.controls.isKeyDown('ControlLeft') || this.controls.isKeyDown('ControlRight') || horizSpeedSq > 0.01));
+    const movingForward = fwd > 0.15;
+    const horizSpeedSq = this.velocity.x * this.velocity.x + this.velocity.z * this.velocity.z;
+    this.isSneaking =
+      this.controls.isKeyDown('ShiftLeft') ||
+      this.controls.isKeyDown('ShiftRight') ||
+      Boolean(this.controls.virtualSneak);
+
+    const keySprint =
+      this.controls.isKeyDown('ControlLeft') ||
+      this.controls.isKeyDown('ControlRight');
+    const virtualSprint = Boolean(this.controls.virtualSprint);
+    const wantsSprint = keySprint || virtualSprint || this.isSprinting;
+    this.isSprinting =
+      !this.isSneaking &&
+      wantsSprint &&
+      movingForward &&
+      (keySprint || virtualSprint || horizSpeedSq > 0.01);
 
     let baseSpeed = 4.3; // Walk speed
     if (this.isSprinting) baseSpeed = 5.6;
@@ -515,13 +540,14 @@ export class Player {
       const camForward = this._camForward.set(-Math.sin(this.isoOrbitYaw), 0, -Math.cos(this.isoOrbitYaw)).normalize();
       const camRight = this._camRight.set(Math.cos(this.isoOrbitYaw), 0, -Math.sin(this.isoOrbitYaw)).normalize();
 
-      if (this.controls.isKeyDown('KeyW')) moveDir.add(camForward);
-      if (this.controls.isKeyDown('KeyS')) moveDir.sub(camForward);
-      if (this.controls.isKeyDown('KeyD')) moveDir.add(camRight);
-      if (this.controls.isKeyDown('KeyA')) moveDir.sub(camRight);
+      if (fwd !== 0) moveDir.addScaledVector(camForward, fwd);
+      if (strafe !== 0) moveDir.addScaledVector(camRight, strafe);
 
-      if (moveDir.lengthSq() > 0) {
+      const moveLenSq = moveDir.lengthSq();
+      if (moveLenSq > 1) {
         moveDir.normalize();
+      }
+      if (moveLenSq > 0) {
         const targetFacing = Math.atan2(-moveDir.x, -moveDir.z);
         let diff = targetFacing - this.modelFacingYaw;
         while (diff < -Math.PI) diff += Math.PI * 2;
@@ -533,12 +559,10 @@ export class Player {
       const forward = this._camForward.set(-Math.sin(this.yaw), 0, -Math.cos(this.yaw)).normalize();
       const right = this._camRight.set(Math.cos(this.yaw), 0, -Math.sin(this.yaw)).normalize();
 
-      if (this.controls.isKeyDown('KeyW')) moveDir.add(forward);
-      if (this.controls.isKeyDown('KeyS')) moveDir.sub(forward);
-      if (this.controls.isKeyDown('KeyD')) moveDir.add(right);
-      if (this.controls.isKeyDown('KeyA')) moveDir.sub(right);
+      if (fwd !== 0) moveDir.addScaledVector(forward, fwd);
+      if (strafe !== 0) moveDir.addScaledVector(right, strafe);
 
-      if (moveDir.lengthSq() > 0) {
+      if (moveDir.lengthSq() > 1) {
         moveDir.normalize();
       }
       this.modelFacingYaw = this.yaw;

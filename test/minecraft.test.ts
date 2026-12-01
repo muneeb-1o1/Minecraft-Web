@@ -2227,5 +2227,56 @@ test('ChestManager & RedstoneManager: player chests start empty and redstone tor
   world.dispose();
 });
 
+import { GRAPHICS_PRESET_CONFIGS, normalizeGraphicsPreset } from '../src/config/GraphicsSettings.ts';
+import { isEligibleMobileDevice } from '../src/player/Controls.ts';
+
+// 62. Balanced 60 FPS Graphics Preset & DPR Capping
+test('GraphicsSettings: Balanced (medium) uses single-pass direct rendering and caps DPR', () => {
+  assert.equal(normalizeGraphicsPreset('unknown-preset'), 'medium');
+  const med = GRAPHICS_PRESET_CONFIGS.medium;
+  assert.equal(med.pipelineEnabled, false, 'Balanced preset must bypass multi-pass EffectComposer');
+  assert.equal(med.cutoutShadows, false, 'Balanced preset must skip expensive alpha-discard leaf shadows');
+  assert.equal(med.shadowResolution, 1024);
+  assert.equal(med.maxDpr, 1.0);
+
+  const fast = GRAPHICS_PRESET_CONFIGS.fast;
+  assert.equal(fast.pipelineEnabled, false);
+  assert.equal(fast.shadowResolution, 0);
+
+  const high = GRAPHICS_PRESET_CONFIGS.high;
+  assert.equal(high.pipelineEnabled, true);
+
+  // Retina DPR (3x) capped cleanly at maxDpr=1.0
+  const capped = calculateRenderDimensions('native', 1.0, 1280, 720, 3.0, 1.0);
+  assert.equal(capped.width, 1280);
+  assert.equal(capped.height, 720);
+});
+
+// 63. Strict Mobile-Only Device Detection (Never Triggers on Touchscreen Laptops)
+test('Controls.isEligibleMobileDevice: rejects touchscreen laptops with fine pointer and accepts coarse mobile phones', () => {
+  // 1. Touchscreen Windows/Mac Laptop: has touchpoints AND fine mouse/trackpad
+  const laptopWin = {
+    ontouchstart: () => {},
+    matchMedia: (q: string) => ({ matches: q.includes('any-pointer: fine') })
+  };
+  const laptopNav = {
+    maxTouchPoints: 10,
+    userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120.0.0.0'
+  };
+  assert.equal(isEligibleMobileDevice({ win: laptopWin, nav: laptopNav }), false, 'Touchscreen laptop with mouse/trackpad must NOT trigger mobile UI');
+
+  // 2. Mobile Phone: coarse pointer, hover: none, no fine pointer
+  const phoneWin = {
+    ontouchstart: () => {},
+    matchMedia: (q: string) => ({ matches: q.includes('pointer: coarse') && q.includes('hover: none') })
+  };
+  const phoneNav = {
+    maxTouchPoints: 5,
+    userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148'
+  };
+  assert.equal(isEligibleMobileDevice({ win: phoneWin, nav: phoneNav }), true, 'Coarse no-hover phone must enable native mobile touch UI');
+});
+
+
 
 

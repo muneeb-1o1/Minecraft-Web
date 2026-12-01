@@ -63,6 +63,18 @@ export class DragDropManager {
           this.positionDraggedEl(e.clientX, e.clientY);
         }
       });
+
+      const updateFromTouch = (e: TouchEvent) => {
+        const touch = e.touches[0] || e.changedTouches[0];
+        if (!touch) return;
+        this.lastMouseX = touch.clientX;
+        this.lastMouseY = touch.clientY;
+        if (this.isContainerOpen && this.heldStack) {
+          this.positionDraggedEl(touch.clientX, touch.clientY);
+        }
+      };
+      window.addEventListener('touchstart', updateFromTouch, { passive: true });
+      window.addEventListener('touchmove', updateFromTouch, { passive: true });
     }
   }
 
@@ -120,8 +132,14 @@ export class DragDropManager {
     options?: SlotInteractionOptions
   ): void {
     e.preventDefault();
-    this.lastMouseX = e.clientX;
-    this.lastMouseY = e.clientY;
+    if (e.clientX > 0 || e.clientY > 0) {
+      this.lastMouseX = e.clientX;
+      this.lastMouseY = e.clientY;
+    } else if (e.currentTarget instanceof HTMLElement) {
+      const rect = e.currentTarget.getBoundingClientRect();
+      this.lastMouseX = rect.left + rect.width * 0.5;
+      this.lastMouseY = rect.top + rect.height * 0.5;
+    }
 
     const current = getter();
 
@@ -460,9 +478,25 @@ export class DragDropManager {
 
   private positionDraggedEl(x: number, y: number): void {
     if (!this.draggedItemEl) return;
+    if (document.body.classList.contains('has-touch')) {
+      if (x > 0 || y > 0) {
+        const clampedX = Math.max(24, Math.min(window.innerWidth - 24, x));
+        const clampedY = Math.max(24, Math.min(window.innerHeight - 24, y - 28));
+        this.draggedItemEl.style.left = `${clampedX}px`;
+        this.draggedItemEl.style.top = `${clampedY}px`;
+      } else {
+        this.draggedItemEl.style.left = `${Math.round(window.innerWidth * 0.5)}px`;
+        this.draggedItemEl.style.top = `${Math.max(40, window.innerHeight - 54)}px`;
+      }
+      return;
+    }
+
     if (x > 0 || y > 0) {
       this.draggedItemEl.style.left = `${x}px`;
       this.draggedItemEl.style.top = `${y}px`;
+    } else {
+      this.draggedItemEl.style.left = `${Math.round(window.innerWidth * 0.5)}px`;
+      this.draggedItemEl.style.top = `${Math.max(40, window.innerHeight - 54)}px`;
     }
   }
 }

@@ -9,6 +9,7 @@ export class DebugScreen {
   private debugContainer: HTMLElement;
   private leftEl: HTMLElement;
   private rightEl: HTMLElement;
+  private fpsPillEl: HTMLElement | null;
 
   private frameCount: number = 0;
   private lastFpsUpdate: number = 0;
@@ -26,6 +27,7 @@ export class DebugScreen {
     this.debugContainer = document.getElementById('debug-screen')!;
     this.leftEl = document.getElementById('debug-info-left')!;
     this.rightEl = document.getElementById('debug-info-right')!;
+    this.fpsPillEl = document.getElementById('fps-pill');
   }
 
   public setResolutionInfo(preset: string, scale: number, width: number, height: number) {
@@ -45,17 +47,18 @@ export class DebugScreen {
   }
 
   public update(now: number) {
-    if (!this.isVisible) return;
-
-    // Calculate FPS
+    // Always calculate FPS every 500ms so #fps-pill stays live even when F3 screen is closed
     this.frameCount++;
     if (this.lastFpsUpdate === 0) {
       this.lastFpsUpdate = now;
-    } else if (now - this.lastFpsUpdate >= 1000) {
+    } else if (now - this.lastFpsUpdate >= 500) {
       this.fps = Math.round((this.frameCount * 1000) / (now - this.lastFpsUpdate));
       this.frameCount = 0;
       this.lastFpsUpdate = now;
+      this.updateFpsPill();
     }
+
+    if (!this.isVisible) return;
 
     const pos = this.player.position;
     const bx = Math.floor(pos.x);
@@ -113,5 +116,32 @@ export class DebugScreen {
       Render Distance: ${this.world.renderDistance} chunks<br>
       Gamemode: ${this.player.gameMode.toUpperCase()}
     `;
+  }
+
+  private updateFpsPill() {
+    if (!this.fpsPillEl) {
+      this.fpsPillEl = document.getElementById('fps-pill');
+    }
+    if (!this.fpsPillEl) return;
+
+    this.fpsPillEl.textContent = `${this.fps} FPS`;
+    this.fpsPillEl.classList.remove('fps-mid', 'fps-low');
+    if (this.fps < 30) {
+      this.fpsPillEl.classList.add('fps-low');
+    } else if (this.fps < 50) {
+      this.fpsPillEl.classList.add('fps-mid');
+    }
+  }
+
+  public setFpsPillVisible(visible: boolean) {
+    if (!this.fpsPillEl) {
+      this.fpsPillEl = document.getElementById('fps-pill');
+    }
+    if (!this.fpsPillEl) return;
+    if (visible) {
+      this.fpsPillEl.classList.remove('hidden');
+    } else {
+      this.fpsPillEl.classList.add('hidden');
+    }
   }
 }

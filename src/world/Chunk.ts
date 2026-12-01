@@ -153,7 +153,8 @@ export class Chunk {
     solidMaterial: THREE.Material,
     cutoutMaterial: THREE.Material,
     waterMaterial: THREE.Material,
-    updatedLight?: Uint8Array
+    updatedLight?: Uint8Array,
+    cutoutShadows: boolean = false
   ): { solid: THREE.Mesh | null; cutout: THREE.Mesh | null; water: THREE.Mesh | null } {
     if (updatedLight && updatedLight.length === CHUNK_VOLUME) {
       this.light.set(updatedLight);
@@ -185,7 +186,7 @@ export class Chunk {
     if (result.cutout) {
       const cGeo = this.createBufferGeometry(result.cutout, false);
       this.cutoutMesh = new THREE.Mesh(cGeo, cutoutMaterial);
-      this.cutoutMesh.castShadow = true;
+      this.cutoutMesh.castShadow = cutoutShadows;
       this.cutoutMesh.receiveShadow = true;
       this.cutoutMesh.matrixAutoUpdate = false;
       this.cutoutMesh.updateMatrix();
@@ -214,7 +215,8 @@ export class Chunk {
     neighborOrGetter?: NeighborMeshData | ((wx: number, wy: number, wz: number) => Block),
     cutoutMaterial?: THREE.Material,
     smoothLighting: boolean = true,
-    hasSkyLight: boolean = true
+    hasSkyLight: boolean = true,
+    cutoutShadows: boolean = false
   ): { solid: THREE.Mesh | null; cutout: THREE.Mesh | null; water: THREE.Mesh | null } {
     let neighborData: NeighborMeshData | undefined;
 
@@ -257,7 +259,9 @@ export class Chunk {
       meshed,
       material,
       cutoutMaterial || material,
-      waterMaterial
+      waterMaterial,
+      undefined,
+      cutoutShadows
     );
   }
 

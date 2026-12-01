@@ -240,6 +240,16 @@ export class WeatherSystem {
     this.sunAttenuation = THREE.MathUtils.clamp(1.0 - this.rainIntensity * 0.62, 0.38, 1.0);
 
     // Height-based & storm-intensity rain audio attenuation
+    const isPrecipitating = this.rainIntensity > 0.004;
+    if (!isPrecipitating) {
+      this.rainPoints.visible = false;
+      this.snowPoints.visible = false;
+      this.sounds.setRainIntensity(0.0);
+      this.lightningIntensity = 0.0;
+      dayNight.setLightningFlash(0.0);
+      return;
+    }
+
     if (this.rainIntensity > 0.02) {
       const altitudeMuffle = playerPos.y < 28 ? 0.35 : 1.0;
       const snowMuffle = isColdOrHighAltitude ? 0.35 : 1.0;
@@ -248,9 +258,8 @@ export class WeatherSystem {
       this.sounds.setRainIntensity(0.0);
     }
 
-    const isPrecipitating = this.rainIntensity > 0.02;
-    const showSnow = isPrecipitating && (isColdOrHighAltitude || playerPos.y >= 78);
-    const showRain = isPrecipitating && !showSnow;
+    const showSnow = isColdOrHighAltitude || playerPos.y >= 78;
+    const showRain = !showSnow;
 
     this.rainPoints.visible = showRain;
     this.snowPoints.visible = showSnow;
