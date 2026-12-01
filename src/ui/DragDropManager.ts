@@ -1,0 +1,468 @@
+import { ItemStack, Inventory } from '../gameplay/Inventory';
+import { TextureAtlas } from '../textures/TextureAtlas';
+import { SoundManager } from '../audio/SoundManager';
+import { getItemName, ITEM_DEFS, ItemId, ItemEnchantment } from '../world/BlockTypes';
+
+export type RichItemStack = ItemStack & {
+  enchantments?: ItemEnchantment[];
+  enchanted?: boolean;
+  enchantment?: string;
+};
+
+export interface SlotInteractionOptions {
+  readOnly?: boolean;
+  filter?: (stack: ItemStack) => boolean;
+  onPickup?: (stack: ItemStack) => void;
+  onShiftClick?: (stack: ItemStack) => boolean;
+}
+
+const ROMAN_NUMERALS = ['', 'I', 'II', 'III', 'IV', 'V', 'VI', 'VII', 'VIII', 'IX', 'X'];
+
+function formatEnchantmentName(ench: ItemEnchantment): string {
+  const words = ench.type
+    .split('_')
+    .map((w) => w.charAt(0).toUpperCase() + w.slice(1));
+  const numeral = ROMAN_NUMERALS[ench.level] || ench.level.toString();
+  return `${words.join(' ')} ${numeral}`;
+}
+
+function isStackEnchanted(stack: RichItemStack | null | undefined): boolean {
+  if (!stack) return false;
+  return Boolean(
+    (stack.enchantments && stack.enchantments.length > 0) ||
+    stack.enchanted ||
+    stack.enchantment
+  );
+}
+
+export class DragDropManager {
+  public atlas: TextureAtlas;
+  public sounds: SoundManager;
+  public heldStack: ItemStack | null = null;
+
+  private isContainerOpen: boolean = false;
+  private draggedItemEl: HTMLElement | null = null;
+  private tooltipEl: HTMLElement | null = null;
+  private tooltipGetters: WeakMap<HTMLElement, () => ItemStack | null> = new WeakMap();
+  private boundTooltipEls: WeakSet<HTMLElement> = new WeakSet();
+  private lastMouseX: number = 0;
+  private lastMouseY: number = 0;
+
+  constructor(atlas: TextureAtlas, sounds: SoundManager) {
+    this.atlas = atlas;
+    this.sounds = sounds;
+
+    if (typeof window !== 'undefined' && typeof document !== 'undefined') {
+      this.draggedItemEl = document.getElementById('dragged-item');
+      this.tooltipEl = document.getElementById('mc-tooltip');
+
+      window.addEventListener('mousemove', (e: MouseEvent) => {
+        this.lastMouseX = e.clientX;
+        this.lastMouseY = e.clientY;
+        if (this.isContainerOpen && this.heldStack) {
+          this.positionDraggedEl(e.clientX, e.clientY);
+        }
+      });
+    }
+  }
+
+  public setContainerOpen(open: boolean): void {
+    this.isContainerOpen = open;
+    if (!open) {
+      this.hideTooltip();
+    }
+    this.updateDraggedPreview();
+  }
+
+  public cloneStack(stack: ItemStack, countOverride?: number): RichItemStack {
+    const rich = stack as RichItemStack;
+    const copy: RichItemStack = {
+      id: rich.id,
+      count: countOverride !== undefined ? countOverride : rich.count
+    };
+    if (rich.durability !== undefined) copy.durability = rich.durability;
+    if (rich.maxDurability !== undefined) copy.maxDurability = rich.maxDurability;
+    if (rich.enchantments && rich.enchantments.length > 0) {
+      copy.enchantments = rich.enchantments.map((e) => ({ ...e }));
+    }
+    if (rich.enchanted !== undefined) copy.enchanted = rich.enchanted;
+    if (rich.enchantment !== undefined) copy.enchantment = rich.enchantment;
+    return copy;
+  }
+
+  private areEnchantmentsEqual(a: RichItemStack, b: RichItemStack): boolean {
+    const aEnch = isStackEnchanted(a);
+    const bEnch = isStackEnchanted(b);
+    if (!aEnch && !bEnch) return true;
+    if (aEnch !== bEnch) return false;
+    if ((a.enchantment || '') !== (b.enchantment || '')) return false;
+    const arrA = a.enchantments || [];
+    const arrB = b.enchantments || [];
+    if (arrA.length !== arrB.length) return false;
+    for (let i = 0; i < arrA.length; i++) {
+      if (arrA[i].type !== arrB[i].type || arrA[i].level !== arrB[i].level) return false;
+    }
+    return true;
+  }
+
+  private canStackMerge(a: ItemStack, b: ItemStack): boolean {
+    if (a.id !== b.id) return false;
+    const maxStack = ITEM_DEFS[a.id]?.maxStack || 64;
+    if (maxStack <= 1) return false;
+    if (a.durability !== b.durability || a.maxDurability !== b.maxDurability) return false;
+    return this.areEnchantmentsEqual(a as RichItemStack, b as RichItemStack);
+  }
+
+  public handleSlotInteraction(
+    e: MouseEvent,
+    getter: () => ItemStack | null,
+    setter: (s: ItemStack | null) => void,
+    options?: SlotInteractionOptions
+  ): void {
+    e.preventDefault();
+    this.lastMouseX = e.clientX;
+    this.lastMouseY = e.clientY;
+
+    const current = getter();
+
+    // Shift+Click quick-move
+    if (e.shiftKey) {
+      if (current && options?.onShiftClick) {
+        const snapshot = this.cloneStack(current);
+        const beforeRef = current;
+        if (options.onShiftClick(snapshot)) {
+          if (!options.readOnly && getter() === beforeRef) {
+            setter(null);
+          }
+          this.sounds.playClick();
+          this.hideTooltip();
+        }
+      }
+      this.updateDraggedPreview();
+      return;
+    }
+
+    if (options?.readOnly) {
+      // Read-only output slots (e.g. crafting output, furnace output)
+      if (!current) {
+        this.updateDraggedPreview();
+        return;
+      }
+      if (!this.heldStack) {
+        const picked = this.cloneStack(current);
+        this.heldStack = picked;
+        options.onPickup?.(this.cloneStack(picked));
+        this.sounds.playPop();
+      } else if (this.canStackMerge(this.heldStack, current)) {
+        const max = ITEM_DEFS[current.id]?.maxStack || 64;
+        if (this.heldStack.count + current.count <= max) {
+          this.heldStack.count += current.count;
+          options.onPickup?.(this.cloneStack(current));
+          this.sounds.playPop();
+        }
+      }
+      this.hideTooltip();
+      this.updateDraggedPreview();
+      return;
+    }
+
+    if (e.button === 0) {
+      // Left click: pick up, place, merge, or swap
+      if (!this.heldStack) {
+        if (current) {
+          const picked = this.cloneStack(current);
+          this.heldStack = picked;
+          setter(null);
+          options?.onPickup?.(this.cloneStack(picked));
+          this.sounds.playClick();
+        }
+      } else {
+        if (options?.filter && !options.filter(this.heldStack)) {
+          this.updateDraggedPreview();
+          return;
+        }
+        if (!current) {
+          setter(this.cloneStack(this.heldStack));
+          this.heldStack = null;
+          this.sounds.playClick();
+        } else if (this.canStackMerge(current, this.heldStack)) {
+          const max = ITEM_DEFS[current.id]?.maxStack || 64;
+          const transfer = Math.min(this.heldStack.count, max - current.count);
+          if (transfer > 0) {
+            setter(this.cloneStack(current, current.count + transfer));
+            this.heldStack.count -= transfer;
+            if (this.heldStack.count <= 0) {
+              this.heldStack = null;
+            }
+            this.sounds.playClick();
+          }
+        } else {
+          // Swap stacks
+          const tmp = this.cloneStack(current);
+          setter(this.cloneStack(this.heldStack));
+          this.heldStack = tmp;
+          this.sounds.playClick();
+        }
+      }
+    } else if (e.button === 2) {
+      // Right click: half-split when empty hand, or place 1 item when holding
+      if (!this.heldStack) {
+        if (current) {
+          const half = Math.ceil(current.count / 2);
+          const remainder = current.count - half;
+          this.heldStack = this.cloneStack(current, half);
+          setter(remainder > 0 ? this.cloneStack(current, remainder) : null);
+          options?.onPickup?.(this.cloneStack(this.heldStack));
+          this.sounds.playClick();
+        }
+      } else {
+        if (options?.filter && !options.filter(this.heldStack)) {
+          this.updateDraggedPreview();
+          return;
+        }
+        if (!current) {
+          setter(this.cloneStack(this.heldStack, 1));
+          this.heldStack.count -= 1;
+          if (this.heldStack.count <= 0) {
+            this.heldStack = null;
+          }
+          this.sounds.playClick();
+        } else if (this.canStackMerge(current, this.heldStack)) {
+          const max = ITEM_DEFS[current.id]?.maxStack || 64;
+          if (current.count < max) {
+            setter(this.cloneStack(current, current.count + 1));
+            this.heldStack.count -= 1;
+            if (this.heldStack.count <= 0) {
+              this.heldStack = null;
+            }
+            this.sounds.playClick();
+          }
+        }
+      }
+    }
+
+    if (this.heldStack) {
+      this.hideTooltip();
+    }
+    this.updateDraggedPreview();
+  }
+
+  public bindTooltip(el: HTMLElement, getter: () => ItemStack | null): void {
+    this.tooltipGetters.set(el, getter);
+    if (this.boundTooltipEls.has(el)) return;
+    this.boundTooltipEls.add(el);
+
+    el.addEventListener('mouseenter', (e: MouseEvent) => {
+      const stack = this.tooltipGetters.get(el)?.();
+      if (stack && !this.heldStack) {
+        this.showTooltip(e, stack);
+      } else {
+        this.hideTooltip();
+      }
+    });
+
+    el.addEventListener('mousemove', (e: MouseEvent) => {
+      const stack = this.tooltipGetters.get(el)?.();
+      if (stack && !this.heldStack) {
+        this.showTooltip(e, stack);
+      } else {
+        this.hideTooltip();
+      }
+    });
+
+    el.addEventListener('mouseleave', () => {
+      this.hideTooltip();
+    });
+  }
+
+  public renderSlotContent(el: HTMLElement, stack: ItemStack | null, atlas: TextureAtlas): void {
+    el.innerHTML = '';
+    el.classList.remove('enchanted-glow');
+    if (!stack) return;
+
+    const rich = stack as RichItemStack;
+    const img = document.createElement('img');
+    img.className = 'slot-icon';
+    img.src = atlas.getItemIconDataUrl(rich.id);
+    img.alt = getItemName(rich.id);
+    el.appendChild(img);
+
+    if (rich.count > 1) {
+      const countSpan = document.createElement('span');
+      countSpan.className = 'slot-count';
+      countSpan.textContent = rich.count.toString();
+      el.appendChild(countSpan);
+    }
+
+    if (rich.durability !== undefined && rich.maxDurability !== undefined && rich.durability < rich.maxDurability) {
+      const durPercent = Math.max(0, Math.min(1, rich.durability / rich.maxDurability));
+      const durBarContainer = document.createElement('div');
+      durBarContainer.className = 'durability-bar-container';
+      const durBarFill = document.createElement('div');
+      durBarFill.className = 'durability-bar-fill';
+      durBarFill.style.width = `${durPercent * 100}%`;
+      if (durPercent > 0.5) durBarFill.style.backgroundColor = '#55ff55';
+      else if (durPercent > 0.2) durBarFill.style.backgroundColor = '#ffff55';
+      else durBarFill.style.backgroundColor = '#ff5555';
+      durBarContainer.appendChild(durBarFill);
+      el.appendChild(durBarContainer);
+    }
+
+    if (isStackEnchanted(rich)) {
+      el.classList.add('enchanted-glow');
+    }
+  }
+
+  public returnHeldToInventory(inventory: Inventory): void {
+    if (!this.heldStack) return;
+
+    const stack = this.cloneStack(this.heldStack) as RichItemStack;
+    const itemDef = ITEM_DEFS[stack.id];
+    const maxStack = itemDef?.maxStack || 64;
+    const hasCustomMetadata =
+      isStackEnchanted(stack) ||
+      stack.durability !== undefined ||
+      maxStack === 1;
+
+    if (hasCustomMetadata) {
+      // Place directly in an empty slot so enchantments and durability are preserved intact
+      let placed = false;
+      for (let i = 0; i < Inventory.TOTAL_SIZE; i++) {
+        if (!inventory.getSlot(i)) {
+          inventory.setSlot(i, stack);
+          placed = true;
+          break;
+        }
+      }
+      if (!placed) {
+        inventory.addItem(stack.id, stack.count, stack.durability, stack.maxDurability);
+      }
+    } else {
+      inventory.addItem(stack.id, stack.count, stack.durability, stack.maxDurability);
+    }
+
+    this.heldStack = null;
+    this.hideTooltip();
+    this.updateDraggedPreview();
+  }
+
+  public showTooltip(e: MouseEvent, item: ItemStack): void {
+    if (!this.tooltipEl) this.tooltipEl = document.getElementById('mc-tooltip');
+    if (!this.tooltipEl) return;
+
+    const titleEl = document.getElementById('tooltip-title');
+    const statEl = document.getElementById('tooltip-stat');
+    const enchantEl = document.getElementById('tooltip-enchant');
+    const durEl = document.getElementById('tooltip-durability');
+
+    const rich = item as RichItemStack;
+    const def = ITEM_DEFS[rich.id];
+    const name = getItemName(rich.id);
+    const enchanted = isStackEnchanted(rich);
+
+    if (titleEl) {
+      titleEl.textContent = name;
+      if (enchanted) {
+        titleEl.style.color = '#d977ff';
+      } else if (rich.id === ItemId.DIAMOND || name.includes('Diamond') || name.includes('Lapis')) {
+        titleEl.style.color = '#55ffff';
+      } else if (rich.id === ItemId.GOLD_INGOT || name.includes('Gold')) {
+        titleEl.style.color = '#ffff55';
+      } else if (name.includes('Netherite')) {
+        titleEl.style.color = '#c4a6b8';
+      } else {
+        titleEl.style.color = '#ffffff';
+      }
+    }
+
+    if (statEl) {
+      if (def?.toolType === 'sword') {
+        const baseDmg = def.toolTier ? def.toolTier * 2 + 1 : 4;
+        statEl.textContent = `+${baseDmg} Attack Damage`;
+        statEl.style.display = 'block';
+      } else if (def?.toolType === 'axe') {
+        const axeDmg = def.toolTier ? def.toolTier * 2 : 3;
+        statEl.textContent = `+${axeDmg} Attack Damage`;
+        statEl.style.display = 'block';
+      } else if (def?.armorSlot && def.defensePoints) {
+        statEl.textContent = `+${def.defensePoints} Armor Defense`;
+        statEl.style.display = 'block';
+      } else if (def?.foodPoints) {
+        statEl.textContent = `+${def.foodPoints} Hunger`;
+        statEl.style.display = 'block';
+      } else {
+        statEl.style.display = 'none';
+      }
+    }
+
+    if (enchantEl) {
+      const lines: string[] = [];
+      if (rich.enchantments && rich.enchantments.length > 0) {
+        for (const ench of rich.enchantments) {
+          lines.push(formatEnchantmentName(ench));
+        }
+      } else if (rich.enchantment) {
+        lines.push(rich.enchantment);
+      }
+
+      if (lines.length > 0) {
+        enchantEl.innerHTML = '';
+        for (const line of lines) {
+          const row = document.createElement('div');
+          row.textContent = line;
+          enchantEl.appendChild(row);
+        }
+        enchantEl.style.display = 'block';
+      } else {
+        enchantEl.style.display = 'none';
+      }
+    }
+
+    if (durEl) {
+      if (rich.durability !== undefined && rich.maxDurability !== undefined) {
+        durEl.textContent = `Durability: ${rich.durability} / ${rich.maxDurability}`;
+        durEl.style.display = 'block';
+      } else {
+        durEl.style.display = 'none';
+      }
+    }
+
+    const left = Math.min(window.innerWidth - 230, e.clientX + 14);
+    const top = Math.min(window.innerHeight - 110, e.clientY + 14);
+    this.tooltipEl.style.left = `${Math.max(8, left)}px`;
+    this.tooltipEl.style.top = `${Math.max(8, top)}px`;
+    this.tooltipEl.classList.remove('hidden');
+  }
+
+  public hideTooltip(): void {
+    if (!this.tooltipEl && typeof document !== 'undefined') {
+      this.tooltipEl = document.getElementById('mc-tooltip');
+    }
+    this.tooltipEl?.classList.add('hidden');
+  }
+
+  public updateDraggedPreview(): void {
+    if (!this.draggedItemEl && typeof document !== 'undefined') {
+      this.draggedItemEl = document.getElementById('dragged-item');
+    }
+    if (!this.draggedItemEl) return;
+
+    if (this.isContainerOpen && this.heldStack) {
+      this.draggedItemEl.classList.remove('hidden');
+      this.positionDraggedEl(this.lastMouseX, this.lastMouseY);
+      this.renderSlotContent(this.draggedItemEl, this.heldStack, this.atlas);
+    } else {
+      this.draggedItemEl.classList.add('hidden');
+      this.draggedItemEl.classList.remove('enchanted-glow');
+      this.draggedItemEl.innerHTML = '';
+    }
+  }
+
+  private positionDraggedEl(x: number, y: number): void {
+    if (!this.draggedItemEl) return;
+    if (x > 0 || y > 0) {
+      this.draggedItemEl.style.left = `${x}px`;
+      this.draggedItemEl.style.top = `${y}px`;
+    }
+  }
+}

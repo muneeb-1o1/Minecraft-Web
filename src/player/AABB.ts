@@ -2,9 +2,33 @@ import * as THREE from 'three';
 import { World } from '../world/World';
 import { BLOCK_DEFS, Block } from '../world/BlockTypes';
 
+export interface AABBCollisionResult {
+  resolvedVel: THREE.Vector3;
+  onGround: boolean;
+  hitCeiling: boolean;
+  hitWall: boolean;
+  steppedUp: boolean;
+  stepDeltaY: number;
+}
+
 export class AABB {
   public min: THREE.Vector3;
   public max: THREE.Vector3;
+
+  // Pre-allocated scratch pools for zero per-substep allocations
+  private static blockPool: AABB[] = Array.from({ length: 128 }, () => new AABB());
+  private static stepBlockPool: AABB[] = Array.from({ length: 128 }, () => new AABB());
+  private static readonly scratchBaseBox = new AABB();
+  private static readonly scratchStepBox = new AABB();
+  private static readonly scratchResolvedVel = new THREE.Vector3();
+  private static readonly scratchResult: AABBCollisionResult = {
+    resolvedVel: AABB.scratchResolvedVel,
+    onGround: false,
+    hitCeiling: false,
+    hitWall: false,
+    steppedUp: false,
+    stepDeltaY: 0
+  };
 
   constructor(min: THREE.Vector3 = new THREE.Vector3(), max: THREE.Vector3 = new THREE.Vector3()) {
     this.min = min;
@@ -14,6 +38,12 @@ export class AABB {
   public set(minX: number, minY: number, minZ: number, maxX: number, maxY: number, maxZ: number) {
     this.min.set(minX, minY, minZ);
     this.max.set(maxX, maxY, maxZ);
+  }
+
+  public copy(other: AABB): AABB {
+    this.min.copy(other.min);
+    this.max.copy(other.max);
+    return this;
   }
 
   public clone(): AABB {
@@ -33,13 +63,10 @@ export class AABB {
     box: AABB,
     velocity: THREE.Vector3,
     world: World,
-    isSneaking: boolean,
-    isOnGround: boolean
-  ): { resolvedVel: THREE.Vector3; onGround: boolean; hitCeiling: boolean; hitWall: boolean } {
-    let onGround = false;
-    let hitCeiling = false;
-    let hitWall = false;
-
+    isSneaking: boolean = false,
+    isOnGround: boolean = false,
+    stepHeight: number = 0
+  ): AABBCollisionResult {
     let dx = velocity.x;
     let dy = velocity.y;
     let dz = velocity.z;
@@ -67,12 +94,27 @@ export class AABB {
       }
     }
 
-    // 1. Resolve Y axis
-    const yBlocks = AABB.getSurroundingSolidBlocks(box, dx, dy, dz, world);
-    for (const b of yBlocks) {
-      if (box.min.x + dx < b.max.x && box.max.x + dx > b.min.x &&
-          box.min.z + dz < b.max.z && box.max.z + dz > b.min.z) {
-        if (dy > 0 && box.max.y <= b.min.y && box.max.y + dy > b.min.y) {
+    const origDx = dx;
+    const origDy = dy;
+    const origDz = dz;
+
+    // Snapshot initial box in case we evaluate an auto-step candidate
+    AABB.scratchBaseBox.copy(box);
+
+    // 1. Standard Y -> X -> Z collision resolution
+    let onGround = false;
+    let hitCeiling = false;
+    let hitWall = false;
+
+    const blockCount = AABB.getSurroundingSolidBlocks(box, dx, dy, dz, world, AABB.blockPool);
+    const eps = 1e-5;
+
+    // Resolve Y axis
+    for (let i = 0; i < blockCount; i++) {
+      const b = AABB.blockPool[i];
+      if (box.min.x < b.max.x - eps && box.max.x > b.min.x + eps &&
+          box.min.z < b.max.z - eps && box.max.z > b.min.z + eps) {
+        if (dy > 0 && box.max.y <= b.min.y + eps && box.max.y + dy > b.min.y) {
           dy = b.min.y - box.max.y;
           hitCeiling = true;
         } else if (dy <= 0 && box.min.y >= b.max.y - 0.05 && box.min.y + dy <= b.max.y) {
@@ -84,14 +126,15 @@ export class AABB {
     box.min.y += dy;
     box.max.y += dy;
 
-    // 2. Resolve X axis
-    for (const b of yBlocks) {
-      if (box.min.y < b.max.y && box.max.y > b.min.y &&
-          box.min.z + dz < b.max.z && box.max.z + dz > b.min.z) {
-        if (dx > 0 && box.max.x <= b.min.x && box.max.x + dx > b.min.x) {
+    // Resolve X axis
+    for (let i = 0; i < blockCount; i++) {
+      const b = AABB.blockPool[i];
+      if (box.min.y < b.max.y - eps && box.max.y > b.min.y + eps &&
+          box.min.z < b.max.z - eps && box.max.z > b.min.z + eps) {
+        if (dx > 0 && box.max.x <= b.min.x + eps && box.max.x + dx > b.min.x) {
           dx = b.min.x - box.max.x;
           hitWall = true;
-        } else if (dx < 0 && box.min.x >= b.max.x && box.min.x + dx < b.max.x) {
+        } else if (dx < 0 && box.min.x >= b.max.x - eps && box.min.x + dx < b.max.x) {
           dx = b.max.x - box.min.x;
           hitWall = true;
         }
@@ -100,14 +143,15 @@ export class AABB {
     box.min.x += dx;
     box.max.x += dx;
 
-    // 3. Resolve Z axis
-    for (const b of yBlocks) {
-      if (box.min.y < b.max.y && box.max.y > b.min.y &&
-          box.min.x < b.max.x && box.max.x > b.min.x) {
-        if (dz > 0 && box.max.z <= b.min.z && box.max.z + dz > b.min.z) {
+    // Resolve Z axis
+    for (let i = 0; i < blockCount; i++) {
+      const b = AABB.blockPool[i];
+      if (box.min.y < b.max.y - eps && box.max.y > b.min.y + eps &&
+          box.min.x < b.max.x - eps && box.max.x > b.min.x + eps) {
+        if (dz > 0 && box.max.z <= b.min.z + eps && box.max.z + dz > b.min.z) {
           dz = b.min.z - box.max.z;
           hitWall = true;
-        } else if (dz < 0 && box.min.z >= b.max.z && box.min.z + dz < b.max.z) {
+        } else if (dz < 0 && box.min.z >= b.max.z - eps && box.min.z + dz < b.max.z) {
           dz = b.max.z - box.min.z;
           hitWall = true;
         }
@@ -116,12 +160,127 @@ export class AABB {
     box.min.z += dz;
     box.max.z += dz;
 
-    return {
-      resolvedVel: new THREE.Vector3(dx, dy, dz),
-      onGround,
-      hitCeiling,
-      hitWall
-    };
+    let steppedUp = false;
+    let stepDeltaY = 0;
+
+    // 2. Smooth auto-step evaluation if blocked horizontally while grounded
+    if (
+      stepHeight > 0 &&
+      hitWall &&
+      !isSneaking &&
+      (isOnGround || onGround) &&
+      (origDx !== 0 || origDz !== 0)
+    ) {
+      const stepBox = AABB.scratchStepBox.copy(AABB.scratchBaseBox);
+      const downMove = -(stepHeight + Math.max(0, -origDy));
+      const stepBlocks = AABB.getSurroundingSolidBlocks(
+        stepBox,
+        origDx,
+        stepHeight,
+        origDz,
+        world,
+        AABB.stepBlockPool
+      );
+
+      // Step A: Raise candidate box by up to stepHeight (clamped by ceiling)
+      let upDy = stepHeight;
+      for (let i = 0; i < stepBlocks; i++) {
+        const b = AABB.stepBlockPool[i];
+        if (stepBox.min.x < b.max.x - eps && stepBox.max.x > b.min.x + eps &&
+            stepBox.min.z < b.max.z - eps && stepBox.max.z > b.min.z + eps) {
+          if (stepBox.max.y <= b.min.y + eps && stepBox.max.y + upDy > b.min.y) {
+            upDy = b.min.y - stepBox.max.y;
+          }
+        }
+      }
+
+      if (upDy > 0.05) {
+        stepBox.min.y += upDy;
+        stepBox.max.y += upDy;
+
+        // Step B: Move horizontally at elevated height
+        let sDx = origDx;
+        let sDz = origDz;
+        let sHitWall = false;
+
+        for (let i = 0; i < stepBlocks; i++) {
+          const b = AABB.stepBlockPool[i];
+          if (stepBox.min.y < b.max.y - eps && stepBox.max.y > b.min.y + eps &&
+              stepBox.min.z < b.max.z - eps && stepBox.max.z > b.min.z + eps) {
+            if (sDx > 0 && stepBox.max.x <= b.min.x + eps && stepBox.max.x + sDx > b.min.x) {
+              sDx = b.min.x - stepBox.max.x;
+              sHitWall = true;
+            } else if (sDx < 0 && stepBox.min.x >= b.max.x - eps && stepBox.min.x + sDx < b.max.x) {
+              sDx = b.max.x - stepBox.min.x;
+              sHitWall = true;
+            }
+          }
+        }
+        stepBox.min.x += sDx;
+        stepBox.max.x += sDx;
+
+        for (let i = 0; i < stepBlocks; i++) {
+          const b = AABB.stepBlockPool[i];
+          if (stepBox.min.y < b.max.y - eps && stepBox.max.y > b.min.y + eps &&
+              stepBox.min.x < b.max.x - eps && stepBox.max.x > b.min.x + eps) {
+            if (sDz > 0 && stepBox.max.z <= b.min.z + eps && stepBox.max.z + sDz > b.min.z) {
+              sDz = b.min.z - stepBox.max.z;
+              sHitWall = true;
+            } else if (sDz < 0 && stepBox.min.z >= b.max.z - eps && stepBox.min.z + sDz < b.max.z) {
+              sDz = b.max.z - stepBox.min.z;
+              sHitWall = true;
+            }
+          }
+        }
+        stepBox.min.z += sDz;
+        stepBox.max.z += sDz;
+
+        const distSqNormal = dx * dx + dz * dz;
+        const distSqStep = sDx * sDx + sDz * sDz;
+
+        if (distSqStep > distSqNormal + 1e-6) {
+          // Step C: Drop candidate box down onto the stepped surface
+          let dropDy = downMove;
+          let stepOnGround = false;
+          for (let i = 0; i < stepBlocks; i++) {
+            const b = AABB.stepBlockPool[i];
+            if (stepBox.min.x < b.max.x - eps && stepBox.max.x > b.min.x + eps &&
+                stepBox.min.z < b.max.z - eps && stepBox.max.z > b.min.z + eps) {
+              if (stepBox.min.y >= b.max.y - 0.05 && stepBox.min.y + dropDy <= b.max.y) {
+                const candidate = b.max.y - stepBox.min.y;
+                if (candidate > dropDy) {
+                  dropDy = candidate;
+                  stepOnGround = true;
+                }
+              }
+            }
+          }
+          stepBox.min.y += dropDy;
+          stepBox.max.y += dropDy;
+
+          const netDeltaY = stepBox.min.y - AABB.scratchBaseBox.min.y;
+          if (stepOnGround && netDeltaY > 0.01 && netDeltaY <= stepHeight + 0.01) {
+            box.copy(stepBox);
+            dx = sDx;
+            dy = netDeltaY;
+            dz = sDz;
+            onGround = true;
+            hitCeiling = false;
+            hitWall = sHitWall;
+            steppedUp = true;
+            stepDeltaY = netDeltaY;
+          }
+        }
+      }
+    }
+
+    AABB.scratchResolvedVel.set(dx, dy, dz);
+    AABB.scratchResult.onGround = onGround;
+    AABB.scratchResult.hitCeiling = hitCeiling;
+    AABB.scratchResult.hitWall = hitWall;
+    AABB.scratchResult.steppedUp = steppedUp;
+    AABB.scratchResult.stepDeltaY = stepDeltaY;
+    return AABB.scratchResult;
   }
 
   // Helper to check if there is ground under shifted player
@@ -148,9 +307,16 @@ export class AABB {
     return true;
   }
 
-  // Get bounding boxes of solid blocks in player neighborhood
-  private static getSurroundingSolidBlocks(box: AABB, dx: number, dy: number, dz: number, world: World): AABB[] {
-    const blocks: AABB[] = [];
+  // Fill pre-allocated scratch pool with bounding boxes of solid blocks in neighborhood
+  private static getSurroundingSolidBlocks(
+    box: AABB,
+    dx: number,
+    dy: number,
+    dz: number,
+    world: World,
+    pool: AABB[]
+  ): number {
+    let count = 0;
     const minX = Math.floor(Math.min(box.min.x, box.min.x + dx) - 0.1);
     const maxX = Math.floor(Math.max(box.max.x, box.max.x + dx) + 0.1);
     const minY = Math.floor(Math.min(box.min.y, box.min.y + dy) - 0.1);
@@ -162,15 +328,16 @@ export class AABB {
       for (let y = minY; y <= maxY; y++) {
         for (let z = minZ; z <= maxZ; z++) {
           const block = world.getBlock(x, y, z);
-          if (block !== Block.AIR && block !== Block.WATER && BLOCK_DEFS[block]?.solid) {
-            blocks.push(new AABB(
-              new THREE.Vector3(x, y, z),
-              new THREE.Vector3(x + 1, y + 1, z + 1)
-            ));
+          if (block !== Block.AIR && block !== Block.WATER && block !== Block.LAVA && BLOCK_DEFS[block]?.solid) {
+            if (count >= pool.length) {
+              pool.push(new AABB());
+            }
+            pool[count].set(x, y, z, x + 1, y + 1, z + 1);
+            count++;
           }
         }
       }
     }
-    return blocks;
+    return count;
   }
 }

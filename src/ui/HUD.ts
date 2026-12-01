@@ -1,7 +1,28 @@
 import { Player } from '../player/Player';
-import { Inventory } from '../gameplay/Inventory';
+import { Inventory, ItemStack } from '../gameplay/Inventory';
 import { TextureAtlas } from '../textures/TextureAtlas';
-import { getItemName, ItemId, Block } from '../world/BlockTypes';
+import { getItemName, ItemEnchantment } from '../world/BlockTypes';
+
+type EnchantableStack = ItemStack & {
+  enchantments?: ItemEnchantment[];
+  enchanted?: boolean;
+  enchantment?: string;
+};
+
+const HEART_SVG_FULL = `<span class="stat-icon-svg"><svg viewBox="0 0 9 9" aria-hidden="true"><path fill="#1a0505" d="M1 1h2v1h1v1h1V2h1V1h2v1h1v3H8v1H7v1H6v1H5v1H4V8H3V7H2V6H1V5H0V2h1V1z"/><path fill="#ff1e2d" d="M1 2h2v1h1v1h1V3h1V2h2v3H7v1H6v1H5v1H4V7H3V6H2V5H1V2z"/><rect x="2" y="3" width="1" height="1" fill="#ff9e9e"/></svg></span>`;
+const HEART_SVG_HALF = `<span class="stat-icon-svg"><svg viewBox="0 0 9 9" aria-hidden="true"><path fill="#1a0505" d="M1 1h2v1h1v1h1V2h1V1h2v1h1v3H8v1H7v1H6v1H5v1H4V8H3V7H2V6H1V5H0V2h1V1z"/><path fill="#382426" d="M5 3h1V2h2v3H7v1H6v1H5v1H4V3h1z"/><path fill="#ff1e2d" d="M1 2h2v1h1v1h1v4H4V7H3V6H2V5H1V2z"/><rect x="2" y="3" width="1" height="1" fill="#ff9e9e"/></svg></span>`;
+const HEART_SVG_EMPTY = `<span class="stat-icon-svg"><svg viewBox="0 0 9 9" aria-hidden="true"><path fill="#1a0505" d="M1 1h2v1h1v1h1V2h1V1h2v1h1v3H8v1H7v1H6v1H5v1H4V8H3V7H2V6H1V5H0V2h1V1z"/><path fill="#382426" d="M1 2h2v1h1v1h1V3h1V2h2v3H7v1H6v1H5v1H4V7H3V6H2V5H1V2z"/></svg></span>`;
+
+const ARMOR_SVG_FULL = `<span class="stat-icon-svg"><svg viewBox="0 0 9 9" aria-hidden="true"><path fill="#1a1f28" d="M1 0h7v1h1v4H8v2H7v1H6v1H3V8H2V7H1V5H0V1h1V0z"/><path fill="#c8d4e3" d="M1 1h7v4H7v2H6v1H3V7H2V5H1V1z"/><path fill="#ffffff" d="M2 2h2v3H3V4H2V2z"/><path fill="#8695a8" d="M5 2h2v3H6v2H5V2z"/></svg></span>`;
+const ARMOR_SVG_HALF = `<span class="stat-icon-svg"><svg viewBox="0 0 9 9" aria-hidden="true"><path fill="#1a1f28" d="M1 0h7v1h1v4H8v2H7v1H6v1H3V8H2V7H1V5H0V1h1V0z"/><path fill="#3b424d" d="M5 1h3v4H7v2H6v1H4V1h1z"/><path fill="#c8d4e3" d="M1 1h3v7H3V7H2V5H1V1z"/><path fill="#ffffff" d="M2 2h2v3H3V4H2V2z"/></svg></span>`;
+const ARMOR_SVG_EMPTY = `<span class="stat-icon-svg"><svg viewBox="0 0 9 9" aria-hidden="true"><path fill="#1a1f28" d="M1 0h7v1h1v4H8v2H7v1H6v1H3V8H2V7H1V5H0V1h1V0z"/><path fill="#3b424d" d="M1 1h7v4H7v2H6v1H3V7H2V5H1V1z"/></svg></span>`;
+
+const HUNGER_SVG_FULL = `<span class="stat-icon-svg"><svg viewBox="0 0 9 9" aria-hidden="true"><path fill="#201008" d="M4 0h3v1h1v1h1v3H8v1H6v1H4V6H3v1H2v1H0V6h1V5h1V4h1V2h1V0z"/><path fill="#c46b28" d="M4 1h3v1h1v3H6v1H4V4H3V2h1V1z"/><rect x="5" y="2" width="2" height="1" fill="#e69853"/><path fill="#efe6d5" d="M1 6h2v1H2v1H1V6z"/></svg></span>`;
+const HUNGER_SVG_HALF = `<span class="stat-icon-svg"><svg viewBox="0 0 9 9" aria-hidden="true"><path fill="#201008" d="M4 0h3v1h1v1h1v3H8v1H6v1H4V6H3v1H2v1H0V6h1V5h1V4h1V2h1V0z"/><path fill="#3d2c24" d="M4 1h3v1h1v3H6v1H4V1z"/><path fill="#c46b28" d="M4 1h1v4H4V4H3V2h1V1z"/><path fill="#efe6d5" d="M1 6h2v1H2v1H1V6z"/></svg></span>`;
+const HUNGER_SVG_EMPTY = `<span class="stat-icon-svg"><svg viewBox="0 0 9 9" aria-hidden="true"><path fill="#201008" d="M4 0h3v1h1v1h1v3H8v1H6v1H4V6H3v1H2v1H0V6h1V5h1V4h1V2h1V0z"/><path fill="#3d2c24" d="M4 1h3v1h1v3H6v1H4V4H3V2h1V1z"/><path fill="#877f73" d="M1 6h2v1H2v1H1V6z"/></svg></span>`;
+
+const AIR_SVG_FULL = `<span class="stat-icon-svg"><svg viewBox="0 0 9 9" aria-hidden="true"><path fill="#0b3a66" d="M2 0h5v1h1v1h1v5H8v1H7v1H2V8H1V7H0V2h1V1h1V0z"/><path fill="#3bb7ff" d="M2 1h5v1h1v5H7v1H2V7H1V2h1V1z"/><rect x="2" y="2" width="2" height="2" fill="#d9f6ff"/><rect x="5" y="5" width="1" height="1" fill="#8ce0ff"/></svg></span>`;
+const AIR_SVG_POPPED = `<span class="stat-icon-svg"><svg viewBox="0 0 9 9" aria-hidden="true"><rect x="2" y="1" width="1" height="1" fill="#8ce0ff"/><rect x="6" y="1" width="1" height="1" fill="#8ce0ff"/><rect x="1" y="4" width="1" height="1" fill="#8ce0ff"/><rect x="7" y="4" width="1" height="1" fill="#8ce0ff"/><rect x="3" y="7" width="1" height="1" fill="#8ce0ff"/><rect x="5" y="7" width="1" height="1" fill="#8ce0ff"/></svg></span>`;
 
 export class HUD {
   public player: Player;
@@ -11,15 +32,20 @@ export class HUD {
   private hudElement: HTMLElement;
   private hotbarSlots: HTMLElement[] = [];
   private itemLabel: HTMLElement;
+  private heldItemNameEl: HTMLElement | null;
   private armorBar: HTMLElement;
   private healthBar: HTMLElement;
   private hungerBar: HTMLElement;
   private airBar: HTMLElement;
   private expBarFill: HTMLElement;
+  private xpBarFillEl: HTMLElement | null;
   private expLevel: HTMLElement;
+  private xpLevelEl: HTMLElement | null;
+  private photoModeToastEl: HTMLElement | null;
 
   private itemLabelTimer: number | null = null;
   private lastSelectedSlot: number = -1;
+  private hudVisible: boolean = true;
 
   constructor(player: Player, inventory: Inventory, atlas: TextureAtlas) {
     this.player = player;
@@ -28,12 +54,16 @@ export class HUD {
 
     this.hudElement = document.getElementById('hud')!;
     this.itemLabel = document.getElementById('item-label')!;
+    this.heldItemNameEl = document.getElementById('held-item-name');
     this.armorBar = document.getElementById('armor-bar')!;
     this.healthBar = document.getElementById('health-bar')!;
     this.hungerBar = document.getElementById('hunger-bar')!;
     this.airBar = document.getElementById('air-bar')!;
     this.expBarFill = document.getElementById('exp-bar-fill')!;
+    this.xpBarFillEl = document.getElementById('xp-bar-fill');
     this.expLevel = document.getElementById('exp-level')!;
+    this.xpLevelEl = document.getElementById('xp-level');
+    this.photoModeToastEl = document.getElementById('photo-mode-toast');
 
     this.initHotbar();
     this.inventory.onChange = () => this.updateHotbar();
@@ -41,11 +71,35 @@ export class HUD {
 
   public show() {
     this.hudElement.classList.remove('hidden');
+    this.setHudVisible(this.hudVisible);
     this.update();
   }
 
   public hide() {
     this.hudElement.classList.add('hidden');
+    this.photoModeToastEl?.classList.add('hidden');
+  }
+
+  public setHudVisible(visible: boolean) {
+    this.hudVisible = visible;
+    if (visible) {
+      this.hudElement.classList.remove('hud-hidden');
+      this.photoModeToastEl?.classList.add('hidden');
+    } else {
+      this.hudElement.classList.add('hud-hidden');
+      if (!this.hudElement.classList.contains('hidden')) {
+        this.photoModeToastEl?.classList.remove('hidden');
+      }
+    }
+  }
+
+  private isStackEnchanted(stack: EnchantableStack | null | undefined): boolean {
+    if (!stack) return false;
+    return Boolean(
+      (stack.enchantments && stack.enchantments.length > 0) ||
+      stack.enchanted ||
+      stack.enchantment
+    );
   }
 
   private initHotbar() {
@@ -79,6 +133,7 @@ export class HUD {
       }
 
       slotEl.innerHTML = '';
+      slotEl.classList.remove('enchanted-glow');
       const stack = this.inventory.getSlot(i);
       if (stack) {
         const iconUrl = this.atlas.getItemIconDataUrl(stack.id);
@@ -108,6 +163,10 @@ export class HUD {
           durBarContainer.appendChild(durBarFill);
           slotEl.appendChild(durBarContainer);
         }
+
+        if (this.isStackEnchanted(stack as EnchantableStack)) {
+          slotEl.classList.add('enchanted-glow');
+        }
       }
     }
 
@@ -133,6 +192,9 @@ export class HUD {
   public showItemLabel(name: string) {
     this.itemLabel.textContent = name;
     this.itemLabel.classList.add('show');
+    if (this.heldItemNameEl) {
+      this.heldItemNameEl.textContent = name;
+    }
 
     if (this.itemLabelTimer !== null) {
       clearTimeout(this.itemLabelTimer);
@@ -144,6 +206,9 @@ export class HUD {
 
   public hideItemLabel() {
     this.itemLabel.classList.remove('show');
+    if (this.heldItemNameEl) {
+      this.heldItemNameEl.textContent = '';
+    }
   }
 
   public update() {
@@ -151,7 +216,7 @@ export class HUD {
     this.updateHotbar();
   }
 
-  // Render 10 hearts, 10 drumsticks, 10 bubbles
+  // Render 10 pixel-art SVG hearts, armor shields, drumsticks, and oxygen bubbles
   private updateStatusBars() {
     if (this.player.gameMode === 'creative') {
       this.armorBar.classList.add('hidden');
@@ -168,13 +233,13 @@ export class HUD {
       let armorHtml = '';
       for (let i = 0; i < 10; i++) {
         const val = i * 2;
-        let icon = '🛡️';
         if (armorDefense <= val) {
-          icon = '◽';
+          armorHtml += ARMOR_SVG_EMPTY;
         } else if (armorDefense === val + 1) {
-          icon = '🔰'; // Half shield
+          armorHtml += ARMOR_SVG_HALF;
+        } else {
+          armorHtml += ARMOR_SVG_FULL;
         }
-        armorHtml += `<span class="stat-icon-char">${icon}</span>`;
       }
       this.armorBar.innerHTML = armorHtml;
     } else {
@@ -186,13 +251,13 @@ export class HUD {
     const currentHealth = Math.round(this.player.health);
     for (let i = 0; i < 10; i++) {
       const heartValue = i * 2;
-      let heartIcon = '❤️'; // Full heart
       if (currentHealth <= heartValue) {
-        heartIcon = '🖤'; // Empty heart
+        healthHtml += HEART_SVG_EMPTY;
       } else if (currentHealth === heartValue + 1) {
-        heartIcon = '💔'; // Half heart
+        healthHtml += HEART_SVG_HALF;
+      } else {
+        healthHtml += HEART_SVG_FULL;
       }
-      healthHtml += `<span class="stat-icon-char">${heartIcon}</span>`;
     }
     this.healthBar.innerHTML = healthHtml;
 
@@ -201,11 +266,13 @@ export class HUD {
     const currentHunger = Math.round(this.player.hunger);
     for (let i = 0; i < 10; i++) {
       const val = i * 2;
-      let icon = '🍗';
       if (currentHunger <= val) {
-        icon = '🦴';
+        hungerHtml += HUNGER_SVG_EMPTY;
+      } else if (currentHunger === val + 1) {
+        hungerHtml += HUNGER_SVG_HALF;
+      } else {
+        hungerHtml += HUNGER_SVG_FULL;
       }
-      hungerHtml += `<span class="stat-icon-char">${icon}</span>`;
     }
     this.hungerBar.innerHTML = hungerHtml;
 
@@ -215,7 +282,7 @@ export class HUD {
       let airHtml = '';
       const bubbles = Math.ceil((this.player.air / this.player.maxAir) * 10);
       for (let i = 0; i < 10; i++) {
-        airHtml += `<span class="stat-icon-char">${i < bubbles ? '🫧' : '⚪'}</span>`;
+        airHtml += i < bubbles ? AIR_SVG_FULL : AIR_SVG_POPPED;
       }
       this.airBar.innerHTML = airHtml;
     } else {
@@ -223,7 +290,11 @@ export class HUD {
     }
 
     // Exp bar
-    this.expBarFill.style.width = `${(this.player.xp % 100)}%`;
-    this.expLevel.textContent = this.player.level.toString();
+    const xpPct = `${this.player.xp % 100}%`;
+    const lvlStr = this.player.level.toString();
+    this.expBarFill.style.width = xpPct;
+    this.expLevel.textContent = lvlStr;
+    if (this.xpBarFillEl) this.xpBarFillEl.style.width = xpPct;
+    if (this.xpLevelEl) this.xpLevelEl.textContent = lvlStr;
   }
 }

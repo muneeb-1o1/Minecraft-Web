@@ -4,17 +4,65 @@ import { SoundManager } from '../audio/SoundManager';
 import { DayNightCycle, CloudQuality } from '../gameplay/DayNightCycle';
 import { DebugScreen } from './DebugScreen';
 import { WeatherSystem } from '../gameplay/WeatherSystem';
+import {
+  AnyGraphicsPreset,
+  GraphicsPreset,
+  GRAPHICS_PRESET_CONFIGS,
+  normalizeGraphicsPreset
+} from '../config/GraphicsSettings';
 
 export interface GameSettingsCallback {
   applyResolution: (preset: string, scale: number) => { width: number; height: number };
-  setGraphicsPreset: (preset: 'retro' | 'fancy' | 'rtx') => void;
+  setGraphicsPreset: (preset: AnyGraphicsPreset) => void;
   setExposure: (val: number) => void;
   setToneMapping: (mode: 'aces' | 'reinhard' | 'off') => void;
   setTargetFps: (fps: number) => void;
   toggleFullscreen: () => void;
   toggleGodRays: () => boolean;
   toggleBloom: () => boolean;
+  setFogEnabled?: (enabled: boolean) => void;
+  setAutoStep?: (enabled: boolean) => void;
 }
+
+export interface PersistedSettingsState {
+  resolution?: string;
+  renderScale?: number;
+  fov?: number;
+  renderDistance?: number;
+  targetFps?: number;
+  graphicsPreset?: AnyGraphicsPreset;
+  shadowRes?: number;
+  toneMapping?: 'aces' | 'reinhard' | 'off';
+  exposurePercent?: number;
+  godRaysEnabled?: boolean;
+  bloomEnabled?: boolean;
+  smoothLighting?: boolean;
+  waterShimmer?: boolean;
+  fogEnabled?: boolean;
+  showFps?: boolean;
+  cloudQuality?: CloudQuality;
+  dayLengthMinutes?: number;
+  fastNights?: boolean;
+  masterVolume?: number;
+  musicVolume?: number;
+  sfxVolume?: number;
+  weatherVolume?: number;
+  autoStep?: boolean;
+  touchControlsEnabled?: boolean;
+  touchSensitivityPercent?: number;
+  touchInvertPitch?: boolean;
+  touchTapMode?: 'place' | 'mine';
+  touchPinchZoom?: boolean;
+  touchVirtualPadEnabled?: boolean;
+}
+
+const PRESET_ORDER: GraphicsPreset[] = ['ultra', 'high', 'medium', 'fast'];
+const PRESET_DISPLAY_NAMES: Record<GraphicsPreset, string> = {
+  ultra: 'Horizon Ultra',
+  high: 'High Shaders',
+  medium: 'Medium',
+  fast: 'Fast Vanilla'
+};
 
 export class OptionsManager {
   public player: Player;
@@ -24,6 +72,7 @@ export class OptionsManager {
   public debugScreen: DebugScreen;
   public gameCallbacks?: GameSettingsCallback;
   public weatherSystem?: WeatherSystem;
+  public onSettingsChanged?: () => void;
 
   // DOM Elements
   private resolutionSelect: HTMLSelectElement;
@@ -46,6 +95,7 @@ export class OptionsManager {
   private exposureVal: HTMLElement;
   private toggleAoBtn: HTMLButtonElement;
   private toggleWaterReflBtn: HTMLButtonElement;
+  private toggleFogBtn: HTMLButtonElement | null;
 
   private weatherSelectBtn: HTMLButtonElement;
   private cloudQualityBtn: HTMLButtonElement;
@@ -62,7 +112,8 @@ export class OptionsManager {
   private toggleFpsBtn: HTMLButtonElement;
   private resetOptionsBtn: HTMLButtonElement;
 
-  // Touch Screen Elements
+  // Movement & Touch Screen Elements
+  private autoStepBtn: HTMLButtonElement | null;
   private touchControlsBtn: HTMLButtonElement | null;
   private touchSensitivitySlider: HTMLInputElement | null;
   private touchSensitivityVal: HTMLElement | null;
@@ -73,17 +124,27 @@ export class OptionsManager {
   private touchMovementOverlay: HTMLElement | null;
 
   // State
-  public currentResolution: string = '1080p';
+  public currentResolution: string = 'native';
   public currentRenderScale: number = 1.0;
-  public currentGraphicsPreset: 'rtx' | 'fancy' | 'retro' = 'rtx';
+  public currentFov: number = 75;
+  public currentRenderDistance: number = 6;
+  public currentTargetFps: number = 0;
+  public currentGraphicsPreset: GraphicsPreset = 'high';
   public currentShadowRes: number = 2048;
   public currentToneMapping: 'aces' | 'reinhard' | 'off' = 'aces';
+  public exposurePercent: number = 100;
   public godRaysEnabled: boolean = true;
   public bloomEnabled: boolean = true;
   public smoothLighting: boolean = true;
   public waterShimmer: boolean = true;
+  public fogEnabled: boolean = true;
   public showFps: boolean = true;
   public dayLengthMinutes: number = 20;
+  public masterVolumePercent: number = 80;
+  public musicVolumePercent: number = 40;
+  public sfxVolumePercent: number = 100;
+  public weatherVolumePercent: number = 80;
+  public autoStepEnabled: boolean = true;
 
   // Touch State
   public touchControlsEnabled: boolean = true;
@@ -122,7 +183,7 @@ export class OptionsManager {
     this.fpsLimitSelect = document.getElementById('fps-limit-select') as HTMLSelectElement;
     this.toggleFullscreenBtn = document.getElementById('toggle-fullscreen-btn') as HTMLButtonElement;
 
-    // RTX
+    // Graphics & Visuals
     this.graphicsPresetBtn = document.getElementById('graphics-preset-btn') as HTMLButtonElement;
     this.shadowQualityBtn = document.getElementById('shadow-quality-btn') as HTMLButtonElement;
     this.toggleGodRaysBtn = document.getElementById('toggle-godrays-btn') as HTMLButtonElement;
@@ -132,6 +193,7 @@ export class OptionsManager {
     this.exposureVal = document.getElementById('exposure-val')!;
     this.toggleAoBtn = document.getElementById('toggle-ao-btn') as HTMLButtonElement;
     this.toggleWaterReflBtn = document.getElementById('toggle-water-refl-btn') as HTMLButtonElement;
+    this.toggleFogBtn = document.getElementById('toggle-fog-btn') as HTMLButtonElement | null;
 
     // Atmosphere & Audio
     this.weatherSelectBtn = document.getElementById('weather-select-btn') as HTMLButtonElement;
@@ -149,7 +211,8 @@ export class OptionsManager {
     this.toggleFpsBtn = document.getElementById('toggle-fps-btn') as HTMLButtonElement;
     this.resetOptionsBtn = document.getElementById('reset-options-btn') as HTMLButtonElement;
 
-    // Touch Screen Elements
+    // Movement & Touch Screen Elements
+    this.autoStepBtn = document.getElementById('auto-step-btn') as HTMLButtonElement | null;
     this.touchControlsBtn = document.getElementById('touch-controls-btn') as HTMLButtonElement | null;
     this.touchSensitivitySlider = document.getElementById('touch-sensitivity-slider') as HTMLInputElement | null;
     this.touchSensitivityVal = document.getElementById('touch-sensitivity-val');
@@ -165,6 +228,350 @@ export class OptionsManager {
     if (initDims && this.activeResBadge) {
       this.activeResBadge.textContent = `${initDims.width}x${initDims.height} (${this.currentResolution.toUpperCase()})`;
     }
+  }
+
+  private updateResolutionBadge(w: number, h: number) {
+    if (this.activeResBadge) {
+      this.activeResBadge.textContent = `${w}x${h} (${this.currentResolution.toUpperCase()})`;
+    }
+  }
+
+  private syncAllUI() {
+    if (this.resolutionSelect) this.resolutionSelect.value = this.currentResolution;
+    if (this.renderScaleSlider) this.renderScaleSlider.value = Math.round(this.currentRenderScale * 100).toString();
+    if (this.renderScaleVal) this.renderScaleVal.textContent = `${Math.round(this.currentRenderScale * 100)}%`;
+
+    if (this.fovSlider) this.fovSlider.value = this.currentFov.toString();
+    if (this.fovVal) {
+      let label = this.currentFov.toString();
+      if (this.currentFov === 75) label += ' (Normal)';
+      else if (this.currentFov === 110) label += ' (Quake Pro)';
+      this.fovVal.textContent = label;
+    }
+
+    if (this.renderSlider) this.renderSlider.value = this.currentRenderDistance.toString();
+    if (this.renderVal) this.renderVal.textContent = this.currentRenderDistance.toString();
+
+    if (this.fpsLimitSelect) this.fpsLimitSelect.value = this.currentTargetFps.toString();
+    if (this.toggleFpsBtn) this.toggleFpsBtn.textContent = `Show FPS: ${this.showFps ? 'ON' : 'OFF'}`;
+
+    const isShaderPreset = this.currentGraphicsPreset !== 'fast';
+    if (this.graphicsPresetBtn) {
+      this.graphicsPresetBtn.textContent = `Graphics: ${PRESET_DISPLAY_NAMES[this.currentGraphicsPreset]}`;
+    }
+
+    if (this.shadowQualityBtn) {
+      if (isShaderPreset) {
+        const shadowName = this.currentShadowRes === 4096 ? 'Ultra PCF (4096)' :
+          this.currentShadowRes === 1024 ? 'Fast (1024)' :
+          this.currentShadowRes === 0 ? 'OFF' : 'PCF Soft (2048)';
+        this.shadowQualityBtn.textContent = `RTX Shadows: ${shadowName}`;
+        this.shadowQualityBtn.style.opacity = '1';
+      } else {
+        this.shadowQualityBtn.textContent = 'Shadows: OFF (Vanilla)';
+        this.shadowQualityBtn.style.opacity = '0.6';
+      }
+    }
+
+    if (this.toggleBloomBtn) {
+      this.toggleBloomBtn.textContent = isShaderPreset
+        ? `RTX Bloom: ${this.bloomEnabled ? 'ON' : 'OFF'}`
+        : 'Bloom: OFF (Vanilla)';
+      this.toggleBloomBtn.style.opacity = isShaderPreset ? '1' : '0.6';
+    }
+
+    if (this.toggleGodRaysBtn) {
+      this.toggleGodRaysBtn.textContent = isShaderPreset
+        ? `RTX God Rays: ${this.godRaysEnabled ? 'ON' : 'OFF'}`
+        : 'God Rays: OFF (Vanilla)';
+      this.toggleGodRaysBtn.style.opacity = isShaderPreset ? '1' : '0.6';
+    }
+
+    if (this.toggleWaterReflBtn) {
+      this.toggleWaterReflBtn.textContent = `Water Shimmer: ${this.waterShimmer ? 'ON' : 'OFF'}`;
+    }
+
+    if (this.toggleAoBtn) {
+      this.toggleAoBtn.textContent = `Smooth Lighting: ${this.smoothLighting ? 'ON' : 'OFF'}`;
+    }
+
+    if (this.toggleFogBtn) {
+      this.toggleFogBtn.textContent = `Fog: ${this.fogEnabled ? 'Fancy (ON)' : 'OFF'}`;
+    }
+
+    if (this.exposureSlider) this.exposureSlider.value = this.exposurePercent.toString();
+    if (this.exposureVal) this.exposureVal.textContent = `${this.exposurePercent}%`;
+
+    if (this.toneMappingBtn) {
+      this.toneMappingBtn.textContent =
+        this.currentToneMapping === 'aces' ? 'Tone Mapping: ACES Filmic' :
+        this.currentToneMapping === 'reinhard' ? 'Tone Mapping: Reinhard' : 'Tone Mapping: OFF (Linear)';
+    }
+
+    if (this.cloudQualityBtn) {
+      const q = this.dayNight.cloudQuality;
+      this.cloudQualityBtn.textContent = `Clouds: ${
+        q === 'fancy' ? 'Fancy 3D Volumetric' : q === 'fast' ? 'Fast 2D' : 'OFF'
+      }`;
+    }
+
+    if (this.dayLengthBtn) {
+      this.dayLengthBtn.textContent = `Day Length: ${this.dayLengthMinutes} min${
+        this.dayLengthMinutes >= 20 ? ' (Extended)' : ''
+      }`;
+    }
+
+    if (this.fastNightsBtn) {
+      this.fastNightsBtn.textContent = `Fast Nights: ${
+        this.dayNight.fastNights ? 'ON (4x Speed)' : 'OFF (1:1 Realistic)'
+      }`;
+    }
+
+    if (this.volumeSlider) this.volumeSlider.value = this.masterVolumePercent.toString();
+    if (this.volumeVal) this.volumeVal.textContent = `${this.masterVolumePercent}%`;
+    if (this.musicVolumeSlider) this.musicVolumeSlider.value = this.musicVolumePercent.toString();
+    if (this.musicVolumeVal) this.musicVolumeVal.textContent = `${this.musicVolumePercent}%`;
+    if (this.sfxVolumeSlider) this.sfxVolumeSlider.value = this.sfxVolumePercent.toString();
+    if (this.sfxVolumeVal) this.sfxVolumeVal.textContent = `${this.sfxVolumePercent}%`;
+    if (this.weatherVolumeSlider) this.weatherVolumeSlider.value = this.weatherVolumePercent.toString();
+    if (this.weatherVolumeVal) this.weatherVolumeVal.textContent = `${this.weatherVolumePercent}%`;
+
+    if (this.autoStepBtn) {
+      this.autoStepBtn.textContent = `Auto-Step: ${this.autoStepEnabled ? 'ON' : 'OFF'}`;
+    }
+    if (this.touchControlsBtn) {
+      this.touchControlsBtn.textContent = `Touch Controls: ${this.touchControlsEnabled ? 'ON' : 'OFF'}`;
+    }
+    if (this.touchSensitivitySlider) {
+      this.touchSensitivitySlider.value = this.touchSensitivityPercent.toString();
+    }
+    if (this.touchSensitivityVal) {
+      this.touchSensitivityVal.textContent = `${this.touchSensitivityPercent}%`;
+    }
+    if (this.touchInvertPitchBtn) {
+      this.touchInvertPitchBtn.textContent = `Invert Touch Pitch (Y): ${this.touchInvertPitch ? 'ON' : 'OFF'}`;
+    }
+    if (this.touchTapModeBtn) {
+      this.touchTapModeBtn.textContent = `Touch Action: ${
+        this.touchTapMode === 'place' ? 'Tap Place / Hold Mine' : 'Tap Mine / Hold Place'
+      }`;
+    }
+    if (this.touchPinchZoomBtn) {
+      this.touchPinchZoomBtn.textContent = `Pinch to Zoom: ${this.touchPinchZoom ? 'ON' : 'OFF'}`;
+    }
+    if (this.touchVirtualPadBtn) {
+      this.touchVirtualPadBtn.textContent = `Touch D-Pad (Move): ${this.touchVirtualPadEnabled ? 'ON' : 'OFF'}`;
+    }
+  }
+
+  private applyPreset(preset: AnyGraphicsPreset) {
+    const normalized = normalizeGraphicsPreset(preset);
+    const cfg = GRAPHICS_PRESET_CONFIGS[normalized];
+
+    this.currentGraphicsPreset = normalized;
+    this.currentShadowRes = cfg.shadowResolution;
+    this.bloomEnabled = cfg.bloomEnabled;
+    this.godRaysEnabled = cfg.godRaysEnabled;
+    this.waterShimmer = cfg.waterShimmer;
+    this.smoothLighting = cfg.smoothLighting;
+    this.currentRenderDistance = cfg.renderDistance;
+    this.world.renderDistance = cfg.renderDistance;
+    this.exposurePercent = Math.round(cfg.exposure * 100);
+
+    this.dayNight.setCloudQuality(cfg.cloudQuality);
+    this.dayNight.setShadowResolution(cfg.shadowResolution);
+    this.world.setSmoothLighting?.(cfg.smoothLighting);
+    this.world.setWaterShimmer?.(cfg.waterShimmer);
+    this.gameCallbacks?.setGraphicsPreset(normalized);
+  }
+
+  private notifyChanged() {
+    this.onSettingsChanged?.();
+  }
+
+  public getSettingsState(): PersistedSettingsState {
+    return {
+      resolution: this.currentResolution,
+      renderScale: this.currentRenderScale,
+      fov: this.currentFov,
+      renderDistance: this.currentRenderDistance,
+      targetFps: this.currentTargetFps,
+      graphicsPreset: this.currentGraphicsPreset,
+      shadowRes: this.currentShadowRes,
+      toneMapping: this.currentToneMapping,
+      exposurePercent: this.exposurePercent,
+      godRaysEnabled: this.godRaysEnabled,
+      bloomEnabled: this.bloomEnabled,
+      smoothLighting: this.smoothLighting,
+      waterShimmer: this.waterShimmer,
+      fogEnabled: this.fogEnabled,
+      showFps: this.showFps,
+      cloudQuality: this.dayNight.cloudQuality,
+      dayLengthMinutes: this.dayLengthMinutes,
+      fastNights: this.dayNight.fastNights,
+      masterVolume: this.masterVolumePercent,
+      musicVolume: this.musicVolumePercent,
+      sfxVolume: this.sfxVolumePercent,
+      weatherVolume: this.weatherVolumePercent,
+      autoStep: this.autoStepEnabled,
+      touchControlsEnabled: this.touchControlsEnabled,
+      touchSensitivityPercent: this.touchSensitivityPercent,
+      touchInvertPitch: this.touchInvertPitch,
+      touchTapMode: this.touchTapMode,
+      touchPinchZoom: this.touchPinchZoom,
+      touchVirtualPadEnabled: this.touchVirtualPadEnabled
+    };
+  }
+
+  public applySettingsState(state: PersistedSettingsState) {
+    if (!state || typeof state !== 'object') return;
+
+    if (state.graphicsPreset) {
+      this.applyPreset(state.graphicsPreset);
+    }
+
+    if (state.resolution !== undefined) this.currentResolution = state.resolution;
+    if (state.renderScale !== undefined) this.currentRenderScale = state.renderScale;
+    const dims = this.gameCallbacks?.applyResolution(this.currentResolution, this.currentRenderScale);
+    if (dims) this.updateResolutionBadge(dims.width, dims.height);
+
+    if (state.fov !== undefined) {
+      this.currentFov = state.fov;
+      this.player.baseFov = state.fov;
+      this.player.targetFov = state.fov;
+      this.player.camera.fov = state.fov;
+      this.player.camera.updateProjectionMatrix();
+    }
+
+    if (state.renderDistance !== undefined) {
+      this.currentRenderDistance = state.renderDistance;
+      this.world.renderDistance = state.renderDistance;
+    }
+
+    if (state.targetFps !== undefined) {
+      this.currentTargetFps = state.targetFps;
+      this.gameCallbacks?.setTargetFps(state.targetFps);
+    }
+
+    if (state.shadowRes !== undefined) {
+      this.currentShadowRes = state.shadowRes;
+      this.dayNight.setShadowResolution(state.shadowRes);
+    }
+
+    if (state.toneMapping !== undefined) {
+      this.currentToneMapping = state.toneMapping;
+      this.gameCallbacks?.setToneMapping(state.toneMapping);
+    }
+
+    if (state.exposurePercent !== undefined) {
+      this.exposurePercent = state.exposurePercent;
+      this.gameCallbacks?.setExposure((state.exposurePercent / 100) * 1.15);
+    }
+
+    if (state.godRaysEnabled !== undefined && state.godRaysEnabled !== this.godRaysEnabled) {
+      if (this.gameCallbacks) {
+        this.godRaysEnabled = this.gameCallbacks.toggleGodRays();
+      } else {
+        this.godRaysEnabled = state.godRaysEnabled;
+      }
+    }
+
+    if (state.bloomEnabled !== undefined && state.bloomEnabled !== this.bloomEnabled) {
+      if (this.gameCallbacks) {
+        this.bloomEnabled = this.gameCallbacks.toggleBloom();
+      } else {
+        this.bloomEnabled = state.bloomEnabled;
+      }
+    }
+
+    if (state.smoothLighting !== undefined) {
+      this.smoothLighting = state.smoothLighting;
+      this.world.setSmoothLighting?.(state.smoothLighting);
+    }
+
+    if (state.waterShimmer !== undefined) {
+      this.waterShimmer = state.waterShimmer;
+      this.world.setWaterShimmer?.(state.waterShimmer);
+    }
+
+    if (state.fogEnabled !== undefined) {
+      this.fogEnabled = state.fogEnabled;
+      this.gameCallbacks?.setFogEnabled?.(state.fogEnabled);
+    }
+
+    if (state.cloudQuality !== undefined) {
+      this.dayNight.setCloudQuality(state.cloudQuality);
+    }
+
+    if (state.dayLengthMinutes !== undefined) {
+      this.dayLengthMinutes = state.dayLengthMinutes;
+      this.dayNight.setDayDuration(state.dayLengthMinutes);
+    }
+
+    if (state.fastNights !== undefined) {
+      this.dayNight.fastNights = state.fastNights;
+    }
+
+    if (state.masterVolume !== undefined) {
+      this.masterVolumePercent = state.masterVolume;
+      this.sounds.setVolume(state.masterVolume / 100);
+    }
+    if (state.musicVolume !== undefined) {
+      this.musicVolumePercent = state.musicVolume;
+      this.sounds.setMusicVolume(state.musicVolume / 100);
+    }
+    if (state.sfxVolume !== undefined) {
+      this.sfxVolumePercent = state.sfxVolume;
+      this.sounds.setSfxVolume(state.sfxVolume / 100);
+    }
+    if (state.weatherVolume !== undefined) {
+      this.weatherVolumePercent = state.weatherVolume;
+      this.sounds.setAmbienceVolume(state.weatherVolume / 100);
+    }
+
+    if (state.showFps !== undefined) {
+      this.showFps = state.showFps;
+      if (this.debugScreen.isVisible !== state.showFps) {
+        this.debugScreen.toggle();
+      }
+    }
+
+    if (state.autoStep !== undefined) {
+      this.autoStepEnabled = state.autoStep;
+      this.player.autoStep = state.autoStep;
+      this.gameCallbacks?.setAutoStep?.(state.autoStep);
+    }
+
+    if (state.touchControlsEnabled !== undefined) {
+      this.touchControlsEnabled = state.touchControlsEnabled;
+      this.player.controls.setTouchEnabled(state.touchControlsEnabled);
+    }
+    if (state.touchSensitivityPercent !== undefined) {
+      this.touchSensitivityPercent = state.touchSensitivityPercent;
+      this.player.controls.setTouchSensitivity(state.touchSensitivityPercent / 100);
+    }
+    if (state.touchInvertPitch !== undefined) {
+      this.touchInvertPitch = state.touchInvertPitch;
+      this.player.controls.setTouchInvertPitch(state.touchInvertPitch);
+    }
+    if (state.touchTapMode !== undefined) {
+      this.touchTapMode = state.touchTapMode;
+      this.player.controls.setTouchTapMode(state.touchTapMode);
+    }
+    if (state.touchPinchZoom !== undefined) {
+      this.touchPinchZoom = state.touchPinchZoom;
+      this.player.controls.setTouchPinchZoom(state.touchPinchZoom);
+    }
+    if (state.touchVirtualPadEnabled !== undefined) {
+      this.touchVirtualPadEnabled = state.touchVirtualPadEnabled;
+      if (this.touchVirtualPadEnabled) {
+        this.touchMovementOverlay?.classList.remove('hidden');
+      } else {
+        this.touchMovementOverlay?.classList.add('hidden');
+      }
+    }
+
+    this.syncAllUI();
   }
 
   private initEvents() {
@@ -188,54 +595,13 @@ export class OptionsManager {
       });
     });
 
-    const updateBadge = (w: number, h: number) => {
-      if (this.activeResBadge) {
-        this.activeResBadge.textContent = `${w}x${h} (${this.currentResolution.toUpperCase()})`;
-      }
-    };
-
-    const syncGraphicsUI = () => {
-      const isRtx = this.currentGraphicsPreset === 'rtx';
-      this.graphicsPresetBtn.textContent = `Graphics: ${isRtx ? 'RTX Ultra' : 'Vanilla Classic'}`;
-
-      if (this.shadowQualityBtn) {
-        if (isRtx) {
-          const shadowName = this.currentShadowRes === 4096 ? 'Ultra PCF (4096)' :
-            this.currentShadowRes === 1024 ? 'Fast (1024)' :
-            this.currentShadowRes === 0 ? 'OFF' : 'PCF Soft (2048)';
-          this.shadowQualityBtn.textContent = `RTX Shadows: ${shadowName}`;
-          this.shadowQualityBtn.style.opacity = '1';
-        } else {
-          this.shadowQualityBtn.textContent = 'Shadows: OFF (Vanilla)';
-          this.shadowQualityBtn.style.opacity = '0.6';
-        }
-      }
-
-      if (this.toggleBloomBtn) {
-        this.toggleBloomBtn.textContent = isRtx
-          ? `RTX Bloom: ${this.bloomEnabled ? 'ON' : 'OFF'}`
-          : 'Bloom: OFF (Vanilla)';
-        this.toggleBloomBtn.style.opacity = isRtx ? '1' : '0.6';
-      }
-
-      if (this.toggleGodRaysBtn) {
-        this.toggleGodRaysBtn.textContent = isRtx
-          ? `RTX God Rays: ${this.godRaysEnabled ? 'ON' : 'OFF'}`
-          : 'God Rays: OFF (Vanilla)';
-        this.toggleGodRaysBtn.style.opacity = isRtx ? '1' : '0.6';
-      }
-
-      if (this.toggleWaterReflBtn) {
-        this.toggleWaterReflBtn.textContent = `Water Shimmer: ${this.waterShimmer ? 'ON' : 'OFF'}`;
-      }
-    };
-
     // 1. Resolution selection
     this.resolutionSelect?.addEventListener('change', () => {
       this.currentResolution = this.resolutionSelect.value;
       const dims = this.gameCallbacks?.applyResolution(this.currentResolution, this.currentRenderScale);
-      if (dims) updateBadge(dims.width, dims.height);
+      if (dims) this.updateResolutionBadge(dims.width, dims.height);
       this.sounds.playClick();
+      this.notifyChanged();
     });
 
     // 2. Render Scale slider
@@ -244,12 +610,14 @@ export class OptionsManager {
       this.renderScaleVal.textContent = `${scalePercent}%`;
       this.currentRenderScale = scalePercent / 100;
       const dims = this.gameCallbacks?.applyResolution(this.currentResolution, this.currentRenderScale);
-      if (dims) updateBadge(dims.width, dims.height);
+      if (dims) this.updateResolutionBadge(dims.width, dims.height);
+      this.notifyChanged();
     });
 
     // 3. FOV
     this.fovSlider?.addEventListener('input', () => {
       const fov = parseInt(this.fovSlider.value, 10);
+      this.currentFov = fov;
       let label = fov.toString();
       if (fov === 75) label += ' (Normal)';
       else if (fov === 110) label += ' (Quake Pro)';
@@ -258,20 +626,25 @@ export class OptionsManager {
       this.player.targetFov = fov;
       this.player.camera.fov = fov;
       this.player.camera.updateProjectionMatrix();
+      this.notifyChanged();
     });
 
     // 4. Render distance
     this.renderSlider?.addEventListener('input', () => {
       const dist = parseInt(this.renderSlider.value, 10);
+      this.currentRenderDistance = dist;
       this.renderVal.textContent = dist.toString();
       this.world.renderDistance = dist;
+      this.notifyChanged();
     });
 
     // 5. Max Framerate
     this.fpsLimitSelect?.addEventListener('change', () => {
       const fps = parseInt(this.fpsLimitSelect.value, 10);
+      this.currentTargetFps = fps;
       this.gameCallbacks?.setTargetFps(fps);
       this.sounds.playClick();
+      this.notifyChanged();
     });
 
     // 6. Fullscreen
@@ -282,33 +655,20 @@ export class OptionsManager {
       this.sounds.playClick();
     });
 
-    // 7. Graphics Preset Cycle (RTX Ultra <-> Vanilla Classic)
+    // 7. Graphics Preset Cycle (Horizon Ultra -> High Shaders -> Medium -> Fast Vanilla)
     this.graphicsPresetBtn?.addEventListener('click', () => {
-      if (this.currentGraphicsPreset === 'rtx') {
-        this.currentGraphicsPreset = 'retro';
-      } else {
-        this.currentGraphicsPreset = 'rtx';
-      }
-
-      this.gameCallbacks?.setGraphicsPreset(this.currentGraphicsPreset);
-
-      // Synchronize exposure slider display
-      if (this.exposureSlider && this.exposureVal) {
-        const defaultPercent = this.currentGraphicsPreset === 'rtx' ? 85 : 58;
-        this.exposureSlider.value = defaultPercent.toString();
-        this.exposureVal.textContent = `${defaultPercent}%`;
-      }
-
-      syncGraphicsUI();
+      const currentIdx = PRESET_ORDER.indexOf(this.currentGraphicsPreset);
+      const nextPreset = PRESET_ORDER[(currentIdx + 1) % PRESET_ORDER.length];
+      this.applyPreset(nextPreset);
+      this.syncAllUI();
       this.sounds.playClick();
+      this.notifyChanged();
     });
 
     // 8. RTX Shadow Quality
     this.shadowQualityBtn?.addEventListener('click', () => {
-      if (this.currentGraphicsPreset !== 'rtx') {
-        // Auto-switch to RTX if user clicks shadow quality
-        this.currentGraphicsPreset = 'rtx';
-        this.gameCallbacks?.setGraphicsPreset('rtx');
+      if (this.currentGraphicsPreset === 'fast') {
+        this.applyPreset('high');
       }
 
       if (this.currentShadowRes === 2048) {
@@ -321,87 +681,91 @@ export class OptionsManager {
         this.currentShadowRes = 2048;
       }
       this.dayNight.setShadowResolution(this.currentShadowRes);
-      syncGraphicsUI();
+      this.syncAllUI();
       this.sounds.playClick();
+      this.notifyChanged();
     });
 
     // 8b. RTX Volumetric God Rays
     this.toggleGodRaysBtn?.addEventListener('click', () => {
-      if (this.currentGraphicsPreset !== 'rtx') {
-        this.currentGraphicsPreset = 'rtx';
-        this.gameCallbacks?.setGraphicsPreset('rtx');
+      if (this.currentGraphicsPreset === 'fast') {
+        this.applyPreset('high');
       }
       if (this.gameCallbacks) {
         this.godRaysEnabled = this.gameCallbacks.toggleGodRays();
       } else {
         this.godRaysEnabled = !this.godRaysEnabled;
       }
-      syncGraphicsUI();
+      this.syncAllUI();
       this.sounds.playClick();
+      this.notifyChanged();
     });
 
     // 8c. RTX Bloom Radiant Glow
     this.toggleBloomBtn?.addEventListener('click', () => {
-      if (this.currentGraphicsPreset !== 'rtx') {
-        this.currentGraphicsPreset = 'rtx';
-        this.gameCallbacks?.setGraphicsPreset('rtx');
+      if (this.currentGraphicsPreset === 'fast') {
+        this.applyPreset('high');
       }
       if (this.gameCallbacks) {
         this.bloomEnabled = this.gameCallbacks.toggleBloom();
       } else {
         this.bloomEnabled = !this.bloomEnabled;
       }
-      syncGraphicsUI();
+      this.syncAllUI();
       this.sounds.playClick();
+      this.notifyChanged();
     });
 
     // 9. Tone Mapping
     this.toneMappingBtn?.addEventListener('click', () => {
       if (this.currentToneMapping === 'aces') {
         this.currentToneMapping = 'reinhard';
-        this.toneMappingBtn.textContent = 'Tone Mapping: Reinhard';
       } else if (this.currentToneMapping === 'reinhard') {
         this.currentToneMapping = 'off';
-        this.toneMappingBtn.textContent = 'Tone Mapping: OFF (Linear)';
       } else {
         this.currentToneMapping = 'aces';
-        this.toneMappingBtn.textContent = 'Tone Mapping: ACES Filmic';
       }
       this.gameCallbacks?.setToneMapping(this.currentToneMapping);
+      this.syncAllUI();
       this.sounds.playClick();
+      this.notifyChanged();
     });
 
     // 10. Brightness / Exposure Slider
     this.exposureSlider?.addEventListener('input', () => {
       const expPercent = parseInt(this.exposureSlider.value, 10);
+      this.exposurePercent = expPercent;
       this.exposureVal.textContent = `${expPercent}%`;
       const actualExp = (expPercent / 100) * 1.15;
       this.gameCallbacks?.setExposure(actualExp);
+      this.notifyChanged();
     });
 
     // 11. Smooth Lighting (AO)
     this.toggleAoBtn?.addEventListener('click', () => {
       this.smoothLighting = !this.smoothLighting;
       this.toggleAoBtn.textContent = `Smooth Lighting: ${this.smoothLighting ? 'ON' : 'OFF'}`;
+      this.world.setSmoothLighting?.(this.smoothLighting);
       this.sounds.playClick();
-      for (const chunk of this.world.chunks.values()) {
-        chunk.isDirty = true;
-      }
+      this.notifyChanged();
     });
 
     // 12. Water Shimmer & Glint
     this.toggleWaterReflBtn?.addEventListener('click', () => {
       this.waterShimmer = !this.waterShimmer;
       this.toggleWaterReflBtn.textContent = `Water Shimmer: ${this.waterShimmer ? 'ON' : 'OFF'}`;
-      if (this.waterShimmer) {
-        this.world.waterMaterial.roughness = 0.10;
-        this.world.waterMaterial.metalness = 0.32;
-      } else {
-        this.world.waterMaterial.roughness = 0.70;
-        this.world.waterMaterial.metalness = 0.0;
-      }
-      this.world.waterMaterial.needsUpdate = true;
+      this.world.setWaterShimmer?.(this.waterShimmer);
       this.sounds.playClick();
+      this.notifyChanged();
+    });
+
+    // 12b. Fog Toggle
+    this.toggleFogBtn?.addEventListener('click', () => {
+      this.fogEnabled = !this.fogEnabled;
+      this.toggleFogBtn!.textContent = `Fog: ${this.fogEnabled ? 'Fancy (ON)' : 'OFF'}`;
+      this.gameCallbacks?.setFogEnabled?.(this.fogEnabled);
+      this.sounds.playClick();
+      this.notifyChanged();
     });
 
     // 13. Cloud Quality (Fancy 3D Volumetric -> Fast 2D -> OFF)
@@ -413,11 +777,9 @@ export class OptionsManager {
       else next = 'fancy';
 
       this.dayNight.setCloudQuality(next);
-      this.cloudQualityBtn.textContent = `Clouds: ${
-        next === 'fancy' ? 'Fancy 3D Volumetric' :
-        next === 'fast' ? 'Fast 2D' : 'OFF'
-      }`;
+      this.syncAllUI();
       this.sounds.playClick();
+      this.notifyChanged();
     });
 
     // 14. Day Length (20m -> 30m -> 45m -> 10m)
@@ -428,19 +790,17 @@ export class OptionsManager {
       else this.dayLengthMinutes = 20;
 
       this.dayNight.setDayDuration(this.dayLengthMinutes);
-      this.dayLengthBtn.textContent = `Day Length: ${this.dayLengthMinutes} min${
-        this.dayLengthMinutes >= 20 ? ' (Extended)' : ''
-      }`;
+      this.syncAllUI();
       this.sounds.playClick();
+      this.notifyChanged();
     });
 
     // 15. Fast Nights Toggle (ON 4x speed / OFF 1:1)
     this.fastNightsBtn?.addEventListener('click', () => {
       this.dayNight.fastNights = !this.dayNight.fastNights;
-      this.fastNightsBtn.textContent = `Fast Nights: ${
-        this.dayNight.fastNights ? 'ON (4x Speed)' : 'OFF (1:1 Realistic)'
-      }`;
+      this.syncAllUI();
       this.sounds.playClick();
+      this.notifyChanged();
     });
 
     // 16. Weather Cycle Selector
@@ -460,32 +820,40 @@ export class OptionsManager {
     // 17. Master Volume
     this.volumeSlider?.addEventListener('input', () => {
       const vol = parseInt(this.volumeSlider.value, 10);
+      this.masterVolumePercent = vol;
       this.volumeVal.textContent = `${vol}%`;
       this.sounds.setVolume(vol / 100);
+      this.notifyChanged();
     });
 
     // 18. Music Volume
     this.musicVolumeSlider?.addEventListener('input', () => {
       const vol = parseInt(this.musicVolumeSlider.value, 10);
+      this.musicVolumePercent = vol;
       this.musicVolumeVal.textContent = `${vol}%`;
       this.sounds.setMusicVolume(vol / 100);
+      this.notifyChanged();
     });
 
     // 19. SFX Volume
     this.sfxVolumeSlider?.addEventListener('input', () => {
       const vol = parseInt(this.sfxVolumeSlider.value, 10);
+      this.sfxVolumePercent = vol;
       this.sfxVolumeVal.textContent = `${vol}%`;
       this.sounds.setSfxVolume(vol / 100);
+      this.notifyChanged();
     });
 
     // 20. Weather / Ambience Volume
     this.weatherVolumeSlider?.addEventListener('input', () => {
       const vol = parseInt(this.weatherVolumeSlider.value, 10);
+      this.weatherVolumePercent = vol;
       this.weatherVolumeVal.textContent = `${vol}%`;
       this.sounds.setAmbienceVolume(vol / 100);
+      this.notifyChanged();
     });
 
-    // 17. Toggle FPS
+    // 17b. Toggle FPS
     this.toggleFpsBtn?.addEventListener('click', () => {
       this.showFps = !this.showFps;
       this.toggleFpsBtn.textContent = `Show FPS: ${this.showFps ? 'ON' : 'OFF'}`;
@@ -495,6 +863,17 @@ export class OptionsManager {
       } else if (this.debugScreen.isVisible && !this.showFps) {
         this.debugScreen.toggle();
       }
+      this.notifyChanged();
+    });
+
+    // 20b. Auto-Step Toggle
+    this.autoStepBtn?.addEventListener('click', () => {
+      this.autoStepEnabled = !this.autoStepEnabled;
+      this.player.autoStep = this.autoStepEnabled;
+      this.gameCallbacks?.setAutoStep?.(this.autoStepEnabled);
+      this.autoStepBtn!.textContent = `Auto-Step: ${this.autoStepEnabled ? 'ON' : 'OFF'}`;
+      this.sounds.playClick();
+      this.notifyChanged();
     });
 
     // 21. Touch Controls Toggle
@@ -503,6 +882,7 @@ export class OptionsManager {
       this.player.controls.setTouchEnabled(this.touchControlsEnabled);
       this.touchControlsBtn!.textContent = `Touch Controls: ${this.touchControlsEnabled ? 'ON' : 'OFF'}`;
       this.sounds.playClick();
+      this.notifyChanged();
     });
 
     // 22. Touch Sensitivity Slider
@@ -513,6 +893,7 @@ export class OptionsManager {
       }
       this.touchSensitivityPercent = val;
       this.player.controls.setTouchSensitivity(val / 100);
+      this.notifyChanged();
     });
 
     // 23. Invert Touch Pitch
@@ -521,6 +902,7 @@ export class OptionsManager {
       this.player.controls.setTouchInvertPitch(this.touchInvertPitch);
       this.touchInvertPitchBtn!.textContent = `Invert Touch Pitch (Y): ${this.touchInvertPitch ? 'ON' : 'OFF'}`;
       this.sounds.playClick();
+      this.notifyChanged();
     });
 
     // 24. Touch Tap Mode
@@ -531,6 +913,7 @@ export class OptionsManager {
         this.touchTapMode === 'place' ? 'Tap Place / Hold Mine' : 'Tap Mine / Hold Place'
       }`;
       this.sounds.playClick();
+      this.notifyChanged();
     });
 
     // 25. Pinch to Zoom
@@ -539,6 +922,7 @@ export class OptionsManager {
       this.player.controls.setTouchPinchZoom(this.touchPinchZoom);
       this.touchPinchZoomBtn!.textContent = `Pinch to Zoom: ${this.touchPinchZoom ? 'ON' : 'OFF'}`;
       this.sounds.playClick();
+      this.notifyChanged();
     });
 
     // 26. Virtual Touch D-Pad
@@ -552,84 +936,46 @@ export class OptionsManager {
       }
       this.touchVirtualPadBtn!.textContent = `Touch D-Pad (Move): ${this.touchVirtualPadEnabled ? 'ON' : 'OFF'}`;
       this.sounds.playClick();
+      this.notifyChanged();
     });
 
     // 27. Reset Options to Defaults
     this.resetOptionsBtn?.addEventListener('click', () => {
       this.sounds.playClick();
-      this.currentResolution = '1080p';
-      this.resolutionSelect.value = '1080p';
-      this.currentRenderScale = 1.0;
-      this.renderScaleSlider.value = '100';
-      this.renderScaleVal.textContent = '100%';
-      this.fovSlider.value = '75';
-      this.fovVal.textContent = '75';
-      this.player.baseFov = 75;
-      this.player.targetFov = 75;
-      this.player.camera.fov = 75;
-      this.player.camera.updateProjectionMatrix();
-      this.renderSlider.value = '6';
-      this.renderVal.textContent = '6';
-      this.world.renderDistance = 6;
-      this.fpsLimitSelect.value = '0';
-      this.gameCallbacks?.setTargetFps(0);
-
-      this.currentGraphicsPreset = 'rtx';
-      this.graphicsPresetBtn.textContent = 'Graphics: RTX Ultra';
-      this.currentShadowRes = 2048;
-      this.shadowQualityBtn.textContent = 'RTX Shadows: PCF Soft (2048)';
-      this.godRaysEnabled = true;
-      if (this.toggleGodRaysBtn) this.toggleGodRaysBtn.textContent = 'RTX God Rays: ON';
-      this.bloomEnabled = true;
-      if (this.toggleBloomBtn) this.toggleBloomBtn.textContent = 'RTX Bloom: ON';
-      this.currentToneMapping = 'aces';
-      this.toneMappingBtn.textContent = 'Tone Mapping: ACES Filmic';
-      this.exposureSlider.value = '85';
-      this.exposureVal.textContent = '85%';
-      this.smoothLighting = true;
-      this.toggleAoBtn.textContent = 'Smooth Lighting: ON';
-      this.waterShimmer = true;
-      this.toggleWaterReflBtn.textContent = 'Water Shimmer: ON';
-      this.dayNight.setCloudQuality('fancy');
-      this.cloudQualityBtn.textContent = 'Clouds: Fancy 3D Volumetric';
-      this.dayLengthMinutes = 20;
-      this.dayNight.setDayDuration(20);
-      this.dayLengthBtn.textContent = 'Day Length: 20 min (Extended)';
-      this.dayNight.fastNights = true;
-      this.fastNightsBtn.textContent = 'Fast Nights: ON (4x Speed)';
-
-      // Reset Touch settings
-      this.touchControlsEnabled = true;
-      if (this.touchControlsBtn) this.touchControlsBtn.textContent = 'Touch Controls: ON';
-      this.player.controls.setTouchEnabled(true);
-      this.touchSensitivityPercent = 100;
-      if (this.touchSensitivitySlider) this.touchSensitivitySlider.value = '100';
-      if (this.touchSensitivityVal) this.touchSensitivityVal.textContent = '100%';
-      this.player.controls.setTouchSensitivity(1.0);
-      this.touchInvertPitch = false;
-      if (this.touchInvertPitchBtn) this.touchInvertPitchBtn.textContent = 'Invert Touch Pitch (Y): OFF';
-      this.player.controls.setTouchInvertPitch(false);
-      this.touchTapMode = 'place';
-      if (this.touchTapModeBtn) this.touchTapModeBtn.textContent = 'Touch Action: Tap Place / Hold Mine';
-      this.player.controls.setTouchTapMode('place');
-      this.touchPinchZoom = true;
-      if (this.touchPinchZoomBtn) this.touchPinchZoomBtn.textContent = 'Pinch to Zoom: ON';
-      this.player.controls.setTouchPinchZoom(true);
-      this.touchVirtualPadEnabled = false;
-      if (this.touchVirtualPadBtn) this.touchVirtualPadBtn.textContent = 'Touch D-Pad (Move): OFF';
-      this.touchMovementOverlay?.classList.add('hidden');
-
-      const dims = this.gameCallbacks?.applyResolution('1080p', 1.0);
-      if (dims) updateBadge(dims.width, dims.height);
-      this.gameCallbacks?.setGraphicsPreset('rtx');
-      this.gameCallbacks?.setToneMapping('aces');
-      this.gameCallbacks?.setExposure(1.00);
-      this.dayNight.setShadowResolution(2048);
-      syncGraphicsUI();
+      this.applySettingsState({
+        resolution: '1080p',
+        renderScale: 1.0,
+        fov: 75,
+        renderDistance: 6,
+        targetFps: 0,
+        graphicsPreset: 'high',
+        shadowRes: 2048,
+        toneMapping: 'aces',
+        exposurePercent: 100,
+        godRaysEnabled: true,
+        bloomEnabled: true,
+        smoothLighting: true,
+        waterShimmer: true,
+        fogEnabled: true,
+        cloudQuality: 'fancy',
+        dayLengthMinutes: 20,
+        fastNights: true,
+        masterVolume: 80,
+        musicVolume: 40,
+        sfxVolume: 100,
+        weatherVolume: 80,
+        autoStep: true,
+        touchControlsEnabled: true,
+        touchSensitivityPercent: 100,
+        touchInvertPitch: false,
+        touchTapMode: 'place',
+        touchPinchZoom: true,
+        touchVirtualPadEnabled: false
+      });
+      this.notifyChanged();
     });
 
     // Initial UI synchronization
-    syncGraphicsUI();
+    this.syncAllUI();
   }
 }
-

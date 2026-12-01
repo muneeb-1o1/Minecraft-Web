@@ -55,3 +55,128 @@ export function calculateRenderDimensions(
 
   return { width, height, scale, preset: normalizedPreset };
 }
+
+export type GraphicsPreset = 'ultra' | 'high' | 'medium' | 'fast';
+export type LegacyGraphicsPreset = 'rtx-ultra' | 'rtx' | 'fancy' | 'retro';
+export type AnyGraphicsPreset = GraphicsPreset | LegacyGraphicsPreset;
+
+export type CloudQualitySetting = 'fancy' | 'fast' | 'off';
+
+export interface GraphicsPresetConfig {
+  id: GraphicsPreset;
+  label: string;
+  shadowResolution: number;
+  cloudQuality: CloudQualitySetting;
+  bloomEnabled: boolean;
+  bloomStrength: number;
+  bloomRadius: number;
+  bloomThreshold: number;
+  godRaysEnabled: boolean;
+  renderDistance: number;
+  waterShimmer: boolean;
+  smoothLighting: boolean;
+  pipelineEnabled: boolean;
+  exposure: number;
+  contrast: number;
+  saturation: number;
+  vignetteStrength: number;
+}
+
+export const GRAPHICS_PRESET_CONFIGS: Record<GraphicsPreset, GraphicsPresetConfig> = {
+  ultra: {
+    id: 'ultra',
+    label: 'RTX Ultra',
+    shadowResolution: 4096,
+    cloudQuality: 'fancy',
+    bloomEnabled: true,
+    bloomStrength: 0.20,
+    bloomRadius: 0.40,
+    bloomThreshold: 0.92,
+    godRaysEnabled: true,
+    renderDistance: 8,
+    waterShimmer: true,
+    smoothLighting: true,
+    pipelineEnabled: true,
+    exposure: 1.05,
+    contrast: 1.02,
+    saturation: 1.05,
+    vignetteStrength: 0.020
+  },
+  high: {
+    id: 'high',
+    label: 'RTX High',
+    shadowResolution: 2048,
+    cloudQuality: 'fancy',
+    bloomEnabled: true,
+    bloomStrength: 0.15,
+    bloomRadius: 0.35,
+    bloomThreshold: 0.92,
+    godRaysEnabled: true,
+    renderDistance: 6,
+    waterShimmer: true,
+    smoothLighting: true,
+    pipelineEnabled: true,
+    exposure: 1.02,
+    contrast: 1.00,
+    saturation: 1.03,
+    vignetteStrength: 0.015
+  },
+  medium: {
+    id: 'medium',
+    label: 'Fancy',
+    shadowResolution: 1024,
+    cloudQuality: 'fast',
+    bloomEnabled: true,
+    bloomStrength: 0.10,
+    bloomRadius: 0.28,
+    bloomThreshold: 0.94,
+    godRaysEnabled: false,
+    renderDistance: 5,
+    waterShimmer: true,
+    smoothLighting: true,
+    pipelineEnabled: true,
+    exposure: 1.00,
+    contrast: 1.00,
+    saturation: 1.02,
+    vignetteStrength: 0.010
+  },
+  fast: {
+    id: 'fast',
+    label: 'Fast',
+    shadowResolution: 0,
+    cloudQuality: 'fast',
+    bloomEnabled: false,
+    bloomStrength: 0.0,
+    bloomRadius: 0.0,
+    bloomThreshold: 1.0,
+    godRaysEnabled: false,
+    renderDistance: 4,
+    waterShimmer: false,
+    smoothLighting: false,
+    pipelineEnabled: false,
+    exposure: 1.00,
+    contrast: 1.00,
+    saturation: 1.00,
+    vignetteStrength: 0.0
+  }
+};
+
+export function normalizeGraphicsPreset(preset: string): GraphicsPreset {
+  switch (preset) {
+    case 'ultra':
+    case 'rtx-ultra':
+      return 'ultra';
+    case 'high':
+    case 'rtx':
+      return 'high';
+    case 'medium':
+    case 'fancy':
+      return 'medium';
+    case 'fast':
+    case 'retro':
+      return 'fast';
+    default:
+      return 'high';
+  }
+}
+

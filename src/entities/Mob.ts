@@ -646,6 +646,8 @@ export class Mob {
   public legMeshes: THREE.Mesh[] = [];
   public armMeshes: THREE.Mesh[] = [];
   public materials: THREE.MeshLambertMaterial[] = [];
+  private materialBaseColors: Map<THREE.MeshLambertMaterial, THREE.Color> = new Map();
+  private mobTextures: THREE.Texture[] = [];
 
   public isAlive: boolean = true;
   public onGround: boolean = false;
@@ -657,8 +659,8 @@ export class Mob {
   private walkCycle: number = 0;
   private moveSpeed: number = 2.2;
   private isMoving: boolean = false;
-  private wanderDir: THREE.Vector3 = new THREE.Vector3();
-  private panicTimer: number = 0;
+  public wanderDir: THREE.Vector3 = new THREE.Vector3();
+  public panicTimer: number = 0;
 
   // Hostile mob specifics
   public isHostile: boolean = false;
@@ -823,6 +825,7 @@ export class Mob {
     this.group.traverse((child) => {
       if ((child as THREE.Mesh).isMesh) {
         child.castShadow = true;
+        child.receiveShadow = true;
       }
     });
     this.group.position.copy(this.position);
@@ -1153,7 +1156,10 @@ export class Mob {
     blade.position.set(0, 0.28, 0.15);
     const hilt = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.04, 0.06), goldMat);
     hilt.position.set(0, 0.02, 0.15);
-    const handle = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.14, 0.04), new THREE.MeshLambertMaterial({ color: 0x5a3b23 }));
+    const handle = new THREE.Mesh(
+      new THREE.BoxGeometry(0.04, 0.14, 0.04),
+      this.addMaterial(new THREE.MeshLambertMaterial({ color: 0x5a3b23 }))
+    );
     handle.position.set(0, -0.06, 0.15);
     sword.add(blade, hilt, handle);
     sword.position.set(0, -0.55, 0);
@@ -1332,7 +1338,17 @@ export class Mob {
 
   private addMaterial(mat: THREE.MeshLambertMaterial): THREE.MeshLambertMaterial {
     this.materials.push(mat);
+    this.materialBaseColors.set(mat, mat.color.clone());
+    if (mat.map) {
+      this.mobTextures.push(mat.map);
+    }
     return mat;
+  }
+
+  public onFireTimer: number = 0;
+
+  public setOnFire(durationSeconds: number) {
+    this.onFireTimer = Math.max(this.onFireTimer, durationSeconds);
   }
 
   // --- DAMAGE, AUDIO & HURT FLASH ---
@@ -1390,58 +1406,59 @@ export class Mob {
   }
 
   public getDeathDrops(): MobDrop[] {
+    const drops: MobDrop[] = [];
+    const pushDrop = (id: number, count: number) => {
+      if (count > 0) drops.push({ id, count });
+    };
+
     switch (this.type) {
       case MobType.COW:
-        return [
-          { id: ItemId.RAW_BEEF, count: 1 + Math.floor(Math.random() * 3) },
-          { id: ItemId.LEATHER, count: Math.floor(Math.random() * 2) }
-        ];
+        pushDrop(ItemId.RAW_BEEF, 1 + Math.floor(Math.random() * 3));
+        pushDrop(ItemId.LEATHER, Math.floor(Math.random() * 2));
+        break;
       case MobType.PIG:
-        return [{ id: ItemId.PORKCHOP, count: 1 + Math.floor(Math.random() * 2) }];
+        pushDrop(ItemId.PORKCHOP, 1 + Math.floor(Math.random() * 2));
+        break;
       case MobType.SHEEP:
-        return [
-          { id: ItemId.WOOL, count: 1 + Math.floor(Math.random() * 2) },
-          { id: ItemId.RAW_BEEF, count: 1 }
-        ];
+        pushDrop(ItemId.WOOL, 1 + Math.floor(Math.random() * 2));
+        pushDrop(ItemId.RAW_BEEF, 1);
+        break;
       case MobType.CHICKEN:
-        return [
-          { id: ItemId.FEATHER, count: 1 + Math.floor(Math.random() * 2) },
-          { id: ItemId.RAW_CHICKEN, count: 1 }
-        ];
+        pushDrop(ItemId.FEATHER, 1 + Math.floor(Math.random() * 2));
+        pushDrop(ItemId.RAW_CHICKEN, 1);
+        break;
       case MobType.VILLAGER:
-        return [{ id: ItemId.EMERALD, count: Math.random() < 0.5 ? 1 : 0 }];
+        if (Math.random() < 0.5) pushDrop(ItemId.EMERALD, 1);
+        break;
       case MobType.ZOMBIE:
-        return [{ id: ItemId.ROTTEN_FLESH, count: 1 + Math.floor(Math.random() * 2) }];
+        pushDrop(ItemId.ROTTEN_FLESH, 1 + Math.floor(Math.random() * 2));
+        break;
       case MobType.CREEPER:
-        return [{ id: ItemId.GUNPOWDER, count: 1 + Math.floor(Math.random() * 2) }];
+        pushDrop(ItemId.GUNPOWDER, 1 + Math.floor(Math.random() * 2));
+        break;
       case MobType.ZOMBIE_PIGMAN:
-        return [
-          { id: ItemId.GOLD_NUGGET, count: 1 + Math.floor(Math.random() * 3) },
-          { id: ItemId.ROTTEN_FLESH, count: 1 + Math.floor(Math.random() * 2) },
-          { id: ItemId.GOLD_INGOT, count: Math.random() < 0.2 ? 1 : 0 }
-        ];
+        pushDrop(ItemId.GOLD_NUGGET, 1 + Math.floor(Math.random() * 3));
+        pushDrop(ItemId.ROTTEN_FLESH, 1 + Math.floor(Math.random() * 2));
+        if (Math.random() < 0.2) pushDrop(ItemId.GOLD_INGOT, 1);
+        break;
       case MobType.GHAST:
-        return [
-          { id: ItemId.GHAST_TEAR, count: 1 },
-          { id: ItemId.GUNPOWDER, count: 1 + Math.floor(Math.random() * 2) }
-        ];
+        pushDrop(ItemId.GHAST_TEAR, 1);
+        pushDrop(ItemId.GUNPOWDER, 1 + Math.floor(Math.random() * 2));
+        break;
       case MobType.BLAZE:
-        return [
-          { id: ItemId.BLAZE_ROD, count: 1 + Math.floor(Math.random() * 2) }
-        ];
+        pushDrop(ItemId.BLAZE_ROD, 1 + Math.floor(Math.random() * 2));
+        break;
       case MobType.FISH:
       case MobType.COD:
       case MobType.SALMON:
-        return [
-          { id: ItemId.RAW_FISH, count: 1 + (Math.random() < 0.3 ? 1 : 0) }
-        ];
+        pushDrop(ItemId.RAW_FISH, 1 + (Math.random() < 0.3 ? 1 : 0));
+        break;
       case MobType.IRON_GOLEM:
-        return [
-          { id: ItemId.IRON_INGOT, count: 3 + Math.floor(Math.random() * 3) }
-        ];
-      default:
-        return [];
+        pushDrop(ItemId.IRON_INGOT, 3 + Math.floor(Math.random() * 3));
+        break;
     }
+
+    return drops;
   }
 
   // --- FOOD LURING & BREEDING HELPERS ---
@@ -1489,6 +1506,16 @@ export class Mob {
   ) {
     if (!this.isAlive) return;
 
+    // Burning tick (e.g. Flame arrows / Fire Aspect)
+    if (this.onFireTimer > 0) {
+      const prevFloor = Math.floor(this.onFireTimer);
+      this.onFireTimer = Math.max(0, this.onFireTimer - dt);
+      if (Math.floor(this.onFireTimer) < prevFloor) {
+        this.takeDamage(1, new THREE.Vector3(0, 0, 0));
+        if (!this.isAlive) return;
+      }
+    }
+
     // Love timer and breeding hearts
     if (this.inLove > 0) {
       this.inLove -= dt;
@@ -1507,16 +1534,28 @@ export class Mob {
       }
     }
 
-    // 1. Hurt flash timer
+    // 1. Hurt flash timer (using emissive red tint + restoring exact saved baseColor!)
     if (this.hurtTimer > 0) {
       this.hurtTimer -= dt;
-      const rVal = 0.8 + 0.2 * Math.sin(this.hurtTimer * 30);
+      const pulse = 0.65 + 0.35 * Math.sin(this.hurtTimer * 30);
       for (const mat of this.materials) {
-        mat.color.setRGB(1.0, 1.0 - rVal, 1.0 - rVal);
+        const base = this.materialBaseColors.get(mat);
+        if (base) {
+          mat.color.setRGB(
+            Math.min(1, base.r * 1.15 + 0.35 * pulse),
+            base.g * (1 - 0.6 * pulse),
+            base.b * (1 - 0.6 * pulse)
+          );
+        }
+        mat.emissive.setRGB(0.55 * pulse, 0.04, 0.04);
       }
       if (this.hurtTimer <= 0) {
         for (const mat of this.materials) {
-          mat.color.setRGB(1, 1, 1);
+          const base = this.materialBaseColors.get(mat);
+          if (base) {
+            mat.color.copy(base);
+          }
+          mat.emissive.setRGB(0, 0, 0);
         }
       }
     }
@@ -1856,8 +1895,11 @@ export class Mob {
           for (const mat of this.materials) {
             if (flash) {
               mat.color.setRGB(1.4, 1.4, 1.4);
+              mat.emissive.setRGB(0.65, 0.65, 0.65);
             } else {
-              mat.color.setRGB(1, 1, 1);
+              const base = this.materialBaseColors.get(mat);
+              if (base) mat.color.copy(base);
+              mat.emissive.setRGB(0, 0, 0);
             }
           }
           const scaleVal = 1 + fuseRatio * 0.2;
@@ -1882,7 +1924,9 @@ export class Mob {
             this.creeperFuseTimer = 0;
             this.group.scale.set(1, 1, 1);
             for (const mat of this.materials) {
-              mat.color.setRGB(1, 1, 1);
+              const base = this.materialBaseColors.get(mat);
+              if (base) mat.color.copy(base);
+              mat.emissive.setRGB(0, 0, 0);
             }
           }
 
@@ -1997,6 +2041,29 @@ export class Mob {
     }
   }
 
+  private hasSolidCollisionAt(world: World, x: number, y: number, z: number): boolean {
+    const halfW = Math.min(0.45, this.width * 0.45);
+    const halfD = Math.min(0.45, this.depth * 0.45);
+    const minX = Math.floor(x - halfW);
+    const maxX = Math.floor(x + halfW);
+    const minZ = Math.floor(z - halfD);
+    const maxZ = Math.floor(z + halfD);
+    const minY = Math.floor(y + 0.15);
+    const maxY = Math.floor(y + Math.max(0.5, this.height - 0.15));
+
+    for (let bx = minX; bx <= maxX; bx++) {
+      for (let by = minY; by <= maxY; by++) {
+        for (let bz = minZ; bz <= maxZ; bz++) {
+          const b = world.getBlock(bx, by, bz);
+          if (b !== Block.AIR && b !== Block.WATER && b !== Block.LAVA && BLOCK_DEFS[b]?.solid) {
+            return true;
+          }
+        }
+      }
+    }
+    return false;
+  }
+
   private updatePhysics(dt: number, world: World) {
     if (this.type === MobType.GHAST) {
       this.position.x += this.velocity.x * dt;
@@ -2005,9 +2072,19 @@ export class Mob {
       return;
     }
     if (this.type === MobType.BLAZE) {
-      this.position.x += this.velocity.x * dt;
+      const nextX = this.position.x + this.velocity.x * dt;
+      if (!this.hasSolidCollisionAt(world, nextX, this.position.y, this.position.z)) {
+        this.position.x = nextX;
+      } else {
+        this.velocity.x = 0;
+      }
+      const nextZ = this.position.z + this.velocity.z * dt;
+      if (!this.hasSolidCollisionAt(world, this.position.x, this.position.y, nextZ)) {
+        this.position.z = nextZ;
+      } else {
+        this.velocity.z = 0;
+      }
       this.position.y += this.velocity.y * dt;
-      this.position.z += this.velocity.z * dt;
       const footY = Math.floor(this.position.y);
       if (world.getBlock(Math.floor(this.position.x), footY, Math.floor(this.position.z)) !== Block.AIR) {
         this.position.y = footY + 1.6;
@@ -2025,9 +2102,28 @@ export class Mob {
       if (inWater) {
         this.group.rotation.z = 0;
         this.velocity.y = Math.sin(this.walkCycle * 2) * 0.22;
-        this.position.x += this.velocity.x * dt;
+        const nextX = this.position.x + this.velocity.x * dt;
+        const nextZ = this.position.z + this.velocity.z * dt;
+
+        const blockNextX = world.getBlock(Math.floor(nextX), by, bz);
+        if (blockNextX === Block.WATER || blockNextX === Block.AIR) {
+          this.position.x = nextX;
+        } else {
+          this.wanderDir.x = -this.wanderDir.x;
+          this.velocity.x = -this.velocity.x;
+          this.rotationY = Math.atan2(this.wanderDir.x, this.wanderDir.z) + Math.PI;
+        }
+
+        const blockNextZ = world.getBlock(Math.floor(this.position.x), by, Math.floor(nextZ));
+        if (blockNextZ === Block.WATER || blockNextZ === Block.AIR) {
+          this.position.z = nextZ;
+        } else {
+          this.wanderDir.z = -this.wanderDir.z;
+          this.velocity.z = -this.velocity.z;
+          this.rotationY = Math.atan2(this.wanderDir.x, this.wanderDir.z) + Math.PI;
+        }
+
         this.position.y += this.velocity.y * dt;
-        this.position.z += this.velocity.z * dt;
 
         // Steer away from solid obstacles
         const lookAheadX = Math.floor(this.position.x + (this.velocity.x > 0 ? 0.6 : -0.6));
@@ -2085,14 +2181,15 @@ export class Mob {
       this.velocity.y -= 18.0 * dt;
     }
 
-    // Auto step-climbing (jump up 1-block steps smoothly like Minecraft mobs)
+    // Auto step-climbing (jump up 1-block steps smoothly like Minecraft mobs, blocked by fences/2-high walls)
     if (this.isMoving && this.onGround && !this.inWater) {
-      const stepX = this.position.x + (this.velocity.x > 0 ? 0.4 : -0.4);
-      const stepZ = this.position.z + (this.velocity.z > 0 ? 0.4 : -0.4);
+      const stepX = this.position.x + (this.velocity.x > 0 ? 0.45 : (this.velocity.x < 0 ? -0.45 : 0));
+      const stepZ = this.position.z + (this.velocity.z > 0 ? 0.45 : (this.velocity.z < 0 ? -0.45 : 0));
       const obstacleBlock = world.getBlock(Math.floor(stepX), Math.floor(this.position.y), Math.floor(stepZ));
       const overheadBlock = world.getBlock(Math.floor(stepX), Math.floor(this.position.y + 1.2), Math.floor(stepZ));
+      const isFence = obstacleBlock === Block.OAK_FENCE || obstacleBlock === Block.NETHER_BRICK_FENCE;
 
-      if (obstacleBlock !== Block.AIR && obstacleBlock !== Block.WATER && BLOCK_DEFS[obstacleBlock]?.solid) {
+      if (!isFence && obstacleBlock !== Block.AIR && obstacleBlock !== Block.WATER && BLOCK_DEFS[obstacleBlock]?.solid) {
         if (overheadBlock === Block.AIR || overheadBlock === Block.WATER || !BLOCK_DEFS[overheadBlock]?.solid) {
           this.velocity.y = 5.2; // Jump step!
           this.onGround = false;
@@ -2100,10 +2197,31 @@ export class Mob {
       }
     }
 
-    // Move
-    this.position.x += this.velocity.x * dt;
+    // Horizontal solid-block collision resolution (prevents clipping through walls/fences)
+    const nextX = this.position.x + this.velocity.x * dt;
+    if (!this.hasSolidCollisionAt(world, nextX, this.position.y, this.position.z)) {
+      this.position.x = nextX;
+    } else {
+      this.velocity.x = 0;
+      if (!this.isHostile) {
+        this.wanderDir.x = -this.wanderDir.x;
+        this.rotationY = Math.atan2(this.wanderDir.x, this.wanderDir.z) + Math.PI;
+      }
+    }
+
+    const nextZ = this.position.z + this.velocity.z * dt;
+    if (!this.hasSolidCollisionAt(world, this.position.x, this.position.y, nextZ)) {
+      this.position.z = nextZ;
+    } else {
+      this.velocity.z = 0;
+      if (!this.isHostile) {
+        this.wanderDir.z = -this.wanderDir.z;
+        this.rotationY = Math.atan2(this.wanderDir.x, this.wanderDir.z) + Math.PI;
+      }
+    }
+
+    // Vertical movement & ground/ceiling collision
     this.position.y += this.velocity.y * dt;
-    this.position.z += this.velocity.z * dt;
 
     // Ground block collision
     const footY = Math.floor(this.position.y);
@@ -2113,7 +2231,7 @@ export class Mob {
       Math.floor(this.position.z)
     );
 
-    if (groundBlock !== Block.AIR && groundBlock !== Block.WATER && BLOCK_DEFS[groundBlock]?.solid) {
+    if (groundBlock !== Block.AIR && groundBlock !== Block.WATER && groundBlock !== Block.LAVA && BLOCK_DEFS[groundBlock]?.solid) {
       this.position.y = footY + 1;
       this.velocity.y = 0;
       this.onGround = true;
@@ -2207,9 +2325,34 @@ export class Mob {
   }
 
   public dispose() {
+    this.isAlive = false;
     this.scene.remove(this.group);
+
+    const disposedGeos = new Set<THREE.BufferGeometry>();
+    this.group.traverse((child) => {
+      if ((child as THREE.Mesh).isMesh) {
+        const mesh = child as THREE.Mesh;
+        if (mesh.geometry && !disposedGeos.has(mesh.geometry)) {
+          disposedGeos.add(mesh.geometry);
+          mesh.geometry.dispose();
+        }
+        if (Array.isArray(mesh.material)) {
+          for (const m of mesh.material) m.dispose();
+        } else if (mesh.material) {
+          mesh.material.dispose();
+        }
+      }
+    });
+
     for (const mat of this.materials) {
       mat.dispose();
     }
+    this.materials = [];
+    this.materialBaseColors.clear();
+
+    for (const tex of this.mobTextures) {
+      tex.dispose();
+    }
+    this.mobTextures = [];
   }
 }

@@ -1,9 +1,15 @@
 import * as THREE from 'three';
-import { Block, BLOCK_DEFS } from './BlockTypes';
-import { Chunk } from './Chunk';
+import { Block, BLOCK_DEFS, TextureIndex } from './BlockTypes';
+import { Chunk, CHUNK_VOLUME, CHUNK_COLUMN_AREA } from './Chunk';
 import { TerrainGenerator } from './TerrainGenerator';
 import { TextureAtlas } from '../textures/TextureAtlas';
 import { FluidSimulator } from './FluidSimulator';
+import { NeighborMeshData } from './ChunkMesher';
+import {
+  ChunkWorkerRequest,
+  ChunkWorkerResponse,
+  WorkerDimension
+} from './ChunkWorker';
 
 export interface RaycastHit {
   hit: boolean;
@@ -13,18 +19,31 @@ export interface RaycastHit {
   distance: number;
 }
 
+export interface SerializedModifiedChunk {
+  dimension: WorkerDimension;
+  cx: number;
+  cz: number;
+  data: Uint8Array;
+  biomes?: Uint8Array;
+}
+
 export class World {
   public scene: THREE.Scene;
   public generator: TerrainGenerator;
   public atlas: TextureAtlas;
   public fluidSimulator: FluidSimulator;
+
   public overworldChunks: Map<string, Chunk> = new Map();
   public netherChunks: Map<string, Chunk> = new Map();
-  public currentDimension: 'overworld' | 'nether' = 'overworld';
+  public endChunks: Map<string, Chunk> = new Map();
+  public currentDimension: WorkerDimension = 'overworld';
   public chunks: Map<string, Chunk> = this.overworldChunks;
   public renderDistance: number = 6;
 
-  // Time-sliced smooth chunk meshing & generation system (eliminates lag spikes)
+  public smoothLighting: boolean = true;
+  public waterShimmer: boolean = true;
+
+  // Time-sliced chunk meshing & generation queues + Web Worker pool
   private lastScanCX: number = 999999;
   private lastScanCZ: number = 999999;
   private chunkScanTimer: number = 0;
@@ -32,64 +51,240 @@ export class World {
   private queuedKeys: Set<string> = new Set();
   private generationQueue: { cx: number; cz: number }[] = [];
   private queuedGenKeys: Set<string> = new Set();
+  private pendingGenKeys: Set<string> = new Set();
+
+  private workers: Worker[] = [];
+  private workerRoundRobin: number = 0;
+  private nextRequestId: number = 1;
+  private pendingGenRequests: Map<number, { dimension: WorkerDimension; cx: number; cz: number }> = new Map();
+  private pendingMeshRequests: Map<number, { dimension: WorkerDimension; cx: number; cz: number; meshVersion: number }> = new Map();
 
   public terrainMaterial: THREE.MeshStandardMaterial;
+  public cutoutMaterial: THREE.MeshStandardMaterial;
   public waterMaterial: THREE.MeshStandardMaterial;
+
   public waterUniforms: {
     uTime: { value: number };
     uShallowColor: { value: THREE.Color };
     uDeepColor: { value: THREE.Color };
     uFresnelColor: { value: THREE.Color };
     uCausticsIntensity: { value: number };
+    uSunDirection: { value: THREE.Vector3 };
+    uSunColor: { value: THREE.Color };
+    uSkyColor: { value: THREE.Color };
+    uSeaLevel: { value: number };
+    uWaterShimmer: { value: number };
   };
+
   public terrainUniforms: {
     uTime: { value: number };
     uCausticsIntensity: { value: number };
+    uSunDirection: { value: THREE.Vector3 };
+    uSunColor: { value: THREE.Color };
+    uSkyColor: { value: THREE.Color };
+    uSunIntensity: { value: number };
+    uSeaLevel: { value: number };
+    uWaterTileRect: { value: THREE.Vector4 };
+    uLavaTileRect: { value: THREE.Vector4 };
+    uPortalTileRect: { value: THREE.Vector4 };
+    uEndPortalTileRect: { value: THREE.Vector4 };
   };
 
-  constructor(scene: THREE.Scene, atlas: TextureAtlas, seed: number = 1337, worldType: 'default' | 'flat' | 'amplified' = 'default') {
+  constructor(
+    scene: THREE.Scene,
+    atlas: TextureAtlas,
+    seed: number = 2026,
+    worldType: 'default' | 'flat' | 'amplified' = 'default'
+  ) {
     this.scene = scene;
     this.atlas = atlas;
     this.generator = new TerrainGenerator(seed, worldType);
     this.fluidSimulator = new FluidSimulator(this);
 
+    const tileRectVec = (index: number) => {
+      const [u0, v0, u1, v1] = TextureAtlas.getUV(index);
+      return new THREE.Vector4(u0, v0, u1 - u0, v1 - v0);
+    };
+
     this.waterUniforms = {
       uTime: { value: 0.0 },
-      uShallowColor: { value: new THREE.Color(0x3eaaf5) }, // crystal azure shallow water
-      uDeepColor: { value: new THREE.Color(0x0c3b88) },    // deep sapphire navy
-      uFresnelColor: { value: new THREE.Color(0xd2edff) },  // glancing sky reflection sheen
-      uCausticsIntensity: { value: 1.0 }
+      uShallowColor: { value: new THREE.Color(0x28d6e8) }, // crystal turquoise shallows
+      uDeepColor: { value: new THREE.Color(0x0b397f) },    // deep sapphire ocean
+      uFresnelColor: { value: new THREE.Color(0xd2edff) },  // glancing sky sheen
+      uCausticsIntensity: { value: 1.0 },
+      uSunDirection: { value: new THREE.Vector3(0.45, 0.85, 0.25).normalize() },
+      uSunColor: { value: new THREE.Color(0xfff5dc) },
+      uSkyColor: { value: new THREE.Color(0x8cb8ff) },
+      uSeaLevel: { value: TerrainGenerator.SEA_LEVEL },
+      uWaterShimmer: { value: 1.0 }
     };
 
     this.terrainUniforms = {
       uTime: { value: 0.0 },
-      uCausticsIntensity: { value: 1.0 }
+      uCausticsIntensity: { value: 1.0 },
+      uSunDirection: { value: new THREE.Vector3(0.45, 0.85, 0.25).normalize() },
+      uSunColor: { value: new THREE.Color(0xfff5dc) },
+      uSkyColor: { value: new THREE.Color(0x8cb8ff) },
+      uSunIntensity: { value: 1.0 },
+      uSeaLevel: { value: TerrainGenerator.SEA_LEVEL },
+      uWaterTileRect: { value: tileRectVec(TextureIndex.WATER) },
+      uLavaTileRect: { value: tileRectVec(TextureIndex.LAVA) },
+      uPortalTileRect: { value: tileRectVec(TextureIndex.PORTAL) },
+      uEndPortalTileRect: { value: tileRectVec(TextureIndex.END_PORTAL) }
     };
 
-    // Opaque and cutout material with vertex colors and pixel filtering
+    // Opaque terrain material with PBR normal/roughness/emissive maps
     this.terrainMaterial = new THREE.MeshStandardMaterial({
       map: this.atlas.texture,
+      normalMap: this.atlas.normalTexture,
+      normalScale: new THREE.Vector2(0.75, 0.75),
+      roughnessMap: this.atlas.roughnessTexture,
+      emissiveMap: this.atlas.emissiveTexture,
+      emissive: new THREE.Color(0xffffff),
+      emissiveIntensity: 1.35,
       vertexColors: true,
-      roughness: 0.9,
-      metalness: 0.05,
+      roughness: 0.88,
+      metalness: 0.04,
       alphaTest: 0.35,
       side: THREE.FrontSide
     });
 
-    // Water translucent material with surface Fresnel and depth-based color modulation
+    // Alpha-cutout material (DoubleSide for crossed plants, leaves, lanterns, torches)
+    this.cutoutMaterial = new THREE.MeshStandardMaterial({
+      map: this.atlas.texture,
+      normalMap: this.atlas.normalTexture,
+      normalScale: new THREE.Vector2(0.55, 0.55),
+      roughnessMap: this.atlas.roughnessTexture,
+      emissiveMap: this.atlas.emissiveTexture,
+      emissive: new THREE.Color(0xffffff),
+      emissiveIntensity: 1.45,
+      vertexColors: true,
+      roughness: 0.86,
+      metalness: 0.02,
+      alphaTest: 0.4,
+      side: THREE.DoubleSide
+    });
+
+    // Translucent water, ice, glass, and portals material
     this.waterMaterial = new THREE.MeshStandardMaterial({
       map: this.atlas.texture,
+      normalMap: this.atlas.normalTexture,
+      normalScale: new THREE.Vector2(0.35, 0.35),
+      emissiveMap: this.atlas.emissiveTexture,
+      emissive: new THREE.Color(0xffffff),
+      emissiveIntensity: 1.15,
       vertexColors: true,
       transparent: true,
-      opacity: 0.65,
-      roughness: 0.12,
-      metalness: 0.18,
+      opacity: 0.72,
+      roughness: 0.08,
+      metalness: 0.22,
       side: THREE.DoubleSide,
       depthWrite: false
     });
 
     this.setupWaterMaterialShader();
-    this.setupTerrainMaterialShader();
+    this.setupTerrainMaterialShader(this.terrainMaterial, 'terrain');
+    this.setupTerrainMaterialShader(this.cutoutMaterial, 'cutout');
+
+    this.initWorkerPool();
+  }
+
+  private initWorkerPool() {
+    if (typeof Worker === 'undefined') return;
+    try {
+      const concurrency = typeof navigator !== 'undefined' && navigator.hardwareConcurrency
+        ? navigator.hardwareConcurrency
+        : 2;
+      const count = Math.max(1, Math.min(3, concurrency));
+      for (let i = 0; i < count; i++) {
+        const w = new Worker(new URL('./ChunkWorker.ts', import.meta.url), { type: 'module' });
+        w.onmessage = (event: MessageEvent<ChunkWorkerResponse>) => this.handleWorkerMessage(event.data);
+        w.onerror = () => {
+          // Graceful fallback: pending requests clear so sync path can recover if needed
+        };
+        this.workers.push(w);
+      }
+    } catch {
+      this.workers = [];
+    }
+  }
+
+  private handleWorkerMessage(msg: ChunkWorkerResponse) {
+    if (msg.type === 'generated') {
+      const meta = this.pendingGenRequests.get(msg.requestId);
+      this.pendingGenRequests.delete(msg.requestId);
+      if (!meta) return;
+
+      const key = this.getChunkKey(meta.cx, meta.cz);
+      this.pendingGenKeys.delete(key);
+
+      const dimMap = this.getChunkMapForDimension(meta.dimension);
+      if (dimMap.has(key)) return;
+
+      const chunk = new Chunk(meta.cx, meta.cz, msg.data, msg.biomes, msg.light);
+      dimMap.set(key, chunk);
+
+      // Re-mesh neighbors in active dimension so seams & AO update cleanly
+      if (meta.dimension === this.currentDimension) {
+        this.enqueueChunkMesh(chunk);
+        const dirs = [[-1, 0], [1, 0], [0, -1], [0, 1]];
+        for (const [dx, dz] of dirs) {
+          const nb = dimMap.get(this.getChunkKey(meta.cx + dx, meta.cz + dz));
+          if (nb && nb.mesh) {
+            nb.isDirty = true;
+            nb.isLightDirty = true;
+            this.enqueueChunkMesh(nb);
+          }
+        }
+      }
+      return;
+    }
+
+    if (msg.type === 'meshed') {
+      const meta = this.pendingMeshRequests.get(msg.requestId);
+      this.pendingMeshRequests.delete(msg.requestId);
+      if (!meta) return;
+
+      const dimMap = this.getChunkMapForDimension(meta.dimension);
+      const chunk = dimMap.get(this.getChunkKey(meta.cx, meta.cz));
+      if (!chunk) return;
+
+      chunk.isMeshing = false;
+
+      // Discard stale worker mesh if a block edit happened while worker was running
+      if (chunk.meshVersion !== meta.meshVersion) {
+        chunk.isDirty = true;
+        this.enqueueChunkMesh(chunk);
+        return;
+      }
+
+      const wasInScene = meta.dimension === this.currentDimension;
+      if (wasInScene) {
+        if (chunk.mesh) this.scene.remove(chunk.mesh);
+        if (chunk.cutoutMesh) this.scene.remove(chunk.cutoutMesh);
+        if (chunk.waterMesh) this.scene.remove(chunk.waterMesh);
+      }
+
+      const { solid, cutout, water } = chunk.applyMeshedBuffers(
+        msg.mesh,
+        this.terrainMaterial,
+        this.cutoutMaterial,
+        this.waterMaterial,
+        msg.light
+      );
+
+      if (wasInScene) {
+        if (solid) this.scene.add(solid);
+        if (cutout) this.scene.add(cutout);
+        if (water) this.scene.add(water);
+      }
+    }
+  }
+
+  private getChunkMapForDimension(dim: WorkerDimension): Map<string, Chunk> {
+    if (dim === 'nether') return this.netherChunks;
+    if (dim === 'end') return this.endChunks;
+    return this.overworldChunks;
   }
 
   private setupWaterMaterialShader() {
@@ -99,19 +294,47 @@ export class World {
       shader.uniforms.uDeepColor = this.waterUniforms.uDeepColor;
       shader.uniforms.uFresnelColor = this.waterUniforms.uFresnelColor;
       shader.uniforms.uCausticsIntensity = this.waterUniforms.uCausticsIntensity;
+      shader.uniforms.uSunDirection = this.waterUniforms.uSunDirection;
+      shader.uniforms.uSunColor = this.waterUniforms.uSunColor;
+      shader.uniforms.uSkyColor = this.waterUniforms.uSkyColor;
+      shader.uniforms.uSeaLevel = this.waterUniforms.uSeaLevel;
+      shader.uniforms.uWaterShimmer = this.waterUniforms.uWaterShimmer;
+      shader.uniforms.uWaterTileRect = this.terrainUniforms.uWaterTileRect;
+      shader.uniforms.uPortalTileRect = this.terrainUniforms.uPortalTileRect;
 
       shader.vertexShader = `
+        attribute vec2 aLight;
+        attribute float aWaterDepth;
+        uniform float uTime;
+        uniform float uSeaLevel;
         varying vec3 vCustomWorldPosition;
         varying vec3 vCustomWorldNormal;
+        varying vec2 vVoxelLight;
+        varying float vWaterDepth;
         ${shader.vertexShader}
-      `.replace(
-        '#include <worldpos_vertex>',
-        `
-        #include <worldpos_vertex>
-        vCustomWorldPosition = (modelMatrix * vec4(transformed, 1.0)).xyz;
-        vCustomWorldNormal = normalize(mat3(modelMatrix) * normal);
-        `
-      );
+      `
+        .replace(
+          '#include <begin_vertex>',
+          `
+          #include <begin_vertex>
+          vVoxelLight = aLight;
+          vWaterDepth = aWaterDepth;
+          // Subtle GPU vertex water surface ripple on top faces
+          if (normal.y > 0.5 && aWaterDepth > 0.001) {
+            float wave1 = sin(position.x * 1.45 + uTime * 2.2) * cos(position.z * 1.35 + uTime * 1.8);
+            float wave2 = sin((position.x - position.z) * 2.4 - uTime * 2.9);
+            transformed.y += (wave1 * 0.028 + wave2 * 0.014);
+          }
+          `
+        )
+        .replace(
+          '#include <worldpos_vertex>',
+          `
+          #include <worldpos_vertex>
+          vCustomWorldPosition = (modelMatrix * vec4(transformed, 1.0)).xyz;
+          vCustomWorldNormal = normalize(mat3(modelMatrix) * normal);
+          `
+        );
 
       shader.fragmentShader = `
         uniform float uTime;
@@ -119,93 +342,383 @@ export class World {
         uniform vec3 uDeepColor;
         uniform vec3 uFresnelColor;
         uniform float uCausticsIntensity;
+        uniform vec3 uSunDirection;
+        uniform vec3 uSunColor;
+        uniform vec3 uSkyColor;
+        uniform float uSeaLevel;
+        uniform float uWaterShimmer;
+        uniform vec4 uWaterTileRect;
+        uniform vec4 uPortalTileRect;
         varying vec3 vCustomWorldPosition;
         varying vec3 vCustomWorldNormal;
+        varying vec2 vVoxelLight;
+        varying float vWaterDepth;
         ${shader.fragmentShader}
-      `.replace(
-        '#include <dithering_fragment>',
-        `
-        #include <dithering_fragment>
+      `
+        .replace(
+          '#include <map_fragment>',
+          `
+          #ifdef USE_MAP
+            vec2 sampleUv = vMapUv;
+            // Animate Water tile UVs smoothly on GPU without CPU uploads
+            bool isWaterTile =
+              sampleUv.x >= uWaterTileRect.x - 0.0005 && sampleUv.x <= uWaterTileRect.x + uWaterTileRect.z + 0.0005 &&
+              sampleUv.y >= uWaterTileRect.y - 0.0005 && sampleUv.y <= uWaterTileRect.y + uWaterTileRect.w + 0.0005;
+            if (isWaterTile && uWaterTileRect.z > 0.001) {
+              vec2 local = (sampleUv - uWaterTileRect.xy) / uWaterTileRect.zw;
+              local = fract(local + vec2(uTime * 0.14, uTime * 0.09 + sin(local.x * 6.2831 + uTime * 1.6) * 0.05));
+              sampleUv = uWaterTileRect.xy + clamp(local, vec2(0.002), vec2(0.998)) * uWaterTileRect.zw;
+            } else {
+              bool isPortalTile =
+                sampleUv.x >= uPortalTileRect.x - 0.0005 && sampleUv.x <= uPortalTileRect.x + uPortalTileRect.z + 0.0005 &&
+                sampleUv.y >= uPortalTileRect.y - 0.0005 && sampleUv.y <= uPortalTileRect.y + uPortalTileRect.w + 0.0005;
+              if (isPortalTile && uPortalTileRect.z > 0.001) {
+                vec2 local = (sampleUv - uPortalTileRect.xy) / uPortalTileRect.zw - 0.5;
+                float ang = uTime * 0.8 + length(local) * 4.0;
+                float c = cos(ang), s = sin(ang);
+                vec2 rot = vec2(c * local.x - s * local.y, s * local.x + c * local.y) + 0.5;
+                sampleUv = uPortalTileRect.xy + clamp(fract(rot), vec2(0.002), vec2(0.998)) * uPortalTileRect.zw;
+              }
+            }
+            vec4 sampledDiffuseColor = texture2D( map, sampleUv );
+            diffuseColor *= sampledDiffuseColor;
+          #endif
+          `
+        )
+        .replace(
+          '#include <dithering_fragment>',
+          `
+          #include <dithering_fragment>
+          if (vWaterDepth > 0.001) {
+            vec3 V = normalize(cameraPosition - vCustomWorldPosition);
+            vec3 N = normalize(vCustomWorldNormal);
 
-        // Water surface fresnel and depth-based color modulation
-        vec3 V = normalize(cameraPosition - vCustomWorldPosition);
-        vec3 N = normalize(vCustomWorldNormal);
+            float waveA = sin(vCustomWorldPosition.x * 2.4 + uTime * 2.5) * cos(vCustomWorldPosition.z * 2.4 + uTime * 2.0);
+            float waveB = cos(vCustomWorldPosition.x * 4.1 - vCustomWorldPosition.z * 3.6 + uTime * 3.2);
+            vec3 waveNormal = normalize(N + vec3(waveA * 0.10, 0.0, waveB * 0.10));
 
-        // Dynamic micro-surface wave ripples
-        float waveA = sin(vCustomWorldPosition.x * 2.5 + uTime * 2.8) * cos(vCustomWorldPosition.z * 2.5 + uTime * 2.2);
-        float waveB = cos(vCustomWorldPosition.x * 4.0 - vCustomWorldPosition.z * 3.5 + uTime * 3.4);
-        vec3 waveNormal = normalize(N + vec3(waveA * 0.08, 0.0, waveB * 0.08));
+            // Fresnel reflection sheen
+            float cosTheta = clamp(dot(V, waveNormal), 0.0, 1.0);
+            float fresnel = pow(1.0 - cosTheta, 3.8);
 
-        // Fresnel reflection factor (grazing angle sheen)
-        float cosTheta = clamp(dot(V, waveNormal), 0.0, 1.0);
-        float fresnel = pow(1.0 - cosTheta, 3.5);
+            // Beer-Lambert depth tint from crystal turquoise shallows to sapphire ocean depth
+            float depthFactor = clamp(vWaterDepth * 1.15 + max(0.0, uSeaLevel - vCustomWorldPosition.y) * 0.08, 0.0, 1.0);
+            vec3 depthWaterCol = mix(uShallowColor, uDeepColor, depthFactor);
 
-        // Depth-based color modulation: transitions from azure shallows to deep sapphire ocean depths
-        float depth = max(0.0, 30.5 - vCustomWorldPosition.y);
-        float depthFactor = clamp(depth / 14.0, 0.0, 1.0);
-        vec3 depthWaterCol = mix(uShallowColor, uDeepColor, depthFactor);
+            // Sun specular glint
+            vec3 H = normalize(normalize(uSunDirection) + V);
+            float sunSpec = pow(max(dot(waveNormal, H), 0.0), 72.0) * max(0.0, uSunDirection.y) * uWaterShimmer;
 
-        // Animated water caustics wave distortion on surface
-        float c1 = sin(vCustomWorldPosition.x * 3.0 + uTime * 2.6) * cos(vCustomWorldPosition.z * 3.0 + uTime * 2.2);
-        float c2 = cos(vCustomWorldPosition.x * 4.5 - vCustomWorldPosition.z * 4.5 - uTime * 3.2);
-        float caustics = pow(clamp((c1 + c2) * 0.5 + 0.5, 0.0, 1.0), 3.0) * uCausticsIntensity;
+            // Animated caustics + subtle shoreline foam
+            float c1 = sin(vCustomWorldPosition.x * 2.9 + uTime * 2.3) * cos(vCustomWorldPosition.z * 2.9 + uTime * 1.9);
+            float c2 = cos(vCustomWorldPosition.x * 4.4 - vCustomWorldPosition.z * 4.2 - uTime * 2.8);
+            float caustics = pow(clamp((c1 + c2) * 0.5 + 0.5, 0.0, 1.0), 3.0) * uCausticsIntensity;
+            float foam = smoothstep(0.28, 0.05, vWaterDepth) * (0.25 + 0.2 * sin(vCustomWorldPosition.x * 5.0 + vCustomWorldPosition.z * 5.0 + uTime * 3.0));
 
-        gl_FragColor.rgb = mix(gl_FragColor.rgb, depthWaterCol, 0.55);
-        gl_FragColor.rgb = mix(gl_FragColor.rgb, uFresnelColor, fresnel * 0.55 + caustics * 0.22);
-        gl_FragColor.a = clamp(gl_FragColor.a + fresnel * 0.26, 0.45, 0.95);
-        `
-      );
+            // Voxel sky/block illumination modulation
+            float skyFade = mix(0.22, 1.0, vVoxelLight.x);
+            vec3 litWater = mix(gl_FragColor.rgb, depthWaterCol * skyFade, 0.62);
+            vec3 skyRefl = mix(uFresnelColor, uSkyColor, 0.45);
+            litWater = mix(litWater, skyRefl, fresnel * (0.45 + 0.2 * uWaterShimmer));
+            litWater += vec3(0.42, 0.85, 0.98) * caustics * 0.18 * skyFade;
+            litWater += uSunColor * sunSpec * 0.85;
+            litWater = mix(litWater, vec3(0.92, 0.97, 1.0), clamp(foam, 0.0, 0.45) * skyFade);
+            litWater += vec3(1.0, 0.58, 0.24) * (vVoxelLight.y * 0.35);
+
+            gl_FragColor.rgb = litWater;
+            gl_FragColor.a = clamp(0.46 + depthFactor * 0.26 + fresnel * 0.26 + foam * 0.2, 0.45, 0.94);
+          }
+          `
+        );
     };
+    this.waterMaterial.needsUpdate = true;
   }
 
-  private setupTerrainMaterialShader() {
-    this.terrainMaterial.onBeforeCompile = (shader) => {
+  private setupTerrainMaterialShader(mat: THREE.MeshStandardMaterial, variant: 'terrain' | 'cutout') {
+    mat.customProgramCacheKey = () => `voxel_pbr_${variant}_v2`;
+    mat.onBeforeCompile = (shader) => {
       shader.uniforms.uTime = this.terrainUniforms.uTime;
       shader.uniforms.uCausticsIntensity = this.terrainUniforms.uCausticsIntensity;
+      shader.uniforms.uSunDirection = this.terrainUniforms.uSunDirection;
+      shader.uniforms.uSunColor = this.terrainUniforms.uSunColor;
+      shader.uniforms.uSkyColor = this.terrainUniforms.uSkyColor;
+      shader.uniforms.uSunIntensity = this.terrainUniforms.uSunIntensity;
+      shader.uniforms.uSeaLevel = this.terrainUniforms.uSeaLevel;
+      shader.uniforms.uLavaTileRect = this.terrainUniforms.uLavaTileRect;
 
       shader.vertexShader = `
         attribute float aFoliage;
+        attribute vec2 aLight;
+        attribute vec4 aTileRect;
         uniform float uTime;
+        varying vec2 vVoxelLight;
+        varying vec4 vTileRect;
+        varying vec2 vTiledUv;
+        varying vec3 vTerrainWorldPos;
         ${shader.vertexShader}
-      `.replace(
-        '#include <begin_vertex>',
-        `
-        #include <begin_vertex>
-        // Gentle organic wind swaying for leaves, flowers, grass, and crops
-        if (aFoliage > 0.5) {
-          float heightFactor = clamp(fract(position.y), 0.15, 1.0);
-          float sway = sin(uTime * 2.2 + position.x * 0.8 + position.z * 0.8) * 0.045 * heightFactor;
-          transformed.x += sway;
-          transformed.z += sway * 0.6;
+      `
+        .replace(
+          '#include <uv_vertex>',
+          `
+          #include <uv_vertex>
+          vVoxelLight = aLight;
+          vTileRect = aTileRect;
+          vTiledUv = uv;
+          if (aTileRect.z > 0.001) {
+            vec2 contAtlasUv = uv * aTileRect.zw;
+            #ifdef USE_MAP
+              vMapUv = contAtlasUv;
+            #endif
+            #ifdef USE_NORMALMAP
+              vNormalMapUv = contAtlasUv;
+            #endif
+            #ifdef USE_ROUGHNESSMAP
+              vRoughnessMapUv = contAtlasUv;
+            #endif
+            #ifdef USE_EMISSIVEMAP
+              vEmissiveMapUv = contAtlasUv;
+            #endif
+          }
+          `
+        )
+        .replace(
+          '#include <begin_vertex>',
+          `
+          #include <begin_vertex>
+          // Gentle organic wind swaying for leaves, flowers, tall grass, and crops
+          if (aFoliage > 0.5) {
+            float heightFactor = clamp(fract(position.y), 0.15, 1.0);
+            float windPhase = uTime * 2.15 + position.x * 0.65 + position.z * 0.55;
+            float sway = (sin(windPhase) * 0.042 + sin(windPhase * 2.3) * 0.012) * heightFactor;
+            transformed.x += sway;
+            transformed.z += sway * 0.65;
+          }
+          `
+        )
+        .replace(
+          '#include <worldpos_vertex>',
+          `
+          #include <worldpos_vertex>
+          vTerrainWorldPos = (modelMatrix * vec4(transformed, 1.0)).xyz;
+          `
+        );
+
+      shader.fragmentShader = `
+        uniform float uTime;
+        uniform float uCausticsIntensity;
+        uniform vec3 uSkyColor;
+        uniform float uSunIntensity;
+        uniform float uSeaLevel;
+        uniform vec4 uLavaTileRect;
+        varying vec2 vVoxelLight;
+        varying vec4 vTileRect;
+        varying vec2 vTiledUv;
+        varying vec3 vTerrainWorldPos;
+
+        vec2 resolveAtlasUv(vec2 baseUv) {
+          if (vTileRect.z > 0.001) {
+            vec2 local = clamp(fract(vTiledUv), vec2(0.0015), vec2(0.9985));
+            return vTileRect.xy + local * vTileRect.zw;
+          }
+          // Animate Lava tile UVs smoothly on GPU
+          if (uLavaTileRect.z > 0.001 &&
+              baseUv.x >= uLavaTileRect.x - 0.0005 && baseUv.x <= uLavaTileRect.x + uLavaTileRect.z + 0.0005 &&
+              baseUv.y >= uLavaTileRect.y - 0.0005 && baseUv.y <= uLavaTileRect.y + uLavaTileRect.w + 0.0005) {
+            vec2 localL = (baseUv - uLavaTileRect.xy) / uLavaTileRect.zw;
+            localL = fract(localL + vec2(sin(localL.y * 6.2831 + uTime * 1.1) * 0.08 + uTime * 0.06, uTime * 0.04));
+            return uLavaTileRect.xy + clamp(localL, vec2(0.002), vec2(0.998)) * uLavaTileRect.zw;
+          }
+          return baseUv;
         }
-        `
-      );
+        ${shader.fragmentShader}
+      `
+        .replace(
+          '#include <map_fragment>',
+          `
+          #ifdef USE_MAP
+            vec2 resolvedMapUv = resolveAtlasUv(vMapUv);
+            #ifdef texture2DGradEXT
+              vec4 sampledDiffuseColor = vTileRect.z > 0.001
+                ? texture2DGradEXT( map, resolvedMapUv, dFdx(vMapUv), dFdy(vMapUv) )
+                : texture2D( map, resolvedMapUv );
+            #else
+              vec4 sampledDiffuseColor = texture2D( map, resolvedMapUv );
+            #endif
+            diffuseColor *= sampledDiffuseColor;
+          #endif
+          `
+        )
+        .replace(
+          '#include <roughnessmap_fragment>',
+          `
+          float roughnessFactor = roughness;
+          #ifdef USE_ROUGHNESSMAP
+            vec2 resolvedRoughUv = resolveAtlasUv(vRoughnessMapUv);
+            #ifdef texture2DGradEXT
+              vec4 texelRoughness = vTileRect.z > 0.001
+                ? texture2DGradEXT( roughnessMap, resolvedRoughUv, dFdx(vRoughnessMapUv), dFdy(vRoughnessMapUv) )
+                : texture2D( roughnessMap, resolvedRoughUv );
+            #else
+              vec4 texelRoughness = texture2D( roughnessMap, resolvedRoughUv );
+            #endif
+            roughnessFactor *= texelRoughness.g;
+          #endif
+          `
+        )
+        .replace(
+          '#include <normal_fragment_maps>',
+          `
+          #ifdef USE_NORMALMAP_OBJECTSPACE
+            normal = texture2D( normalMap, resolveAtlasUv(vNormalMapUv) ).xyz * 2.0 - 1.0;
+            #ifdef FLIP_SIDED
+              normal = - normal;
+            #endif
+            #ifdef DOUBLE_SIDED
+              normal = normal * faceDirection;
+            #endif
+            normal = normalize( normalMatrix * normal );
+          #elif defined( USE_NORMALMAP_TANGENTSPACE )
+            vec2 resolvedNormUv = resolveAtlasUv(vNormalMapUv);
+            #ifdef texture2DGradEXT
+              vec3 mapN = (vTileRect.z > 0.001
+                ? texture2DGradEXT( normalMap, resolvedNormUv, dFdx(vNormalMapUv), dFdy(vNormalMapUv) )
+                : texture2D( normalMap, resolvedNormUv )).xyz * 2.0 - 1.0;
+            #else
+              vec3 mapN = texture2D( normalMap, resolvedNormUv ).xyz * 2.0 - 1.0;
+            #endif
+            mapN.xy *= normalScale;
+            normal = normalize( tbn * mapN );
+          #elif defined( USE_BUMPMAP )
+            normal = perturbNormalArb( - vViewPosition, normal, dHdxy_fwd(), faceDirection );
+          #endif
+          `
+        )
+        .replace(
+          '#include <emissivemap_fragment>',
+          `
+          #ifdef USE_EMISSIVEMAP
+            vec2 resolvedEmissUv = resolveAtlasUv(vEmissiveMapUv);
+            #ifdef texture2DGradEXT
+              vec4 emissiveColor = vTileRect.z > 0.001
+                ? texture2DGradEXT( emissiveMap, resolvedEmissUv, dFdx(vEmissiveMapUv), dFdy(vEmissiveMapUv) )
+                : texture2D( emissiveMap, resolvedEmissUv );
+            #else
+              vec4 emissiveColor = texture2D( emissiveMap, resolvedEmissUv );
+            #endif
+            totalEmissiveRadiance *= emissiveColor.rgb;
+          #endif
+          `
+        )
+        .replace(
+          '#include <lights_fragment_end>',
+          `
+          #include <lights_fragment_end>
+          // Combine Three.js directional sun + shadow map with per-voxel skyLight & warm flickering blockLight
+          bool hasVoxelLight = (vVoxelLight.x + vVoxelLight.y) > 0.001;
+          float skyAtten = hasVoxelLight ? clamp(vVoxelLight.x, 0.04, 1.0) : 1.0;
+          reflectedLight.directDiffuse *= skyAtten;
+          reflectedLight.directSpecular *= skyAtten;
+          reflectedLight.indirectDiffuse *= mix(0.14, 1.0, skyAtten);
+
+          // Add warm flickering torch / lantern / lava / amethyst block light
+          float flicker = 0.94 + 0.06 * sin(uTime * 11.0 + vTerrainWorldPos.x * 2.3 + vTerrainWorldPos.z * 3.1);
+          float blkPower = pow(clamp(vVoxelLight.y, 0.0, 1.0), 1.45) * flicker;
+          vec3 warmBlockLight = vec3(1.0, 0.58, 0.24) * blkPower * 1.15;
+          reflectedLight.indirectDiffuse += diffuseColor.rgb * warmBlockLight;
+
+          // Subtle underwater caustics below SEA_LEVEL on terrain floor
+          if (vTerrainWorldPos.y < uSeaLevel - 0.15 && skyAtten > 0.2 && uCausticsIntensity > 0.01) {
+            float wDepth = clamp(1.0 - (uSeaLevel - vTerrainWorldPos.y) / 18.0, 0.08, 1.0);
+            float c1 = sin(vTerrainWorldPos.x * 1.35 + uTime * 1.2) * cos(vTerrainWorldPos.z * 1.35 + uTime * 0.9);
+            float c2 = cos(vTerrainWorldPos.x * 2.1 - vTerrainWorldPos.z * 1.9 - uTime * 1.4);
+            float caust = pow(clamp((c1 + c2) * 0.5 + 0.5, 0.0, 1.0), 3.0);
+            reflectedLight.indirectDiffuse += diffuseColor.rgb * vec3(0.32, 0.78, 0.98) * caust * wDepth * skyAtten * uSunIntensity * uCausticsIntensity * 0.42;
+          }
+          `
+        );
     };
+    mat.needsUpdate = true;
   }
 
   public setGraphicsPreset(preset: 'retro' | 'fancy' | 'rtx' | 'rtx-ultra') {
     if (preset === 'rtx-ultra') {
       this.waterMaterial.roughness = 0.04;
-      this.waterMaterial.metalness = 0.20;
-      this.waterMaterial.opacity = 0.68;
-      this.terrainMaterial.roughness = 0.82;
+      this.waterMaterial.metalness = 0.24;
+      this.waterMaterial.opacity = 0.74;
+      this.terrainMaterial.roughness = 0.84;
       this.terrainMaterial.metalness = 0.04;
+      this.terrainMaterial.normalScale.set(0.85, 0.85);
+      this.cutoutMaterial.normalScale.set(0.65, 0.65);
     } else if (preset === 'rtx') {
       this.waterMaterial.roughness = 0.08;
-      this.waterMaterial.metalness = 0.12;
-      this.waterMaterial.opacity = 0.64;
+      this.waterMaterial.metalness = 0.18;
+      this.waterMaterial.opacity = 0.72;
       this.terrainMaterial.roughness = 0.88;
-      this.terrainMaterial.metalness = 0.02;
+      this.terrainMaterial.metalness = 0.03;
+      this.terrainMaterial.normalScale.set(0.75, 0.75);
+      this.cutoutMaterial.normalScale.set(0.55, 0.55);
+    } else if (preset === 'fancy') {
+      this.waterMaterial.roughness = 0.14;
+      this.waterMaterial.metalness = 0.08;
+      this.waterMaterial.opacity = 0.68;
+      this.terrainMaterial.roughness = 0.90;
+      this.terrainMaterial.metalness = 0.01;
+      this.terrainMaterial.normalScale.set(0.4, 0.4);
+      this.cutoutMaterial.normalScale.set(0.3, 0.3);
     } else {
-      // Authentic Vanilla: crisp matte textures, clear vibrant water with gentle translucency
-      this.waterMaterial.roughness = 0.22;
+      this.waterMaterial.roughness = 0.24;
       this.waterMaterial.metalness = 0.0;
-      this.waterMaterial.opacity = 0.62;
-      this.terrainMaterial.roughness = 0.94;
+      this.waterMaterial.opacity = 0.64;
+      this.terrainMaterial.roughness = 0.95;
       this.terrainMaterial.metalness = 0.0;
+      this.terrainMaterial.normalScale.set(0.0, 0.0);
+      this.cutoutMaterial.normalScale.set(0.0, 0.0);
     }
     this.waterMaterial.needsUpdate = true;
     this.terrainMaterial.needsUpdate = true;
+    this.cutoutMaterial.needsUpdate = true;
+  }
+
+  public setSmoothLighting(v: boolean) {
+    if (this.smoothLighting === v) return;
+    this.smoothLighting = v;
+    for (const chunk of this.chunks.values()) {
+      chunk.isDirty = true;
+      this.enqueueChunkMesh(chunk);
+    }
+  }
+
+  public setWaterShimmer(v: boolean) {
+    this.waterShimmer = v;
+    this.waterUniforms.uWaterShimmer.value = v ? 1.0 : 0.0;
+    this.waterUniforms.uCausticsIntensity.value = v ? 1.0 : 0.25;
+    this.terrainUniforms.uCausticsIntensity.value = v ? 1.0 : 0.25;
+    if (v) {
+      this.waterMaterial.roughness = 0.08;
+      this.waterMaterial.metalness = 0.22;
+    } else {
+      this.waterMaterial.roughness = 0.65;
+      this.waterMaterial.metalness = 0.0;
+    }
+    this.waterMaterial.needsUpdate = true;
+  }
+
+  public updateShaders(
+    timeSeconds: number,
+    sunDir: THREE.Vector3,
+    sunColor: THREE.Color,
+    skyColor: THREE.Color,
+    sunIntensity: number
+  ) {
+    this.waterUniforms.uTime.value = timeSeconds;
+    this.terrainUniforms.uTime.value = timeSeconds;
+    this.waterUniforms.uSunDirection.value.copy(sunDir).normalize();
+    this.terrainUniforms.uSunDirection.value.copy(sunDir).normalize();
+    this.waterUniforms.uSunColor.value.copy(sunColor);
+    this.terrainUniforms.uSunColor.value.copy(sunColor);
+    this.waterUniforms.uSkyColor.value.copy(skyColor);
+    this.terrainUniforms.uSkyColor.value.copy(skyColor);
+    this.terrainUniforms.uSunIntensity.value = sunIntensity;
   }
 
   public getChunkKey(cx: number, cz: number): string {
@@ -220,11 +733,12 @@ export class World {
     const key = this.getChunkKey(cx, cz);
     let chunk = this.chunks.get(key);
     if (!chunk) {
-      const data = this.generator.generateChunkData(cx, cz);
-      chunk = new Chunk(cx, cz, data);
+      const biomes = new Uint8Array(CHUNK_COLUMN_AREA);
+      const data = this.generator.generateChunkData(cx, cz, biomes);
+      chunk = new Chunk(cx, cz, data, biomes);
+      chunk.computeLighting(this.gatherNeighborLightData(cx, cz), this.hasSkyLight());
       this.chunks.set(key, chunk);
 
-      // Re-mesh any adjacent neighbors that already have meshes so borders merge seamlessly
       const neighbors = [
         this.getChunk(cx - 1, cz),
         this.getChunk(cx + 1, cz),
@@ -234,6 +748,7 @@ export class World {
       for (const neighbor of neighbors) {
         if (neighbor && neighbor.mesh) {
           neighbor.isDirty = true;
+          neighbor.isLightDirty = true;
           this.enqueueChunkMesh(neighbor);
         }
       }
@@ -241,15 +756,37 @@ export class World {
     return chunk;
   }
 
+  private hasSkyLight(): boolean {
+    return this.currentDimension === 'overworld' || this.currentDimension === 'end';
+  }
+
+  private gatherNeighborLightData(cx: number, cz: number): NeighborMeshData {
+    const nx = this.getChunk(cx - 1, cz);
+    const px = this.getChunk(cx + 1, cz);
+    const nz = this.getChunk(cx, cz - 1);
+    const pz = this.getChunk(cx, cz + 1);
+    return {
+      nx: nx?.data,
+      px: px?.data,
+      nz: nz?.data,
+      pz: pz?.data,
+      nxLight: nx?.light,
+      pxLight: px?.light,
+      nzLight: nz?.light,
+      pzLight: pz?.light
+    };
+  }
+
   public worldToChunkCoords(wx: number, wz: number): { cx: number; cz: number; lx: number; lz: number } {
-    const cx = Math.floor(wx / TerrainGenerator.CHUNK_WIDTH);
-    const cz = Math.floor(wz / TerrainGenerator.CHUNK_DEPTH);
-    const lx = ((wx % TerrainGenerator.CHUNK_WIDTH) + TerrainGenerator.CHUNK_WIDTH) % TerrainGenerator.CHUNK_WIDTH;
-    const lz = ((wz % TerrainGenerator.CHUNK_DEPTH) + TerrainGenerator.CHUNK_DEPTH) % TerrainGenerator.CHUNK_DEPTH;
+    const fx = Math.floor(wx);
+    const fz = Math.floor(wz);
+    const cx = Math.floor(fx / TerrainGenerator.CHUNK_WIDTH);
+    const cz = Math.floor(fz / TerrainGenerator.CHUNK_DEPTH);
+    const lx = ((fx % TerrainGenerator.CHUNK_WIDTH) + TerrainGenerator.CHUNK_WIDTH) % TerrainGenerator.CHUNK_WIDTH;
+    const lz = ((fz % TerrainGenerator.CHUNK_DEPTH) + TerrainGenerator.CHUNK_DEPTH) % TerrainGenerator.CHUNK_DEPTH;
     return { cx, cz, lx, lz };
   }
 
-  // Predict border block type deterministically when neighbor chunk is not loaded into memory yet
   public getPredictedBlock(wx: number, wy: number, wz: number): Block {
     if (wy < 0 || wy >= TerrainGenerator.CHUNK_HEIGHT) return Block.AIR;
     if (this.currentDimension !== 'overworld') return Block.AIR;
@@ -261,9 +798,7 @@ export class World {
     }
     if (wy === 0) return Block.BEDROCK;
     const surfaceY = this.generator.getHeight(wx, wz);
-    if (wy <= surfaceY) {
-      return Block.STONE;
-    }
+    if (wy <= surfaceY) return Block.STONE;
     if (surfaceY < TerrainGenerator.SEA_LEVEL && wy <= TerrainGenerator.SEA_LEVEL) {
       return Block.WATER;
     }
@@ -271,11 +806,42 @@ export class World {
   }
 
   public getBlock(wx: number, wy: number, wz: number): Block {
-    if (wy < 0 || wy >= TerrainGenerator.CHUNK_HEIGHT) return Block.AIR;
+    const by = Math.floor(wy);
+    if (by < 0 || by >= TerrainGenerator.CHUNK_HEIGHT) return Block.AIR;
     const { cx, cz, lx, lz } = this.worldToChunkCoords(wx, wz);
     const chunk = this.chunks.get(this.getChunkKey(cx, cz));
-    if (!chunk) return this.getPredictedBlock(wx, wy, wz);
-    return chunk.getBlock(lx, wy, lz);
+    if (!chunk) return this.getPredictedBlock(Math.floor(wx), by, Math.floor(wz));
+    return chunk.getBlock(lx, by, lz);
+  }
+
+  public getLight(wx: number, wy: number, wz: number): { sky: number; block: number } {
+    const by = Math.floor(wy);
+    if (by >= TerrainGenerator.CHUNK_HEIGHT) return { sky: this.hasSkyLight() ? 15 : 0, block: 0 };
+    if (by < 0) return { sky: 0, block: 0 };
+    const { cx, cz, lx, lz } = this.worldToChunkCoords(wx, wz);
+    const chunk = this.chunks.get(this.getChunkKey(cx, cz));
+    if (!chunk) return { sky: this.hasSkyLight() ? 15 : 0, block: 0 };
+    return {
+      sky: chunk.getSkyLight(lx, by, lz),
+      block: chunk.getBlockLight(lx, by, lz)
+    };
+  }
+
+  public getColumnHeight(wx: number, wz: number): number {
+    const fx = Math.floor(wx);
+    const fz = Math.floor(wz);
+    const { cx, cz, lx, lz } = this.worldToChunkCoords(fx, fz);
+    const chunk = this.chunks.get(this.getChunkKey(cx, cz));
+    if (chunk) {
+      for (let y = TerrainGenerator.CHUNK_HEIGHT - 1; y >= 0; y--) {
+        const b = chunk.getBlock(lx, y, lz);
+        if (b !== Block.AIR && BLOCK_DEFS[b]?.solid) {
+          return y;
+        }
+      }
+      return 0;
+    }
+    return this.generator.getHeight(fx, fz);
   }
 
   public enqueueChunkMesh(chunk: Chunk) {
@@ -287,73 +853,163 @@ export class World {
   }
 
   public setBlock(wx: number, wy: number, wz: number, block: Block): boolean {
-    if (wy < 0 || wy >= TerrainGenerator.CHUNK_HEIGHT) return false;
-    const { cx, cz, lx, lz } = this.worldToChunkCoords(wx, wz);
+    const bx = Math.floor(wx);
+    const by = Math.floor(wy);
+    const bz = Math.floor(wz);
+    if (by < 0 || by >= TerrainGenerator.CHUNK_HEIGHT) return false;
+    const { cx, cz, lx, lz } = this.worldToChunkCoords(bx, bz);
     const chunk = this.getOrCreateChunk(cx, cz);
-    chunk.setBlock(lx, wy, lz, block);
-    this.fluidSimulator.onBlockChanged(wx, wy, wz, block);
+    chunk.setBlock(lx, by, lz, block);
+    this.fluidSimulator.onBlockChanged(bx, by, bz, block);
 
-    // If on chunk boundary, mark neighbor chunks dirty and enqueue them smoothly
+    const dirtyNeighbors: Chunk[] = [];
     if (lx === 0) {
-      const neighbor = this.getChunk(cx - 1, cz);
-      if (neighbor) {
-        neighbor.isDirty = true;
-        this.enqueueChunkMesh(neighbor);
-      }
+      const nb = this.getChunk(cx - 1, cz);
+      if (nb) dirtyNeighbors.push(nb);
     }
     if (lx === 15) {
-      const neighbor = this.getChunk(cx + 1, cz);
-      if (neighbor) {
-        neighbor.isDirty = true;
-        this.enqueueChunkMesh(neighbor);
-      }
+      const nb = this.getChunk(cx + 1, cz);
+      if (nb) dirtyNeighbors.push(nb);
     }
     if (lz === 0) {
-      const neighbor = this.getChunk(cx, cz - 1);
-      if (neighbor) {
-        neighbor.isDirty = true;
-        this.enqueueChunkMesh(neighbor);
-      }
+      const nb = this.getChunk(cx, cz - 1);
+      if (nb) dirtyNeighbors.push(nb);
     }
     if (lz === 15) {
-      const neighbor = this.getChunk(cx, cz + 1);
-      if (neighbor) {
-        neighbor.isDirty = true;
-        this.enqueueChunkMesh(neighbor);
-      }
+      const nb = this.getChunk(cx, cz + 1);
+      if (nb) dirtyNeighbors.push(nb);
+    }
+    for (const nb of dirtyNeighbors) {
+      nb.isDirty = true;
+      nb.isLightDirty = true;
+      this.enqueueChunkMesh(nb);
     }
 
-    // Immediately rebuild modified chunk so block action feels instantaneous
+    // Immediate synchronous rebuild for instantaneous player interaction feedback
     this.rebuildChunkMesh(chunk);
+    for (const nb of dirtyNeighbors) {
+      this.rebuildChunkMesh(nb);
+    }
     return true;
   }
 
-  // Initial immediate generation of spawn chunks
   public generateImmediateSpawnArea(centerCX: number = 0, centerCZ: number = 0) {
-    // 1. Generate voxel data for all spawn chunks first
     for (let dx = -1; dx <= 1; dx++) {
       for (let dz = -1; dz <= 1; dz++) {
         this.getOrCreateChunk(centerCX + dx, centerCZ + dz);
       }
     }
-    // 2. Build meshes once all neighbor data is present
     for (let dx = -1; dx <= 1; dx++) {
       for (let dz = -1; dz <= 1; dz++) {
         const chunk = this.getChunk(centerCX + dx, centerCZ + dz);
-        if (chunk && chunk.isDirty) {
+        if (chunk) {
+          chunk.isLightDirty = true;
           this.rebuildChunkMesh(chunk);
         }
       }
     }
   }
 
-  // Update water & terrain shader time
   public update(dt: number) {
     this.waterUniforms.uTime.value += dt;
     this.terrainUniforms.uTime.value += dt;
   }
 
-  // Update chunks around player position with high-performance time-budgeted pipeline
+  private dispatchChunkGenerateWorker(cx: number, cz: number): boolean {
+    if (this.workers.length === 0) return false;
+    const key = this.getChunkKey(cx, cz);
+    if (this.pendingGenKeys.has(key)) return true;
+
+    const worker = this.workers[this.workerRoundRobin % this.workers.length];
+    this.workerRoundRobin++;
+    const requestId = this.nextRequestId++;
+
+    this.pendingGenKeys.add(key);
+    this.pendingGenRequests.set(requestId, {
+      dimension: this.currentDimension,
+      cx,
+      cz
+    });
+
+    const req: ChunkWorkerRequest = {
+      type: 'generate',
+      requestId,
+      cx,
+      cz,
+      seed: this.generator.seed,
+      worldType: this.generator.worldType,
+      dimension: this.currentDimension
+    };
+
+    worker.postMessage(req);
+    return true;
+  }
+
+  private dispatchChunkMeshWorker(chunk: Chunk): boolean {
+    if (this.workers.length === 0 || chunk.isMeshing) return false;
+
+    const worker = this.workers[this.workerRoundRobin % this.workers.length];
+    this.workerRoundRobin++;
+    const requestId = this.nextRequestId++;
+
+    chunk.isMeshing = true;
+    this.pendingMeshRequests.set(requestId, {
+      dimension: this.currentDimension,
+      cx: chunk.chunkX,
+      cz: chunk.chunkZ,
+      meshVersion: chunk.meshVersion
+    });
+
+    // Clone Uint8Arrays so main-thread world arrays stay intact while worker builds meshes zero-copy on its buffers
+    const dataCopy = chunk.data.slice();
+    const lightCopy = chunk.light.slice();
+    const biomesCopy = chunk.biomes.slice();
+
+    const nx = this.getChunk(chunk.chunkX - 1, chunk.chunkZ);
+    const px = this.getChunk(chunk.chunkX + 1, chunk.chunkZ);
+    const nz = this.getChunk(chunk.chunkX, chunk.chunkZ - 1);
+    const pz = this.getChunk(chunk.chunkX, chunk.chunkZ + 1);
+
+    const neighbors: NeighborMeshData = {
+      nx: nx?.data.slice(),
+      px: px?.data.slice(),
+      nz: nz?.data.slice(),
+      pz: pz?.data.slice(),
+      nxLight: nx?.light.slice(),
+      pxLight: px?.light.slice(),
+      nzLight: nz?.light.slice(),
+      pzLight: pz?.light.slice()
+    };
+
+    const transfers: Transferable[] = [dataCopy.buffer, lightCopy.buffer, biomesCopy.buffer];
+    if (neighbors.nx) transfers.push(neighbors.nx.buffer);
+    if (neighbors.px) transfers.push(neighbors.px.buffer);
+    if (neighbors.nz) transfers.push(neighbors.nz.buffer);
+    if (neighbors.pz) transfers.push(neighbors.pz.buffer);
+    if (neighbors.nxLight) transfers.push(neighbors.nxLight.buffer);
+    if (neighbors.pxLight) transfers.push(neighbors.pxLight.buffer);
+    if (neighbors.nzLight) transfers.push(neighbors.nzLight.buffer);
+    if (neighbors.pzLight) transfers.push(neighbors.pzLight.buffer);
+
+    const req: ChunkWorkerRequest = {
+      type: 'mesh',
+      requestId,
+      cx: chunk.chunkX,
+      cz: chunk.chunkZ,
+      meshVersion: chunk.meshVersion,
+      dimension: this.currentDimension,
+      smoothLighting: this.smoothLighting,
+      computeLight: chunk.isLightDirty,
+      data: dataCopy,
+      light: lightCopy,
+      biomes: biomesCopy,
+      neighbors
+    };
+
+    worker.postMessage(req, transfers);
+    return true;
+  }
+
   public updateAroundPlayer(playerX: number, playerZ: number, dt: number = 0.016) {
     this.update(dt);
     this.fluidSimulator.update(dt);
@@ -364,7 +1020,6 @@ export class World {
 
     this.chunkScanTimer -= dt;
 
-    // Scan for new chunks when moving or every 200ms
     if (centerCX !== this.lastScanCX || centerCZ !== this.lastScanCZ || this.chunkScanTimer <= 0) {
       this.lastScanCX = centerCX;
       this.lastScanCZ = centerCZ;
@@ -378,98 +1033,123 @@ export class World {
           const key = this.getChunkKey(cx, cz);
 
           if (!this.chunks.has(key)) {
-            if (!this.queuedGenKeys.has(key)) {
+            if (!this.queuedGenKeys.has(key) && !this.pendingGenKeys.has(key)) {
               this.queuedGenKeys.add(key);
               this.generationQueue.push({ cx, cz });
             }
           } else {
             const chunk = this.chunks.get(key)!;
-            if (chunk.isDirty) {
+            if (chunk.isDirty && !chunk.isMeshing) {
               this.enqueueChunkMesh(chunk);
             }
           }
         }
       }
 
-      // Prioritize generation of chunks closest to the player
       this.generationQueue.sort((a, b) => {
-        const distA = Math.pow(a.cx - centerCX, 2) + Math.pow(a.cz - centerCZ, 2);
-        const distB = Math.pow(b.cx - centerCX, 2) + Math.pow(b.cz - centerCZ, 2);
+        const distA = (a.cx - centerCX) * (a.cx - centerCX) + (a.cz - centerCZ) * (a.cz - centerCZ);
+        const distB = (b.cx - centerCX) * (b.cx - centerCX) + (b.cz - centerCZ) * (b.cz - centerCZ);
         return distA - distB;
       });
 
-      // Unload distant chunks outside render distance + 2.5 buffer
       const unloadDistSq = (r + 2.5) * (r + 2.5);
       for (const [key, chunk] of this.chunks.entries()) {
         const dx = chunk.chunkX - centerCX;
         const dz = chunk.chunkZ - centerCZ;
         if (dx * dx + dz * dz > unloadDistSq) {
           if (chunk.mesh) this.scene.remove(chunk.mesh);
+          if (chunk.cutoutMesh) this.scene.remove(chunk.cutoutMesh);
           if (chunk.waterMesh) this.scene.remove(chunk.waterMesh);
           chunk.dispose();
           this.chunks.delete(key);
           this.queuedKeys.delete(key);
           this.queuedGenKeys.delete(key);
+          this.fluidSimulator.pruneChunk(chunk.chunkX, chunk.chunkZ);
         }
       }
 
-      // Prioritize meshing of chunks closest to the player
       this.meshQueue.sort((a, b) => {
-        const distA = Math.pow(a.chunkX - centerCX, 2) + Math.pow(a.chunkZ - centerCZ, 2);
-        const distB = Math.pow(b.chunkX - centerCX, 2) + Math.pow(b.chunkZ - centerCZ, 2);
+        const distA = (a.chunkX - centerCX) * (a.chunkX - centerCX) + (a.chunkZ - centerCZ) * (a.chunkZ - centerCZ);
+        const distB = (b.chunkX - centerCX) * (b.chunkX - centerCX) + (b.chunkZ - centerCZ) * (b.chunkZ - centerCZ);
         return distA - distB;
       });
     }
 
-    // High-performance time-budgeted processing (guarantees steady 60+ FPS without micro-stutters)
-    const frameStart = performance.now();
-    const maxGenBudgetMs = 1.8; // Max 1.8ms per frame for terrain data generation
-    const maxMeshBudgetMs = 2.2; // Max 2.2ms per frame for chunk mesh construction
+    const useWorkers = this.workers.length > 0;
+    if (useWorkers) {
+      // Async Web Worker pipeline: dispatch up to 4 generations & 4 meshes per frame with zero main-thread stutter
+      let genDispatched = 0;
+      while (this.generationQueue.length > 0 && genDispatched < 4 && this.pendingGenRequests.size < 12) {
+        const next = this.generationQueue.shift();
+        if (!next) break;
+        const key = this.getChunkKey(next.cx, next.cz);
+        this.queuedGenKeys.delete(key);
+        const dx = next.cx - centerCX;
+        const dz = next.cz - centerCZ;
+        if (dx * dx + dz * dz <= (r + 1.5) * (r + 1.5) && !this.chunks.has(key)) {
+          if (this.dispatchChunkGenerateWorker(next.cx, next.cz)) {
+            genDispatched++;
+          }
+        }
+      }
 
-    // 1. Time-budgeted chunk terrain data generation
-    while (this.generationQueue.length > 0 && (performance.now() - frameStart) < maxGenBudgetMs) {
-      const next = this.generationQueue.shift();
-      if (!next) break;
-      const key = this.getChunkKey(next.cx, next.cz);
-      this.queuedGenKeys.delete(key);
+      let meshDispatched = 0;
+      while (this.meshQueue.length > 0 && meshDispatched < 4 && this.pendingMeshRequests.size < 12) {
+        const chunk = this.meshQueue.shift();
+        if (!chunk) break;
+        const key = this.getChunkKey(chunk.chunkX, chunk.chunkZ);
+        this.queuedKeys.delete(key);
+        if (chunk.isDirty && !chunk.isMeshing && this.chunks.has(key)) {
+          if (this.dispatchChunkMeshWorker(chunk)) {
+            meshDispatched++;
+          }
+        }
+      }
+    } else {
+      // Synchronous time-budgeted fallback when Workers are unavailable (e.g. Node tests)
+      const frameStart = performance.now();
+      const maxGenBudgetMs = 2.0;
+      const maxMeshBudgetMs = 2.4;
 
-      // Only generate if still within render range
-      const dx = next.cx - centerCX;
-      const dz = next.cz - centerCZ;
-      if (dx * dx + dz * dz <= (r + 1.5) * (r + 1.5)) {
-        const chunk = this.getOrCreateChunk(next.cx, next.cz);
-        if (chunk.isDirty) {
-          this.enqueueChunkMesh(chunk);
+      while (this.generationQueue.length > 0 && performance.now() - frameStart < maxGenBudgetMs) {
+        const next = this.generationQueue.shift();
+        if (!next) break;
+        const key = this.getChunkKey(next.cx, next.cz);
+        this.queuedGenKeys.delete(key);
+
+        const dx = next.cx - centerCX;
+        const dz = next.cz - centerCZ;
+        if (dx * dx + dz * dz <= (r + 1.5) * (r + 1.5)) {
+          const chunk = this.getOrCreateChunk(next.cx, next.cz);
+          if (chunk.isDirty) {
+            this.enqueueChunkMesh(chunk);
+          }
+        }
+      }
+
+      while (this.meshQueue.length > 0 && performance.now() - frameStart < maxGenBudgetMs + maxMeshBudgetMs) {
+        const chunk = this.meshQueue.shift();
+        if (!chunk) break;
+        const key = this.getChunkKey(chunk.chunkX, chunk.chunkZ);
+        this.queuedKeys.delete(key);
+
+        if (chunk.isDirty && this.chunks.has(key)) {
+          this.rebuildChunkMesh(chunk);
         }
       }
     }
 
-    // 2. Time-budgeted chunk mesh building
-    while (this.meshQueue.length > 0 && (performance.now() - frameStart) < (maxGenBudgetMs + maxMeshBudgetMs)) {
-      const chunk = this.meshQueue.shift();
-      if (!chunk) break;
-      const key = this.getChunkKey(chunk.chunkX, chunk.chunkZ);
-      this.queuedKeys.delete(key);
-
-      if (chunk.isDirty && this.chunks.has(key)) {
-        this.rebuildChunkMesh(chunk);
-      }
-    }
-
-    // Update dynamic torch light pool around player position
     this.updateDynamicTorchLights(playerX, playerZ, dt);
   }
 
-  // Dynamic local torch light pool (max 2 point lights total to maintain solid 60+ FPS)
   private dynamicTorchLights: THREE.PointLight[] = [];
   private torchLightUpdateTimer: number = 0;
 
   private updateDynamicTorchLights(playerX: number, playerZ: number, dt: number) {
     this.torchLightUpdateTimer -= dt;
     if (this.torchLightUpdateTimer > 0) return;
-    this.torchLightUpdateTimer = 0.25; // Update positions 4 times per second
+    this.torchLightUpdateTimer = 0.25;
 
-    // Lazy initialization of 2 pool lights
     if (this.dynamicTorchLights.length === 0) {
       for (let i = 0; i < 2; i++) {
         const light = new THREE.PointLight(0xffaa44, 0.9, 11, 1.6);
@@ -479,11 +1159,10 @@ export class World {
       }
     }
 
-    // Find the 2 closest torches within 14 blocks of player
     const centerCX = Math.floor(playerX / TerrainGenerator.CHUNK_WIDTH);
     const centerCZ = Math.floor(playerZ / TerrainGenerator.CHUNK_DEPTH);
 
-    let nearestTorches: { pos: THREE.Vector3; distSq: number }[] = [];
+    const nearestTorches: { pos: THREE.Vector3; distSq: number }[] = [];
     const maxRadiusSq = 14 * 14;
 
     for (let dx = -1; dx <= 1; dx++) {
@@ -503,7 +1182,6 @@ export class World {
 
     nearestTorches.sort((a, b) => a.distSq - b.distSq);
 
-    // Assign nearest torches to the 2 pool lights
     for (let i = 0; i < this.dynamicTorchLights.length; i++) {
       const light = this.dynamicTorchLights[i];
       if (i < nearestTorches.length) {
@@ -517,15 +1195,21 @@ export class World {
 
   public rebuildChunkMesh(chunk: Chunk) {
     if (chunk.mesh) this.scene.remove(chunk.mesh);
+    if (chunk.cutoutMesh) this.scene.remove(chunk.cutoutMesh);
     if (chunk.waterMesh) this.scene.remove(chunk.waterMesh);
 
-    const { solid, water } = chunk.buildMesh(
+    const neighborData = this.gatherNeighborLightData(chunk.chunkX, chunk.chunkZ);
+    const { solid, cutout, water } = chunk.buildMesh(
       this.terrainMaterial,
       this.waterMaterial,
-      (wx, wy, wz) => this.getBlock(wx, wy, wz)
+      neighborData,
+      this.cutoutMaterial,
+      this.smoothLighting,
+      this.hasSkyLight()
     );
 
     if (solid) this.scene.add(solid);
+    if (cutout) this.scene.add(cutout);
     if (water) this.scene.add(water);
   }
 
@@ -606,30 +1290,48 @@ export class World {
     return noHit;
   }
 
-  // Find surface height at coordinates for safe player spawn
   public getSafeSpawnHeight(worldX: number, worldZ: number): number {
-    const cx = Math.floor(worldX / TerrainGenerator.CHUNK_WIDTH);
-    const cz = Math.floor(worldZ / TerrainGenerator.CHUNK_DEPTH);
+    const fx = Math.floor(worldX);
+    const fz = Math.floor(worldZ);
+    const cx = Math.floor(fx / TerrainGenerator.CHUNK_WIDTH);
+    const cz = Math.floor(fz / TerrainGenerator.CHUNK_DEPTH);
     this.getOrCreateChunk(cx, cz);
 
     for (let y = TerrainGenerator.CHUNK_HEIGHT - 1; y >= 1; y--) {
-      const block = this.getBlock(worldX, y, worldZ);
-      if (block !== Block.AIR && block !== Block.WATER && BLOCK_DEFS[block]?.solid) {
-        return y + 1; // Top surface of the solid block
+      const block = this.getBlock(fx, y, fz);
+      if (block !== Block.AIR && block !== Block.WATER && block !== Block.LAVA && BLOCK_DEFS[block]?.solid) {
+        return y + 1;
       }
     }
-    return 34; // fallback
+    return TerrainGenerator.SEA_LEVEL + 4;
   }
 
-  // Find dry solid ground at or near target coordinates above sea level
   public getSafeSpawnLocation(targetX: number = 0, targetZ: number = 0): { x: number; y: number; z: number } {
     if (this.currentDimension === 'nether') {
-      // Chunk (0, 0) portal pad is at (8, 25, 8)
-      return { x: 7.5, y: 26, z: 7.5 };
+      return { x: 7.5, y: 37, z: 7.5 };
+    }
+    if (this.currentDimension === 'end') {
+      const endY = this.getSafeSpawnHeight(4, 4);
+      return { x: 4.5, y: Math.max(48, endY), z: 4.5 };
     }
 
+    const isOpenDrySpot = (x: number, y: number, z: number): boolean => {
+      if (y <= TerrainGenerator.SEA_LEVEL + 1) return false;
+      const ground = this.getBlock(x, y - 1, z);
+      if (ground === Block.WATER || ground === Block.LAVA || ground === Block.AIR || !BLOCK_DEFS[ground]?.solid) {
+        return false;
+      }
+      // Require clear breathing room at eye level so player never spawns cramped inside sugar cane or cliffs
+      return (
+        this.getBlock(x, y, z) === Block.AIR &&
+        this.getBlock(x, y + 1, z) === Block.AIR &&
+        this.getBlock(x + 1, y + 1, z) === Block.AIR &&
+        this.getBlock(x - 1, y + 1, z) === Block.AIR
+      );
+    };
+
     const initialY = this.getSafeSpawnHeight(targetX, targetZ);
-    if (initialY > TerrainGenerator.SEA_LEVEL) {
+    if (isOpenDrySpot(targetX, initialY, targetZ) && initialY >= TerrainGenerator.SEA_LEVEL + 3) {
       return { x: targetX, y: initialY, z: targetZ };
     }
 
@@ -639,70 +1341,128 @@ export class World {
           const testX = targetX + dx;
           const testZ = targetZ + dz;
           const y = this.getSafeSpawnHeight(testX, testZ);
-          if (y > TerrainGenerator.SEA_LEVEL) {
-            const surfaceBlock = this.getBlock(testX, y - 1, testZ);
-            if (surfaceBlock !== Block.WATER && surfaceBlock !== Block.AIR) {
-              return { x: testX, y, z: testZ };
-            }
+          if (isOpenDrySpot(testX, y, testZ)) {
+            return { x: testX, y, z: testZ };
           }
         }
       }
     }
 
-    return { x: targetX, y: Math.max(initialY, TerrainGenerator.SEA_LEVEL + 1), z: targetZ };
+    return { x: targetX, y: Math.max(initialY, TerrainGenerator.SEA_LEVEL + 2), z: targetZ };
   }
 
-  public switchDimension(dim: 'overworld' | 'nether') {
+  public switchDimension(dim: WorkerDimension) {
     if (this.currentDimension === dim) return;
 
-    // 1. Detach all meshes of current dimension from scene
     for (const chunk of this.chunks.values()) {
       if (chunk.mesh) this.scene.remove(chunk.mesh);
+      if (chunk.cutoutMesh) this.scene.remove(chunk.cutoutMesh);
       if (chunk.waterMesh) this.scene.remove(chunk.waterMesh);
     }
 
-    // 2. Set new active dimension
+    this.meshQueue = [];
+    this.queuedKeys.clear();
+    this.generationQueue = [];
+    this.queuedGenKeys.clear();
+    this.fluidSimulator.clear();
+    this.lastScanCX = 999999;
+    this.lastScanCZ = 999999;
+
     this.currentDimension = dim;
     this.generator.dimension = dim;
-    this.chunks = dim === 'nether' ? this.netherChunks : this.overworldChunks;
+    this.chunks = this.getChunkMapForDimension(dim);
 
-    // 3. Re-attach meshes of target dimension to scene
     for (const chunk of this.chunks.values()) {
       if (chunk.mesh) this.scene.add(chunk.mesh);
+      if (chunk.cutoutMesh) this.scene.add(chunk.cutoutMesh);
       if (chunk.waterMesh) this.scene.add(chunk.waterMesh);
     }
 
-    // 4. Update scene atmosphere
     if (dim === 'nether') {
       this.scene.background = new THREE.Color(0x350808);
-      this.scene.fog = new THREE.FogExp2(0x350808, 0.024);
+      this.scene.fog = new THREE.FogExp2(0x350808, 0.022);
+    } else if (dim === 'end') {
+      this.scene.background = new THREE.Color(0x0b0614);
+      this.scene.fog = new THREE.FogExp2(0x0b0614, 0.014);
     } else {
       this.scene.background = new THREE.Color(0x87ceeb);
       this.scene.fog = new THREE.FogExp2(0x87ceeb, 0.008);
     }
   }
 
+  public exportModifiedChunks(): SerializedModifiedChunk[] {
+    const out: SerializedModifiedChunk[] = [];
+    const collect = (dim: WorkerDimension, map: Map<string, Chunk>) => {
+      for (const chunk of map.values()) {
+        if (chunk.isModified) {
+          out.push({
+            dimension: dim,
+            cx: chunk.chunkX,
+            cz: chunk.chunkZ,
+            data: new Uint8Array(chunk.data),
+            biomes: new Uint8Array(chunk.biomes)
+          });
+        }
+      }
+    };
+    collect('overworld', this.overworldChunks);
+    collect('nether', this.netherChunks);
+    collect('end', this.endChunks);
+    return out;
+  }
+
+  public importModifiedChunks(saved: SerializedModifiedChunk[]) {
+    if (!Array.isArray(saved)) return;
+    for (const entry of saved) {
+      if (!entry || !(entry.data instanceof Uint8Array) || entry.data.length !== CHUNK_VOLUME) continue;
+      const map = this.getChunkMapForDimension(entry.dimension);
+      const key = this.getChunkKey(entry.cx, entry.cz);
+      const biomes = entry.biomes && entry.biomes.length === CHUNK_COLUMN_AREA
+        ? new Uint8Array(entry.biomes)
+        : this.generator.generateChunkBiomes(entry.cx, entry.cz);
+      const chunk = new Chunk(entry.cx, entry.cz, new Uint8Array(entry.data), biomes);
+      chunk.isModified = true;
+      chunk.isDirty = true;
+      chunk.isLightDirty = true;
+      map.set(key, chunk);
+      if (entry.dimension === this.currentDimension) {
+        this.enqueueChunkMesh(chunk);
+      }
+    }
+  }
+
   public dispose() {
-    // Clean up dynamic torch light pool
+    for (const worker of this.workers) {
+      worker.terminate();
+    }
+    this.workers = [];
+    this.pendingGenRequests.clear();
+    this.pendingMeshRequests.clear();
+    this.pendingGenKeys.clear();
+    this.fluidSimulator.clear();
+
     for (const light of this.dynamicTorchLights) {
       this.scene.remove(light);
       light.dispose();
     }
     this.dynamicTorchLights = [];
 
-    for (const chunk of this.overworldChunks.values()) {
-      if (chunk.mesh) this.scene.remove(chunk.mesh);
-      if (chunk.waterMesh) this.scene.remove(chunk.waterMesh);
-      chunk.dispose();
-    }
-    for (const chunk of this.netherChunks.values()) {
-      if (chunk.mesh) this.scene.remove(chunk.mesh);
-      if (chunk.waterMesh) this.scene.remove(chunk.waterMesh);
-      chunk.dispose();
-    }
-    this.overworldChunks.clear();
-    this.netherChunks.clear();
+    const disposeMap = (map: Map<string, Chunk>) => {
+      for (const chunk of map.values()) {
+        if (chunk.mesh) this.scene.remove(chunk.mesh);
+        if (chunk.cutoutMesh) this.scene.remove(chunk.cutoutMesh);
+        if (chunk.waterMesh) this.scene.remove(chunk.waterMesh);
+        chunk.dispose();
+      }
+      map.clear();
+    };
+
+    disposeMap(this.overworldChunks);
+    disposeMap(this.netherChunks);
+    disposeMap(this.endChunks);
+
     this.terrainMaterial.dispose();
+    this.cutoutMaterial.dispose();
     this.waterMaterial.dispose();
   }
 }

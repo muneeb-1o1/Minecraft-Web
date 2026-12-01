@@ -9,64 +9,70 @@ export class WeatherSystem {
   public sounds: SoundManager;
   public currentWeather: WeatherType = 'clear';
 
-  // Rain particle system
-  private rainParticleCount = 2800;
+  // Legacy property alias preserved for public API compatibility
+  public get weatherType(): WeatherType {
+    return this.currentWeather;
+  }
+  public set weatherType(type: WeatherType) {
+    this.setWeather(type);
+  }
+
+  // Wind-slanted rain particle system
+  private rainParticleCount = 2600;
   private rainGeometry: THREE.BufferGeometry;
   private rainMaterial: THREE.PointsMaterial;
   private rainPoints: THREE.Points;
   private rainVelocities: Float32Array;
+  private rainWindOffsets: Float32Array;
+
+  // High-altitude / cold-biome snow flake particle system
+  private snowParticleCount = 900;
+  private snowGeometry: THREE.BufferGeometry;
+  private snowMaterial: THREE.PointsMaterial;
+  private snowPoints: THREE.Points;
+  private snowVelocities: Float32Array;
+  private snowSeeds: Float32Array;
 
   // Weather state & transitions
   public rainIntensity: number = 0.0; // 0 (clear) to 1 (full storm)
   private targetRainIntensity: number = 0.0;
+  private sunAttenuation: number = 1.0; // 1.0 clear down to 0.38 storm
   private thunderTimer: number = 10;
   public lightningIntensity: number = 0.0;
   private lightningFlashTimer: number = 0.0;
-  private lightningMaxDuration: number = 0.32;
-  private originalSunIntensity: number = 1.25;
+  private lightningMaxDuration: number = 0.36;
+  private elapsedSeconds: number = 0;
+  private currentWindX: number = 2.4;
+  private currentWindZ: number = 0.9;
+  private activeTimeouts: Set<ReturnType<typeof setTimeout>> = new Set();
 
   constructor(scene: THREE.Scene, sounds: SoundManager) {
     this.scene = scene;
     this.sounds = sounds;
 
-    // Create rain particles around player
-    const positions = new Float32Array(this.rainParticleCount * 3);
-    this.rainVelocities = new Float32Array(this.rainParticleCount);
-
     const radius = 24;
     const height = 24;
 
+    // 1. Wind-slanted rain particles around player
+    const rainPositions = new Float32Array(this.rainParticleCount * 3);
+    this.rainVelocities = new Float32Array(this.rainParticleCount);
+    this.rainWindOffsets = new Float32Array(this.rainParticleCount);
+
     for (let i = 0; i < this.rainParticleCount; i++) {
-      positions[i * 3 + 0] = (Math.random() - 0.5) * radius * 2;
-      positions[i * 3 + 1] = Math.random() * height;
-      positions[i * 3 + 2] = (Math.random() - 0.5) * radius * 2;
-      this.rainVelocities[i] = 18.0 + Math.random() * 8.0; // Falling speed
+      rainPositions[i * 3 + 0] = (Math.random() - 0.5) * radius * 2;
+      rainPositions[i * 3 + 1] = Math.random() * height;
+      rainPositions[i * 3 + 2] = (Math.random() - 0.5) * radius * 2;
+      this.rainVelocities[i] = 19.0 + Math.random() * 8.0;
+      this.rainWindOffsets[i] = 0.8 + Math.random() * 0.4;
     }
 
     this.rainGeometry = new THREE.BufferGeometry();
-    this.rainGeometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+    this.rainGeometry.setAttribute('position', new THREE.BufferAttribute(rainPositions, 3));
 
-    // Particle sprite (elongated droplet texture)
-    let rainTexture: THREE.CanvasTexture;
-    if (typeof document !== 'undefined') {
-      const canvas = document.createElement('canvas');
-      canvas.width = 16;
-      canvas.height = 32;
-      const ctx = canvas.getContext('2d')!;
-      const grad = ctx.createLinearGradient(8, 0, 8, 32);
-      grad.addColorStop(0, 'rgba(255, 255, 255, 0.0)');
-      grad.addColorStop(0.5, 'rgba(180, 215, 255, 0.6)');
-      grad.addColorStop(1, 'rgba(210, 235, 255, 0.9)');
-      ctx.fillStyle = grad;
-      ctx.fillRect(6, 0, 4, 32);
-      rainTexture = new THREE.CanvasTexture(canvas);
-    } else {
-      rainTexture = new THREE.CanvasTexture({} as HTMLCanvasElement);
-    }
-
+    const rainTexture = this.createRainStreakTexture();
     this.rainMaterial = new THREE.PointsMaterial({
       map: rainTexture,
-      size: 0.65,
+      size: 0.72,
       transparent: true,
       opacity: 0.0,
       depthWrite: false,
@@ -75,7 +81,89 @@ export class WeatherSystem {
 
     this.rainPoints = new THREE.Points(this.rainGeometry, this.rainMaterial);
     this.rainPoints.visible = false;
+    this.rainPoints.frustumCulled = false;
     this.scene.add(this.rainPoints);
+
+    // 2. Cold-biome / high-altitude snow particles
+    const snowPositions = new Float32Array(this.snowParticleCount * 3);
+    this.snowVelocities = new Float32Array(this.snowParticleCount);
+    this.snowSeeds = new Float32Array(this.snowParticleCount);
+
+    for (let i = 0; i < this.snowParticleCount; i++) {
+      snowPositions[i * 3 + 0] = (Math.random() - 0.5) * radius * 2;
+      snowPositions[i * 3 + 1] = Math.random() * height;
+      snowPositions[i * 3 + 2] = (Math.random() - 0.5) * radius * 2;
+      this.snowVelocities[i] = 2.0 + Math.random() * 1.4;
+      this.snowSeeds[i] = Math.random() * Math.PI * 2;
+    }
+
+    this.snowGeometry = new THREE.BufferGeometry();
+    this.snowGeometry.setAttribute('position', new THREE.BufferAttribute(snowPositions, 3));
+
+    const snowTexture = this.createSnowFlakeTexture();
+    this.snowMaterial = new THREE.PointsMaterial({
+      map: snowTexture,
+      size: 0.44,
+      transparent: true,
+      opacity: 0.0,
+      depthWrite: false,
+      blending: THREE.NormalBlending
+    });
+
+    this.snowPoints = new THREE.Points(this.snowGeometry, this.snowMaterial);
+    this.snowPoints.visible = false;
+    this.snowPoints.frustumCulled = false;
+    this.scene.add(this.snowPoints);
+  }
+
+  private createRainStreakTexture(): THREE.CanvasTexture {
+    if (typeof document === 'undefined') {
+      return new THREE.CanvasTexture({} as HTMLCanvasElement);
+    }
+    const canvas = document.createElement('canvas');
+    canvas.width = 24;
+    canvas.height = 48;
+    const ctx = canvas.getContext('2d')!;
+    ctx.clearRect(0, 0, 24, 48);
+
+    // Slanted streak to evoke wind shear
+    ctx.save();
+    ctx.translate(12, 24);
+    ctx.rotate(0.18);
+    const grad = ctx.createLinearGradient(0, -24, 0, 24);
+    grad.addColorStop(0.0, 'rgba(200, 225, 255, 0.0)');
+    grad.addColorStop(0.35, 'rgba(180, 215, 255, 0.55)');
+    grad.addColorStop(0.85, 'rgba(215, 240, 255, 0.92)');
+    grad.addColorStop(1.0, 'rgba(255, 255, 255, 0.0)');
+    ctx.fillStyle = grad;
+    ctx.fillRect(-1.5, -22, 3, 44);
+    ctx.restore();
+
+    const tex = new THREE.CanvasTexture(canvas);
+    tex.magFilter = THREE.LinearFilter;
+    tex.minFilter = THREE.LinearFilter;
+    return tex;
+  }
+
+  private createSnowFlakeTexture(): THREE.CanvasTexture {
+    if (typeof document === 'undefined') {
+      return new THREE.CanvasTexture({} as HTMLCanvasElement);
+    }
+    const canvas = document.createElement('canvas');
+    canvas.width = 16;
+    canvas.height = 16;
+    const ctx = canvas.getContext('2d')!;
+    const grad = ctx.createRadialGradient(8, 8, 1, 8, 8, 8);
+    grad.addColorStop(0.0, 'rgba(255, 255, 255, 1.0)');
+    grad.addColorStop(0.5, 'rgba(235, 246, 255, 0.78)');
+    grad.addColorStop(1.0, 'rgba(220, 240, 255, 0.0)');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, 16, 16);
+
+    const tex = new THREE.CanvasTexture(canvas);
+    tex.magFilter = THREE.LinearFilter;
+    tex.minFilter = THREE.LinearFilter;
+    return tex;
   }
 
   public setWeather(type: WeatherType) {
@@ -94,23 +182,22 @@ export class WeatherSystem {
       this.targetRainIntensity = 1.0;
       this.sounds.startRainSound(1.0);
       this.thunderTimer = 2.5 + Math.random() * 4.0;
-      // Trigger an opening lightning flash to announce the thunderstorm
       this.triggerLightning(true);
     }
   }
 
-  // Trigger an instantaneous flash of brilliant white celestial illumination and thunderclap
   public triggerLightning(forceImmediateThunder: boolean = false) {
     this.lightningFlashTimer = this.lightningMaxDuration;
     this.lightningIntensity = 1.0;
 
-    // Delayed thunder boom based on distance (sharp crackle for close strikes)
     const isClose = forceImmediateThunder || Math.random() < 0.45;
     const delayMs = isClose ? (25 + Math.random() * 60) : (180 + Math.random() * 550);
 
-    setTimeout(() => {
+    const timer = setTimeout(() => {
+      this.activeTimeouts.delete(timer);
       this.sounds.playThunderSound();
     }, delayMs);
+    this.activeTimeouts.add(timer);
   }
 
   public getLightningIntensity(): number {
@@ -121,54 +208,117 @@ export class WeatherSystem {
     return this.lightningIntensity > 0.01;
   }
 
-  public update(dt: number, playerPos: THREE.Vector3, dayNight: DayNightCycle) {
+  /**
+   * Returns light attenuation factor in [0.38, 1.0] so DayNightCycle modulates
+   * sun/ambient illumination smoothly across both daytime and midnight without
+   * overwriting sunLight.intensity directly.
+   */
+  public getSunAttenuation(): number {
+    return this.sunAttenuation;
+  }
+
+  public update(
+    dt: number,
+    playerPos: THREE.Vector3,
+    dayNight: DayNightCycle,
+    isColdOrHighAltitude: boolean = false
+  ) {
+    this.elapsedSeconds += dt;
+
     // Smoothly interpolate rain intensity
-    if (Math.abs(this.rainIntensity - this.targetRainIntensity) > 0.005) {
-      this.rainIntensity = THREE.MathUtils.lerp(this.rainIntensity, this.targetRainIntensity, dt * 1.5);
-      this.rainMaterial.opacity = this.rainIntensity * 0.72;
-      this.sounds.setRainIntensity(this.rainIntensity);
+    if (Math.abs(this.rainIntensity - this.targetRainIntensity) > 0.004) {
+      this.rainIntensity = THREE.MathUtils.lerp(
+        this.rainIntensity,
+        this.targetRainIntensity,
+        Math.min(1.0, dt * 1.6)
+      );
+    } else {
+      this.rainIntensity = this.targetRainIntensity;
     }
 
-    const isRaining = this.rainIntensity > 0.02;
-    this.rainPoints.visible = isRaining;
+    // Store sun attenuation smoothly (1.0 clear -> 0.38 severe thunderstorm)
+    this.sunAttenuation = THREE.MathUtils.clamp(1.0 - this.rainIntensity * 0.62, 0.38, 1.0);
 
-    if (isRaining) {
-      // Center rain volume around player
-      this.rainPoints.position.x = playerPos.x;
-      this.rainPoints.position.z = playerPos.z;
+    // Height-based & storm-intensity rain audio attenuation
+    if (this.rainIntensity > 0.02) {
+      const altitudeMuffle = playerPos.y < 28 ? 0.35 : 1.0;
+      const snowMuffle = isColdOrHighAltitude ? 0.35 : 1.0;
+      this.sounds.setRainIntensity(this.rainIntensity * altitudeMuffle * snowMuffle);
+    } else {
+      this.sounds.setRainIntensity(0.0);
+    }
 
-      // Animate raindrops falling
-      const posAttr = this.rainGeometry.attributes.position as THREE.BufferAttribute;
-      const positions = posAttr.array as Float32Array;
-      const height = 24;
-      const radius = 24;
+    const isPrecipitating = this.rainIntensity > 0.02;
+    const showSnow = isPrecipitating && (isColdOrHighAltitude || playerPos.y >= 78);
+    const showRain = isPrecipitating && !showSnow;
 
-      for (let i = 0; i < this.rainParticleCount; i++) {
-        const idx = i * 3;
-        // Move downward
-        positions[idx + 1] -= this.rainVelocities[i] * dt;
-        // Slight wind shear
-        positions[idx + 0] += 1.5 * dt;
+    this.rainPoints.visible = showRain;
+    this.snowPoints.visible = showSnow;
 
-        // Reset particle if below player
-        if (positions[idx + 1] < -4) {
-          positions[idx + 1] = height;
-          positions[idx + 0] = (Math.random() - 0.5) * radius * 2;
-          positions[idx + 2] = (Math.random() - 0.5) * radius * 2;
+    const radius = 24;
+    const height = 24;
+
+    if (isPrecipitating) {
+      // Dynamic gusting wind shear
+      const windMult = this.currentWeather === 'thunder' ? 1.65 : 1.0;
+      this.currentWindX = (2.6 + Math.sin(this.elapsedSeconds * 0.45) * 1.1) * windMult;
+      this.currentWindZ = (0.8 + Math.cos(this.elapsedSeconds * 0.32) * 0.6) * windMult;
+
+      if (showRain) {
+        this.rainMaterial.opacity = this.rainIntensity * 0.74;
+        this.rainPoints.position.set(playerPos.x, playerPos.y - 4, playerPos.z);
+
+        const posAttr = this.rainGeometry.attributes.position as THREE.BufferAttribute;
+        const positions = posAttr.array as Float32Array;
+
+        for (let i = 0; i < this.rainParticleCount; i++) {
+          const idx = i * 3;
+          const windScale = this.rainWindOffsets[i];
+          positions[idx + 1] -= this.rainVelocities[i] * dt;
+          positions[idx + 0] += this.currentWindX * windScale * dt;
+          positions[idx + 2] += this.currentWindZ * windScale * dt;
+
+          if (positions[idx + 1] < -2) {
+            positions[idx + 1] = height;
+            positions[idx + 0] = (Math.random() - 0.5) * radius * 2;
+            positions[idx + 2] = (Math.random() - 0.5) * radius * 2;
+          } else {
+            if (positions[idx + 0] > radius) positions[idx + 0] -= radius * 2;
+            else if (positions[idx + 0] < -radius) positions[idx + 0] += radius * 2;
+            if (positions[idx + 2] > radius) positions[idx + 2] -= radius * 2;
+            else if (positions[idx + 2] < -radius) positions[idx + 2] += radius * 2;
+          }
         }
+        posAttr.needsUpdate = true;
       }
-      posAttr.needsUpdate = true;
 
-      // Base storm daylight dimming
-      const stormDim = 1.0 - this.rainIntensity * 0.55;
-      dayNight.sunLight.intensity = this.originalSunIntensity * stormDim;
+      if (showSnow) {
+        this.snowMaterial.opacity = this.rainIntensity * 0.85;
+        this.snowPoints.position.set(playerPos.x, playerPos.y - 4, playerPos.z);
+
+        const posAttr = this.snowGeometry.attributes.position as THREE.BufferAttribute;
+        const positions = posAttr.array as Float32Array;
+
+        for (let i = 0; i < this.snowParticleCount; i++) {
+          const idx = i * 3;
+          const phase = this.elapsedSeconds * 1.8 + this.snowSeeds[i];
+          positions[idx + 1] -= this.snowVelocities[i] * dt;
+          positions[idx + 0] += (this.currentWindX * 0.35 + Math.sin(phase) * 0.9) * dt;
+          positions[idx + 2] += (this.currentWindZ * 0.35 + Math.cos(phase * 0.8) * 0.9) * dt;
+
+          if (positions[idx + 1] < -2) {
+            positions[idx + 1] = height;
+            positions[idx + 0] = (Math.random() - 0.5) * radius * 2;
+            positions[idx + 2] = (Math.random() - 0.5) * radius * 2;
+          }
+        }
+        posAttr.needsUpdate = true;
+      }
 
       // Thunderstorm lightning strikes
       if (this.currentWeather === 'thunder') {
         this.thunderTimer -= dt;
-
         if (this.thunderTimer <= 0) {
-          // Trigger dynamic lightning flash across the world
           this.thunderTimer = 6 + Math.random() * 12;
           this.triggerLightning();
         }
@@ -179,13 +329,14 @@ export class WeatherSystem {
         this.lightningFlashTimer -= dt;
         const t = Math.max(0, this.lightningFlashTimer / this.lightningMaxDuration);
 
-        // Realistic multi-stroke lightning flash (initial blinding flash + secondary rebound)
+        // Triple-flicker realistic leader + return stroke + rebound flash
         let flash = 0;
-        if (t > 0.55) {
-          const sub = (t - 0.55) / 0.45;
-          flash = Math.pow(sub, 0.55);
+        if (t > 0.68) {
+          flash = Math.pow((t - 0.68) / 0.32, 0.5);
+        } else if (t > 0.42) {
+          flash = Math.sin(((t - 0.42) / 0.26) * Math.PI) * 0.85;
         } else {
-          flash = Math.sin((t / 0.55) * Math.PI) * 0.78;
+          flash = Math.sin((t / 0.42) * Math.PI) * 0.48;
         }
 
         this.lightningIntensity = Math.max(0, Math.min(1, flash));
@@ -195,9 +346,26 @@ export class WeatherSystem {
         dayNight.setLightningFlash(0.0);
       }
     } else {
-      dayNight.sunLight.intensity = this.originalSunIntensity;
       this.lightningIntensity = 0.0;
       dayNight.setLightningFlash(0.0);
     }
+  }
+
+  public dispose() {
+    for (const timer of this.activeTimeouts) {
+      clearTimeout(timer);
+    }
+    this.activeTimeouts.clear();
+    this.sounds.stopRainSound();
+
+    this.scene.remove(this.rainPoints);
+    this.rainGeometry.dispose();
+    this.rainMaterial.map?.dispose();
+    this.rainMaterial.dispose();
+
+    this.scene.remove(this.snowPoints);
+    this.snowGeometry.dispose();
+    this.snowMaterial.map?.dispose();
+    this.snowMaterial.dispose();
   }
 }

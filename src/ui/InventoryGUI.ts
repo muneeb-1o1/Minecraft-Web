@@ -1,23 +1,25 @@
 import { Player } from '../player/Player';
 import { Inventory, ItemStack } from '../gameplay/Inventory';
-import { CraftingManager } from '../gameplay/Crafting';
+import { CraftingManager, Recipe } from '../gameplay/Crafting';
 import { TextureAtlas } from '../textures/TextureAtlas';
-import { getItemName, ITEM_DEFS, Block, ItemId } from '../world/BlockTypes';
+import { getItemName, getAllCreativeItems, ITEM_DEFS, Block, ItemId } from '../world/BlockTypes';
 import { AdvancementManager } from '../gameplay/Advancements';
+import { DragDropManager } from './DragDropManager';
 
 export class InventoryGUI {
   public player: Player;
   public inventory: Inventory;
   public crafting: CraftingManager;
   public atlas: TextureAtlas;
+  public dragDrop: DragDropManager;
   public advancements?: AdvancementManager;
 
   public isOpen: boolean = false;
   public isTableMode: boolean = false; // true if 3x3, false if 2x2 player inventory
+  private isRecipeBookOpen: boolean = false;
 
   private screenModal: HTMLElement;
   private inventoryWindow: HTMLElement;
-  private draggedItemEl: HTMLElement;
 
   private craftGrid2x2El: HTMLElement;
   private craftOutput2x2El: HTMLElement;
@@ -30,23 +32,35 @@ export class InventoryGUI {
   private mainInventorySlotsEl: HTMLElement;
   private hotbarInventorySlotsEl: HTMLElement;
 
+  private recipeBookBtn: HTMLElement | null;
+  private recipeBookPanel: HTMLElement | null;
+  private recipeBookList: HTMLElement | null;
+
+  private creativeCatalogPanel: HTMLElement | null;
+  private creativeSearchInput: HTMLInputElement | null;
+  private creativeCatalogGrid: HTMLElement | null;
+  private creativeItems: number[] = [];
+
   // Internal state for crafting grid slots
   private craftGrid2x2: (ItemStack | null)[] = new Array(4).fill(null);
   private craftGrid3x3: (ItemStack | null)[] = new Array(9).fill(null);
   private craftOutput: ItemStack | null = null;
 
-  // Floating held item by mouse
-  public draggedStack: ItemStack | null = null;
-
-  constructor(player: Player, inventory: Inventory, crafting: CraftingManager, atlas: TextureAtlas) {
+  constructor(
+    player: Player,
+    inventory: Inventory,
+    crafting: CraftingManager,
+    atlas: TextureAtlas,
+    dragDrop?: DragDropManager
+  ) {
     this.player = player;
     this.inventory = inventory;
     this.crafting = crafting;
     this.atlas = atlas;
+    this.dragDrop = dragDrop ?? new DragDropManager(atlas, player.sounds);
 
     this.screenModal = document.getElementById('inventory-screen')!;
     this.inventoryWindow = document.getElementById('inventory-window')!;
-    this.draggedItemEl = document.getElementById('dragged-item')!;
 
     this.section2x2 = document.getElementById('crafting-2x2-section')!;
     this.section3x3 = document.getElementById('crafting-3x3-section')!;
@@ -59,8 +73,25 @@ export class InventoryGUI {
     this.mainInventorySlotsEl = document.getElementById('main-inventory-slots')!;
     this.hotbarInventorySlotsEl = document.getElementById('hotbar-inventory-slots')!;
 
+    this.recipeBookBtn = document.getElementById('toggle-recipe-book-btn');
+    this.recipeBookPanel = document.getElementById('recipe-book-panel');
+    this.recipeBookList = document.getElementById('recipe-book-list');
+
+    this.creativeCatalogPanel = document.getElementById('creative-catalog-panel');
+    this.creativeSearchInput = document.getElementById('creative-search-input') as HTMLInputElement | null;
+    this.creativeCatalogGrid = document.getElementById('creative-catalog-grid');
+    this.creativeItems = getAllCreativeItems();
+
     this.initElements();
-    this.initMouseFollower();
+  }
+
+  // Keep compatibility getter for any code referencing draggedStack
+  public get draggedStack(): ItemStack | null {
+    return this.dragDrop.heldStack;
+  }
+
+  public set draggedStack(stack: ItemStack | null) {
+    this.dragDrop.heldStack = stack;
   }
 
   private initElements() {
@@ -69,13 +100,39 @@ export class InventoryGUI {
       this.close();
     });
 
+    // Recipe book toggle
+    this.recipeBookBtn?.addEventListener('click', () => {
+      this.isRecipeBookOpen = !this.isRecipeBookOpen;
+      this.player.sounds.playClick();
+      this.updateRecipeBookVisibility();
+      if (this.isRecipeBookOpen) {
+        this.renderRecipeBook();
+      }
+    });
+
+    // Creative search filter
+    this.creativeSearchInput?.addEventListener('input', () => {
+      this.renderCreativeCatalog();
+    });
+
     // Generate 27 main inventory slot elements
     this.mainInventorySlotsEl.innerHTML = '';
     for (let i = 9; i < 36; i++) {
       const slot = document.createElement('div');
       slot.className = 'slot';
       slot.dataset.slotIndex = i.toString();
-      slot.addEventListener('mousedown', (e) => this.handleSlotMouseDown(i, e));
+      slot.addEventListener('mousedown', (e) => {
+        this.dragDrop.handleSlotInteraction(
+          e,
+          () => this.inventory.getSlot(i),
+          (s) => this.inventory.setSlot(i, s),
+          {
+            onShiftClick: (stack) => this.handleInventoryShiftClick(i, stack)
+          }
+        );
+        this.render();
+      });
+      this.dragDrop.bindTooltip(slot, () => this.inventory.getSlot(i));
       this.mainInventorySlotsEl.appendChild(slot);
     }
 
@@ -85,45 +142,140 @@ export class InventoryGUI {
       const slot = document.createElement('div');
       slot.className = 'slot';
       slot.dataset.slotIndex = i.toString();
-      slot.addEventListener('mousedown', (e) => this.handleSlotMouseDown(i, e));
+      slot.addEventListener('mousedown', (e) => {
+        this.dragDrop.handleSlotInteraction(
+          e,
+          () => this.inventory.getSlot(i),
+          (s) => this.inventory.setSlot(i, s),
+          {
+            onShiftClick: (stack) => this.handleInventoryShiftClick(i, stack)
+          }
+        );
+        this.render();
+      });
+      this.dragDrop.bindTooltip(slot, () => this.inventory.getSlot(i));
       this.hotbarInventorySlotsEl.appendChild(slot);
     }
 
     // 2x2 Crafting slots
     const slots2x2 = this.craftGrid2x2El.querySelectorAll('.craft-slot');
     slots2x2.forEach((el, idx) => {
-      el.addEventListener('mousedown', (e) => this.handleCraftSlotMouseDown(idx, 2, e as MouseEvent));
+      const slotEl = el as HTMLElement;
+      slotEl.addEventListener('mousedown', (e) => {
+        this.dragDrop.handleSlotInteraction(
+          e as MouseEvent,
+          () => this.craftGrid2x2[idx],
+          (s) => {
+            this.craftGrid2x2[idx] = s;
+          },
+          {
+            onShiftClick: (stack) => this.moveStackToInventory(stack, () => {
+              this.craftGrid2x2[idx] = null;
+            })
+          }
+        );
+        this.updateCraftingOutput(2);
+        this.render();
+      });
+      this.dragDrop.bindTooltip(slotEl, () => this.craftGrid2x2[idx]);
     });
 
-    this.craftOutput2x2El.addEventListener('mousedown', (e) => this.handleCraftOutputMouseDown(2, e));
+    this.craftOutput2x2El.addEventListener('mousedown', (e) => {
+      this.dragDrop.handleSlotInteraction(
+        e,
+        () => (!this.isTableMode ? this.craftOutput : null),
+        () => {},
+        {
+          readOnly: true,
+          onPickup: (picked) => {
+            this.crafting.consume(this.craftGrid2x2);
+            this.awardCraftAdvancements(picked.id);
+            this.updateCraftingOutput(2);
+          },
+          onShiftClick: () => this.handleCraftOutputShiftClick(2)
+        }
+      );
+      this.render();
+    });
+    this.dragDrop.bindTooltip(this.craftOutput2x2El, () => (!this.isTableMode ? this.craftOutput : null));
 
     // 3x3 Crafting slots
     const slots3x3 = this.craftGrid3x3El.querySelectorAll('.craft-slot');
     slots3x3.forEach((el, idx) => {
-      el.addEventListener('mousedown', (e) => this.handleCraftSlotMouseDown(idx, 3, e as MouseEvent));
+      const slotEl = el as HTMLElement;
+      slotEl.addEventListener('mousedown', (e) => {
+        this.dragDrop.handleSlotInteraction(
+          e as MouseEvent,
+          () => this.craftGrid3x3[idx],
+          (s) => {
+            this.craftGrid3x3[idx] = s;
+          },
+          {
+            onShiftClick: (stack) => this.moveStackToInventory(stack, () => {
+              this.craftGrid3x3[idx] = null;
+            })
+          }
+        );
+        this.updateCraftingOutput(3);
+        this.render();
+      });
+      this.dragDrop.bindTooltip(slotEl, () => this.craftGrid3x3[idx]);
     });
 
-    this.craftOutput3x3El.addEventListener('mousedown', (e) => this.handleCraftOutputMouseDown(3, e));
+    this.craftOutput3x3El.addEventListener('mousedown', (e) => {
+      this.dragDrop.handleSlotInteraction(
+        e,
+        () => (this.isTableMode ? this.craftOutput : null),
+        () => {},
+        {
+          readOnly: true,
+          onPickup: (picked) => {
+            this.crafting.consume(this.craftGrid3x3);
+            this.awardCraftAdvancements(picked.id);
+            this.updateCraftingOutput(3);
+          },
+          onShiftClick: () => this.handleCraftOutputShiftClick(3)
+        }
+      );
+      this.render();
+    });
+    this.dragDrop.bindTooltip(this.craftOutput3x3El, () => (this.isTableMode ? this.craftOutput : null));
 
     // Armor slots in player view
+    const slotTypes: ('helmet' | 'chestplate' | 'leggings' | 'boots')[] = ['helmet', 'chestplate', 'leggings', 'boots'];
     const armorEls = document.querySelectorAll('.armor-slot');
     armorEls.forEach((el, idx) => {
-      el.addEventListener('mousedown', (e) => this.handleArmorSlotMouseDown(idx, e as MouseEvent));
-    });
-  }
-
-  private initMouseFollower() {
-    window.addEventListener('mousemove', (e) => {
-      if (this.isOpen && this.draggedStack) {
-        this.draggedItemEl.style.left = `${e.clientX}px`;
-        this.draggedItemEl.style.top = `${e.clientY}px`;
-      }
+      const slotEl = el as HTMLElement;
+      const requiredType = slotTypes[idx];
+      slotEl.addEventListener('mousedown', (e) => {
+        const hadArmor = this.inventory.getArmorSlot(idx);
+        this.dragDrop.handleSlotInteraction(
+          e as MouseEvent,
+          () => this.inventory.getArmorSlot(idx),
+          (s) => {
+            this.inventory.setArmorSlot(idx, s ? { ...this.dragDrop.cloneStack(s), count: 1 } : null);
+          },
+          {
+            filter: (s) => ITEM_DEFS[s.id]?.armorSlot === requiredType,
+            onShiftClick: (stack) => this.moveStackToInventory(stack, () => {
+              this.inventory.setArmorSlot(idx, null);
+            })
+          }
+        );
+        const nowArmor = this.inventory.getArmorSlot(idx);
+        if (!hadArmor && nowArmor) {
+          this.player.sounds.playArmorEquip();
+        }
+        this.render();
+      });
+      this.dragDrop.bindTooltip(slotEl, () => this.inventory.getArmorSlot(idx));
     });
   }
 
   public open(isTable: boolean = false) {
     this.isOpen = true;
     this.isTableMode = isTable;
+    this.dragDrop.setContainerOpen(true);
     this.player.controls.unlockPointer();
     this.screenModal.classList.remove('hidden');
 
@@ -137,32 +289,27 @@ export class InventoryGUI {
       this.section3x3.classList.add('hidden');
     }
 
+    this.updateCraftingOutput(this.isTableMode ? 3 : 2);
+    this.updateRecipeBookVisibility();
+    this.updateCreativeCatalogVisibility();
     this.render();
   }
 
   public close() {
     if (!this.isOpen) return;
     this.isOpen = false;
+    this.dragDrop.setContainerOpen(false);
     this.screenModal.classList.add('hidden');
 
-    // Return any items in crafting grid to inventory
-    const activeGrid = this.isTableMode ? this.craftGrid3x3 : this.craftGrid2x2;
-    for (let i = 0; i < activeGrid.length; i++) {
-      const item = activeGrid[i];
-      if (item) {
-        this.inventory.addItem(item.id, item.count);
-        activeGrid[i] = null;
-      }
-    }
+    // Return any items in crafting grids to inventory preserving metadata
+    this.returnGridToInventory(this.craftGrid2x2);
+    this.returnGridToInventory(this.craftGrid3x3);
+    this.craftOutput = null;
 
-    // Return dragged stack
-    if (this.draggedStack) {
-      this.inventory.addItem(this.draggedStack.id, this.draggedStack.count);
-      this.draggedStack = null;
-      this.updateDraggedPreview();
-    }
+    // Return held stack preserving metadata
+    this.dragDrop.returnHeldToInventory(this.inventory);
+    this.dragDrop.hideTooltip();
 
-    this.hideTooltip();
     this.player.controls.lockPointer();
   }
 
@@ -171,230 +318,150 @@ export class InventoryGUI {
     else this.open(isTable);
   }
 
-  private handleSlotMouseDown(slotIndex: number, e: MouseEvent) {
-    e.preventDefault();
-    this.player.sounds.playClick();
-    const currentSlot = this.inventory.getSlot(slotIndex);
+  private returnGridToInventory(grid: (ItemStack | null)[]) {
+    for (let i = 0; i < grid.length; i++) {
+      const item = grid[i];
+      if (item) {
+        this.inventory.addItem(
+          item.id,
+          item.count,
+          item.durability,
+          item.maxDurability,
+          item.enchantments
+        );
+        grid[i] = null;
+      }
+    }
+  }
 
-    // Shift-click quick inventory move & auto-equip
-    if (e.shiftKey && currentSlot) {
-      if (slotIndex < 9) {
-        // Hotbar -> Main inventory (9 to 35)
-        for (let target = 9; target < 36; target++) {
-          if (!this.inventory.getSlot(target)) {
-            this.inventory.setSlot(target, currentSlot);
+  private moveStackToInventory(stack: ItemStack, clearSource: () => void): boolean {
+    const added = this.inventory.addItem(
+      stack.id,
+      stack.count,
+      stack.durability,
+      stack.maxDurability,
+      stack.enchantments
+    );
+    if (added) {
+      clearSource();
+      return true;
+    }
+    return false;
+  }
+
+  private handleInventoryShiftClick(slotIndex: number, currentSlot: ItemStack): boolean {
+    const def = ITEM_DEFS[currentSlot.id];
+
+    // If armor piece in main or hotbar, try equipping to empty armor slot first
+    if (def?.armorSlot) {
+      const armorSlotMap: Record<string, number> = {
+        helmet: 0,
+        chestplate: 1,
+        leggings: 2,
+        boots: 3
+      };
+      const armorIdx = armorSlotMap[def.armorSlot];
+      if (armorIdx !== undefined) {
+        const currentArmor = this.inventory.getArmorSlot(armorIdx);
+        if (!currentArmor) {
+          this.inventory.setArmorSlot(armorIdx, { ...currentSlot, count: 1 });
+          if (currentSlot.count > 1) {
+            this.inventory.setSlot(slotIndex, { ...currentSlot, count: currentSlot.count - 1 });
+          } else {
             this.inventory.setSlot(slotIndex, null);
-            this.render();
-            return;
           }
-        }
-      } else {
-        // Main inventory -> Check if armor piece first
-        const def = ITEM_DEFS[currentSlot.id];
-        if (def?.armorSlot) {
-          const replaced = this.inventory.equipArmor(currentSlot);
-          this.inventory.setSlot(slotIndex, replaced);
           this.player.sounds.playArmorEquip();
-          this.render();
-          return;
-        }
-        // Main inventory -> Hotbar (0 to 8)
-        for (let target = 0; target < 9; target++) {
-          if (!this.inventory.getSlot(target)) {
-            this.inventory.setSlot(target, currentSlot);
-            this.inventory.setSlot(slotIndex, null);
-            this.render();
-            return;
-          }
-        }
-      }
-      return;
-    }
-
-    if (e.button === 0) {
-      // Left click
-      if (!this.draggedStack) {
-        // Pick up stack
-        if (currentSlot) {
-          this.draggedStack = { ...currentSlot };
-          this.inventory.setSlot(slotIndex, null);
-        }
-      } else {
-        // Place stack
-        if (!currentSlot) {
-          this.inventory.setSlot(slotIndex, this.draggedStack);
-          this.draggedStack = null;
-        } else if (currentSlot.id === this.draggedStack.id) {
-          const max = ITEM_DEFS[currentSlot.id]?.maxStack || 64;
-          const transfer = Math.min(this.draggedStack.count, max - currentSlot.count);
-          currentSlot.count += transfer;
-          this.draggedStack.count -= transfer;
-          if (this.draggedStack.count <= 0) {
-            this.draggedStack = null;
-          }
-          this.inventory.setSlot(slotIndex, currentSlot);
-        } else {
-          // Swap
-          const tmp = { ...currentSlot };
-          this.inventory.setSlot(slotIndex, this.draggedStack);
-          this.draggedStack = tmp;
-        }
-      }
-    } else if (e.button === 2) {
-      // Right click
-      if (!this.draggedStack) {
-        // Split stack in half
-        if (currentSlot) {
-          const half = Math.ceil(currentSlot.count / 2);
-          const remainder = currentSlot.count - half;
-          this.draggedStack = { id: currentSlot.id, count: half };
-          this.inventory.setSlot(slotIndex, remainder > 0 ? { id: currentSlot.id, count: remainder } : null);
-        }
-      } else {
-        // Drop 1 item into slot
-        if (!currentSlot) {
-          this.inventory.setSlot(slotIndex, { id: this.draggedStack.id, count: 1 });
-          this.draggedStack.count--;
-          if (this.draggedStack.count <= 0) this.draggedStack = null;
-        } else if (currentSlot.id === this.draggedStack.id) {
-          const max = ITEM_DEFS[currentSlot.id]?.maxStack || 64;
-          if (currentSlot.count < max) {
-            currentSlot.count++;
-            this.draggedStack.count--;
-            if (this.draggedStack.count <= 0) this.draggedStack = null;
-            this.inventory.setSlot(slotIndex, currentSlot);
-          }
+          return true;
         }
       }
     }
 
-    this.render();
+    const targetRangeStart = slotIndex < 9 ? 9 : 0;
+    const targetRangeEnd = slotIndex < 9 ? 36 : 9;
+    const maxStack = def?.maxStack || 64;
+    let remaining = currentSlot.count;
+
+    // 1. Merge into existing matching stacks (only if non-tool and unenchanted)
+    if (maxStack > 1 && currentSlot.durability === undefined && (!currentSlot.enchantments || currentSlot.enchantments.length === 0)) {
+      for (let target = targetRangeStart; target < targetRangeEnd && remaining > 0; target++) {
+        const existing = this.inventory.getSlot(target);
+        if (
+          existing &&
+          existing.id === currentSlot.id &&
+          existing.count < maxStack &&
+          existing.durability === undefined &&
+          (!existing.enchantments || existing.enchantments.length === 0)
+        ) {
+          const transfer = Math.min(remaining, maxStack - existing.count);
+          this.inventory.setSlot(target, { ...existing, count: existing.count + transfer });
+          remaining -= transfer;
+        }
+      }
+    }
+
+    // 2. Move into empty slots
+    if (remaining > 0) {
+      for (let target = targetRangeStart; target < targetRangeEnd; target++) {
+        if (!this.inventory.getSlot(target)) {
+          this.inventory.setSlot(target, { ...currentSlot, count: remaining });
+          remaining = 0;
+          break;
+        }
+      }
+    }
+
+    if (remaining === 0) {
+      this.inventory.setSlot(slotIndex, null);
+      return true;
+    } else if (remaining < currentSlot.count) {
+      this.inventory.setSlot(slotIndex, { ...currentSlot, count: remaining });
+      return true;
+    }
+    return false;
   }
 
-  private handleCraftSlotMouseDown(idx: number, size: 2 | 3, e: MouseEvent) {
-    e.preventDefault();
-    this.player.sounds.playClick();
+  private handleCraftOutputShiftClick(size: 2 | 3): boolean {
     const grid = size === 2 ? this.craftGrid2x2 : this.craftGrid3x3;
-    const current = grid[idx];
-
-    if (e.button === 0) {
-      if (!this.draggedStack) {
-        if (current) {
-          this.draggedStack = { ...current };
-          grid[idx] = null;
-        }
-      } else {
-        if (!current) {
-          grid[idx] = this.draggedStack;
-          this.draggedStack = null;
-        } else if (current.id === this.draggedStack.id) {
-          const max = ITEM_DEFS[current.id]?.maxStack || 64;
-          const transfer = Math.min(this.draggedStack.count, max - current.count);
-          current.count += transfer;
-          this.draggedStack.count -= transfer;
-          if (this.draggedStack.count <= 0) this.draggedStack = null;
-        } else {
-          const tmp = { ...current };
-          grid[idx] = this.draggedStack;
-          this.draggedStack = tmp;
-        }
-      }
-    } else if (e.button === 2) {
-      // Right click place 1
-      if (this.draggedStack) {
-        if (!current) {
-          grid[idx] = { id: this.draggedStack.id, count: 1 };
-          this.draggedStack.count--;
-          if (this.draggedStack.count <= 0) this.draggedStack = null;
-        } else if (current.id === this.draggedStack.id) {
-          const max = ITEM_DEFS[current.id]?.maxStack || 64;
-          if (current.count < max) {
-            current.count++;
-            this.draggedStack.count--;
-            if (this.draggedStack.count <= 0) this.draggedStack = null;
-          }
-        }
-      } else if (current) {
-        const half = Math.ceil(current.count / 2);
-        this.draggedStack = { id: current.id, count: half };
-        current.count -= half;
-        if (current.count <= 0) grid[idx] = null;
-      }
+    let craftedAny = false;
+    while (this.craftOutput) {
+      const curOut = this.craftOutput;
+      const added = this.inventory.addItem(
+        curOut.id,
+        curOut.count,
+        curOut.durability,
+        curOut.maxDurability,
+        curOut.enchantments
+      );
+      if (!added) break;
+      craftedAny = true;
+      this.crafting.consume(grid);
+      this.awardCraftAdvancements(curOut.id);
+      this.updateCraftingOutput(size);
     }
-
-    this.updateCraftingOutput(size);
-    this.render();
+    if (craftedAny) {
+      this.player.sounds.playPop();
+    }
+    return craftedAny;
   }
 
-  private handleCraftOutputMouseDown(size: 2 | 3, e: MouseEvent) {
-    if (!this.craftOutput) return;
-    e.preventDefault();
-
-    const output = this.craftOutput;
-    const max = ITEM_DEFS[output.id]?.maxStack || 64;
-
-    if (!this.draggedStack) {
-      this.draggedStack = { ...output };
-      const grid = size === 2 ? this.craftGrid2x2 : this.craftGrid3x3;
-      this.crafting.consume(grid);
-      this.player.sounds.playPop();
-    } else if (this.draggedStack.id === output.id && this.draggedStack.count + output.count <= max) {
-      this.draggedStack.count += output.count;
-      const grid = size === 2 ? this.craftGrid2x2 : this.craftGrid3x3;
-      this.crafting.consume(grid);
-      this.player.sounds.playPop();
-    }
-
-    // Advancements triggers on crafting
-    if (output.id === Block.CRAFTING_TABLE) {
+  private awardCraftAdvancements(itemId: number) {
+    if (itemId === Block.CRAFTING_TABLE) {
       this.advancements?.award('benchmarking');
     } else if (
-      output.id === ItemId.WOODEN_PICKAXE ||
-      output.id === ItemId.STONE_PICKAXE ||
-      output.id === ItemId.IRON_PICKAXE ||
-      output.id === ItemId.DIAMOND_PICKAXE
+      itemId === ItemId.WOODEN_PICKAXE ||
+      itemId === ItemId.STONE_PICKAXE ||
+      itemId === ItemId.IRON_PICKAXE ||
+      itemId === ItemId.DIAMOND_PICKAXE
     ) {
       this.advancements?.award('time_to_mine');
     } else if (
-      output.id === ItemId.WOODEN_SWORD ||
-      output.id === ItemId.STONE_SWORD ||
-      output.id === ItemId.IRON_SWORD ||
-      output.id === ItemId.DIAMOND_SWORD
+      itemId === ItemId.WOODEN_SWORD ||
+      itemId === ItemId.STONE_SWORD ||
+      itemId === ItemId.IRON_SWORD ||
+      itemId === ItemId.DIAMOND_SWORD
     ) {
       this.advancements?.award('time_to_strike');
     }
-
-    this.updateCraftingOutput(size);
-    this.render();
-  }
-
-  private handleArmorSlotMouseDown(slotIdx: number, e: MouseEvent) {
-    e.preventDefault();
-    const slotTypes: ('helmet' | 'chestplate' | 'leggings' | 'boots')[] = ['helmet', 'chestplate', 'leggings', 'boots'];
-    const requiredType = slotTypes[slotIdx];
-    const current = this.inventory.getArmorSlot(slotIdx);
-
-    if (this.draggedStack) {
-      const itemDef = ITEM_DEFS[this.draggedStack.id];
-      if (itemDef?.armorSlot === requiredType) {
-        // Equip dragged armor
-        const toEquip = { ...this.draggedStack, count: 1 };
-        if (this.draggedStack.count > 1) {
-          this.draggedStack.count--;
-        } else {
-          this.draggedStack = current ? { ...current } : null;
-        }
-        this.inventory.setArmorSlot(slotIdx, toEquip);
-        this.player.sounds.playArmorEquip();
-      }
-    } else if (current) {
-      // Pick up equipped armor
-      this.draggedStack = { ...current };
-      this.inventory.setArmorSlot(slotIdx, null);
-      this.player.sounds.playClick();
-    }
-
-    this.render();
   }
 
   private updateCraftingOutput(size: 2 | 3) {
@@ -402,156 +469,239 @@ export class InventoryGUI {
     this.craftOutput = this.crafting.evaluate(grid, size);
   }
 
+  private updateRecipeBookVisibility() {
+    if (!this.recipeBookPanel) return;
+    if (this.isRecipeBookOpen) {
+      this.recipeBookPanel.classList.remove('hidden');
+    } else {
+      this.recipeBookPanel.classList.add('hidden');
+    }
+  }
+
+  private renderRecipeBook() {
+    if (!this.recipeBookList) return;
+    this.recipeBookList.innerHTML = '';
+
+    const gridSize = this.isTableMode ? 3 : 2;
+    const maxSlots = gridSize * gridSize;
+    const recipes = this.crafting.getAllRecipes();
+
+    const eligible = recipes
+      .filter((recipe) => {
+        if (recipe.shapeless) {
+          const ingredientCount = recipe.pattern.filter((id) => id !== null).length;
+          return ingredientCount <= maxSlots;
+        }
+        return recipe.width <= gridSize && recipe.height <= gridSize;
+      })
+      .map((recipe) => ({
+        recipe,
+        craftable: this.crafting.canCraftRecipe(recipe, this.inventory)
+      }))
+      .sort((a, b) => Number(b.craftable) - Number(a.craftable));
+
+    for (const { recipe, craftable } of eligible) {
+      const itemEl = document.createElement('div');
+      itemEl.className = `recipe-book-item ${craftable ? 'craftable' : 'uncraftable'}`;
+      const outputName = getItemName(recipe.output.id);
+      itemEl.title = `${outputName} (${recipe.output.count}x)${craftable ? ' — Click to fill grid' : ' — Missing ingredients'}`;
+      if (!craftable) {
+        itemEl.style.opacity = '0.55';
+      }
+
+      const icon = document.createElement('img');
+      icon.className = 'slot-icon';
+      icon.src = this.atlas.getItemIconDataUrl(recipe.output.id);
+      icon.alt = outputName;
+      itemEl.appendChild(icon);
+
+      const label = document.createElement('span');
+      label.textContent =
+        recipe.output.count > 1 ? `${outputName} x${recipe.output.count}` : outputName;
+      itemEl.appendChild(label);
+
+      const previewStack: ItemStack = { id: recipe.output.id, count: recipe.output.count };
+      this.dragDrop.bindTooltip(itemEl, () => previewStack);
+
+      if (craftable) {
+        itemEl.addEventListener('click', () => {
+          this.autoFillRecipe(recipe);
+        });
+      }
+
+      this.recipeBookList.appendChild(itemEl);
+    }
+  }
+
+  private autoFillRecipe(recipe: Recipe) {
+    const size: 2 | 3 = this.isTableMode ? 3 : 2;
+    const maxSlots = size * size;
+    const nonNullIngredients = recipe.pattern.filter((id): id is number => id !== null);
+
+    if (recipe.shapeless) {
+      if (nonNullIngredients.length > maxSlots) return;
+    } else if (recipe.width > size || recipe.height > size) {
+      return;
+    }
+
+    const grid = size === 2 ? this.craftGrid2x2 : this.craftGrid3x3;
+
+    // Return existing items in active grid before placing recipe
+    this.returnGridToInventory(grid);
+
+    if (!this.crafting.canCraftRecipe(recipe, this.inventory)) {
+      this.updateCraftingOutput(size);
+      this.render();
+      return;
+    }
+
+    if (recipe.shapeless) {
+      for (let i = 0; i < nonNullIngredients.length; i++) {
+        const reqId = nonNullIngredients[i];
+        if (this.inventory.removeItem(reqId, 1)) {
+          grid[i] = { id: reqId, count: 1 };
+        }
+      }
+    } else {
+      for (let ry = 0; ry < recipe.height; ry++) {
+        for (let rx = 0; rx < recipe.width; rx++) {
+          const reqId = recipe.pattern[ry * recipe.width + rx];
+          if (reqId !== null) {
+            if (this.inventory.removeItem(reqId, 1)) {
+              const targetIdx = ry * size + rx;
+              grid[targetIdx] = { id: reqId, count: 1 };
+            }
+          }
+        }
+      }
+    }
+
+    this.player.sounds.playClick();
+    this.updateCraftingOutput(size);
+    this.render();
+  }
+
+  private updateCreativeCatalogVisibility() {
+    if (!this.creativeCatalogPanel) return;
+    if (this.player.gameMode === 'creative') {
+      this.creativeCatalogPanel.classList.remove('hidden');
+      this.renderCreativeCatalog();
+    } else {
+      this.creativeCatalogPanel.classList.add('hidden');
+    }
+  }
+
+  private renderCreativeCatalog() {
+    if (!this.creativeCatalogGrid || this.player.gameMode !== 'creative') return;
+    const query = (this.creativeSearchInput?.value || '').trim().toLowerCase();
+    this.creativeCatalogGrid.innerHTML = '';
+
+    for (const itemId of this.creativeItems) {
+      const name = getItemName(itemId);
+      if (query && !name.toLowerCase().includes(query)) continue;
+
+      const slot = document.createElement('div');
+      slot.className = 'slot creative-item-slot';
+      slot.title = name;
+
+      const stack: ItemStack = { id: itemId, count: 1 };
+      const maxDur = ITEM_DEFS[itemId]?.maxDurability;
+      if (maxDur !== undefined) {
+        stack.durability = maxDur;
+        stack.maxDurability = maxDur;
+      }
+
+      this.dragDrop.renderSlotContent(slot, stack, this.atlas);
+      this.dragDrop.bindTooltip(slot, () => stack);
+
+      slot.addEventListener('mousedown', (e) => {
+        e.preventDefault();
+        this.player.sounds.playClick();
+
+        const maxStack = ITEM_DEFS[itemId]?.maxStack || 64;
+        const giveCount = e.button === 2 ? 1 : maxStack;
+        const created: ItemStack = { id: itemId, count: giveCount };
+        if (maxDur !== undefined) {
+          created.durability = maxDur;
+          created.maxDurability = maxDur;
+        }
+
+        if (e.shiftKey) {
+          this.inventory.addItem(
+            created.id,
+            created.count,
+            created.durability,
+            created.maxDurability
+          );
+        } else if (!this.dragDrop.heldStack) {
+          this.dragDrop.heldStack = created;
+        } else if (
+          this.dragDrop.heldStack.id === itemId &&
+          this.dragDrop.heldStack.durability === undefined
+        ) {
+          this.dragDrop.heldStack.count = Math.min(maxStack, this.dragDrop.heldStack.count + giveCount);
+        } else {
+          this.dragDrop.heldStack = created;
+        }
+
+        this.dragDrop.updateDraggedPreview();
+        this.render();
+      });
+
+      this.creativeCatalogGrid.appendChild(slot);
+    }
+  }
+
   public render() {
+    if (!this.isOpen) return;
+
     // 1. Render main inventory slots (9-35)
     const mainSlotEls = this.mainInventorySlotsEl.querySelectorAll('.slot');
     mainSlotEls.forEach((el, idx) => {
-      const slotIndex = idx + 9;
-      this.renderSlotElement(el as HTMLElement, this.inventory.getSlot(slotIndex));
+      this.dragDrop.renderSlotContent(el as HTMLElement, this.inventory.getSlot(idx + 9), this.atlas);
     });
 
     // 2. Render hotbar inventory slots (0-8)
     const hotbarSlotEls = this.hotbarInventorySlotsEl.querySelectorAll('.slot');
     hotbarSlotEls.forEach((el, idx) => {
-      this.renderSlotElement(el as HTMLElement, this.inventory.getSlot(idx));
+      this.dragDrop.renderSlotContent(el as HTMLElement, this.inventory.getSlot(idx), this.atlas);
     });
 
     // 3. Render 2x2 or 3x3 craft grid
     if (!this.isTableMode) {
       const craftEls = this.craftGrid2x2El.querySelectorAll('.craft-slot');
       craftEls.forEach((el, idx) => {
-        this.renderSlotElement(el as HTMLElement, this.craftGrid2x2[idx]);
+        this.dragDrop.renderSlotContent(el as HTMLElement, this.craftGrid2x2[idx], this.atlas);
       });
-      this.renderSlotElement(this.craftOutput2x2El, this.craftOutput);
+      this.dragDrop.renderSlotContent(this.craftOutput2x2El, this.craftOutput, this.atlas);
     } else {
       const craftEls = this.craftGrid3x3El.querySelectorAll('.craft-slot');
       craftEls.forEach((el, idx) => {
-        this.renderSlotElement(el as HTMLElement, this.craftGrid3x3[idx]);
+        this.dragDrop.renderSlotContent(el as HTMLElement, this.craftGrid3x3[idx], this.atlas);
       });
-      this.renderSlotElement(this.craftOutput3x3El, this.craftOutput);
+      this.dragDrop.renderSlotContent(this.craftOutput3x3El, this.craftOutput, this.atlas);
     }
 
     // 4. Render armor slots (0: Helmet, 1: Chestplate, 2: Leggings, 3: Boots)
     const armorEls = document.querySelectorAll('.armor-slot');
     armorEls.forEach((el, idx) => {
-      this.renderSlotElement(el as HTMLElement, this.inventory.getArmorSlot(idx));
+      this.dragDrop.renderSlotContent(el as HTMLElement, this.inventory.getArmorSlot(idx), this.atlas);
     });
 
-    // 5. Update dragged preview
-    this.updateDraggedPreview();
-  }
-
-  private renderSlotElement(el: HTMLElement, item: ItemStack | null) {
-    el.innerHTML = '';
-    if (item) {
-      const img = document.createElement('img');
-      img.className = 'slot-icon';
-      img.src = this.atlas.getItemIconDataUrl(item.id);
-      img.alt = getItemName(item.id);
-      el.appendChild(img);
-
-      if (item.count > 1) {
-        const countSpan = document.createElement('span');
-        countSpan.className = 'slot-count';
-        countSpan.textContent = item.count.toString();
-        el.appendChild(countSpan);
-      }
-
-      if (item.durability !== undefined && item.maxDurability !== undefined && item.durability < item.maxDurability) {
-        const durPercent = Math.max(0, Math.min(1, item.durability / item.maxDurability));
-        const durBarContainer = document.createElement('div');
-        durBarContainer.className = 'durability-bar-container';
-        const durBarFill = document.createElement('div');
-        durBarFill.className = 'durability-bar-fill';
-        durBarFill.style.width = `${durPercent * 100}%`;
-        if (durPercent > 0.5) durBarFill.style.backgroundColor = '#55ff55';
-        else if (durPercent > 0.2) durBarFill.style.backgroundColor = '#ffff55';
-        else durBarFill.style.backgroundColor = '#ff5555';
-        durBarContainer.appendChild(durBarFill);
-        el.appendChild(durBarContainer);
-      }
-
-      el.onmouseenter = (e) => this.showTooltip(e, item);
-      el.onmousemove = (e) => this.showTooltip(e, item);
-      el.onmouseleave = () => this.hideTooltip();
-    } else {
-      el.onmouseenter = null;
-      el.onmousemove = null;
-      el.onmouseleave = null;
-    }
-  }
-
-  private showTooltip(e: MouseEvent, item: ItemStack) {
-    const tooltipEl = document.getElementById('mc-tooltip');
-    if (!tooltipEl) return;
-    const titleEl = document.getElementById('tooltip-title');
-    const statEl = document.getElementById('tooltip-stat');
-    const enchantEl = document.getElementById('tooltip-enchant');
-    const durEl = document.getElementById('tooltip-durability');
-
-    const def = ITEM_DEFS[item.id];
-    const name = getItemName(item.id);
-
-    if (titleEl) {
-      titleEl.textContent = name;
-      if (item.id === ItemId.DIAMOND || name.includes('Diamond')) {
-        titleEl.style.color = '#55ffff';
-      } else if (item.id === ItemId.GOLD_INGOT || name.includes('Gold')) {
-        titleEl.style.color = '#ffff55';
-      } else if ((item as any).enchanted) {
-        titleEl.style.color = '#ff55ff';
-      } else {
-        titleEl.style.color = '#ffffff';
-      }
+    // 5. Refresh recipe book if open
+    if (this.isRecipeBookOpen) {
+      this.renderRecipeBook();
     }
 
-    if (statEl) {
-      if (def?.toolType === 'sword') {
-        statEl.textContent = `+${def.toolTier ? def.toolTier * 2 + 1 : 4} Attack Damage`;
-        statEl.style.display = 'block';
-      } else if (def?.armorSlot && def.defensePoints) {
-        statEl.textContent = `+${def.defensePoints} Armor Defense`;
-        statEl.style.display = 'block';
-      } else {
-        statEl.style.display = 'none';
+    // 6. Keep creative catalog visibility synced with current game mode
+    if (this.creativeCatalogPanel) {
+      const isCreative = this.player.gameMode === 'creative';
+      const isHidden = this.creativeCatalogPanel.classList.contains('hidden');
+      if (isCreative && isHidden) {
+        this.updateCreativeCatalogVisibility();
+      } else if (!isCreative && !isHidden) {
+        this.creativeCatalogPanel.classList.add('hidden');
       }
-    }
-
-    if (enchantEl) {
-      if ((item as any).enchanted && (item as any).enchantment) {
-        enchantEl.textContent = (item as any).enchantment;
-        enchantEl.style.display = 'block';
-      } else {
-        enchantEl.style.display = 'none';
-      }
-    }
-
-    if (durEl) {
-      if (item.durability !== undefined && item.maxDurability !== undefined) {
-        durEl.textContent = `Durability: ${item.durability} / ${item.maxDurability}`;
-        durEl.style.display = 'block';
-      } else {
-        durEl.style.display = 'none';
-      }
-    }
-
-    tooltipEl.style.left = `${Math.min(window.innerWidth - 220, e.clientX + 14)}px`;
-    tooltipEl.style.top = `${Math.min(window.innerHeight - 100, e.clientY + 14)}px`;
-    tooltipEl.classList.remove('hidden');
-  }
-
-  private hideTooltip() {
-    const tooltipEl = document.getElementById('mc-tooltip');
-    tooltipEl?.classList.add('hidden');
-  }
-
-  private updateDraggedPreview() {
-    if (this.draggedStack) {
-      this.draggedItemEl.classList.remove('hidden');
-      this.renderSlotElement(this.draggedItemEl, this.draggedStack);
-    } else {
-      this.draggedItemEl.classList.add('hidden');
-      this.draggedItemEl.innerHTML = '';
     }
   }
 }

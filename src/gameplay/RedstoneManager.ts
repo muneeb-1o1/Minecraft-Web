@@ -39,6 +39,7 @@ export class RedstoneManager {
 
   // Power cache 'x,y,z' -> power (0-15)
   private powerMap: Map<string, number> = new Map();
+  private leverPowerMap: Map<string, number> = new Map();
 
   public onSpawnDropItem?: (id: number, count: number, pos: THREE.Vector3) => void;
 
@@ -91,16 +92,32 @@ export class RedstoneManager {
     return this.leverStates.get(this.getKey(x, y, z)) || false;
   }
 
-  // Calculate power emitted directly by a block
-  public getDirectPower(x: number, y: number, z: number): number {
+  // Calculate power emitted directly by a block (optionally checking prevPowerMap for inverters)
+  public getDirectPower(x: number, y: number, z: number, prevPowerMap?: Map<string, number>): number {
     const block = this.world.getBlock(x, y, z);
     if (block === Block.LEVER) {
       return this.isLeverActive(x, y, z) ? 15 : 0;
     }
     if (block === Block.REDSTONE_TORCH) {
-      // Redstone torch inverts: if block below is powered, torch is OFF (0)
-      const belowPower = this.powerMap.get(this.getKey(x, y - 1, z)) || 0;
-      return belowPower > 0 ? 0 : 15;
+      const lookup = prevPowerMap ?? this.powerMap;
+      // Redstone torch inverts: if block below is powered in prevPowerMap, torch turns OFF (0)
+      const belowPower = lookup.get(this.getKey(x, y - 1, z)) || 0;
+      if (belowPower > 0) return 0;
+
+      // Also invert if an adjacent block/wire is externally powered by a Lever (prevents self-feedback)
+      const adjOffsets = [
+        [1, 0, 0],
+        [-1, 0, 0],
+        [0, 0, 1],
+        [0, 0, -1]
+      ];
+      for (const [dx, dy, dz] of adjOffsets) {
+        const adjKey = this.getKey(x + dx, y + dy, z + dz);
+        if ((this.leverPowerMap.get(adjKey) || 0) > 0) {
+          return 0;
+        }
+      }
+      return 15;
     }
     return 0;
   }
@@ -110,76 +127,161 @@ export class RedstoneManager {
     return this.powerMap.get(this.getKey(x, y, z)) || 0;
   }
 
+  public serializeLevers(): [string, boolean][] {
+    return Array.from(this.leverStates.entries());
+  }
+
+  public loadLevers(entries: [string, boolean][]) {
+    this.leverStates.clear();
+    if (!Array.isArray(entries)) return;
+    for (const entry of entries) {
+      if (Array.isArray(entry) && typeof entry[0] === 'string' && typeof entry[1] === 'boolean') {
+        this.leverStates.set(entry[0], entry[1]);
+        if (entry[1]) {
+          const parts = entry[0].split(',').map(Number);
+          if (parts.length === 3 && parts.every((n) => !Number.isNaN(n))) {
+            this.updateNetworkAround(parts[0], parts[1], parts[2], 16);
+          }
+        }
+      }
+    }
+  }
+
   // Propagate signals across redstone wire and connected components in radius
   public updateNetworkAround(centerX: number, centerY: number, centerZ: number, radius: number = 15) {
     const minX = Math.floor(centerX - radius);
     const maxX = Math.floor(centerX + radius);
     const minY = Math.max(0, Math.floor(centerY - 4));
-    const maxY = Math.min(63, Math.floor(centerY + 4));
+    const maxY = Math.min(127, Math.floor(centerY + 4));
     const minZ = Math.floor(centerZ - radius);
     const maxZ = Math.floor(centerZ + radius);
 
-    // 1. Clear old power values in radius
-    for (let x = minX; x <= maxX; x++) {
-      for (let y = minY; y <= maxY; y++) {
-        for (let z = minZ; z <= maxZ; z++) {
-          this.powerMap.delete(this.getKey(x, y, z));
-        }
-      }
-    }
-
-    // 2. Multi-source BFS queue for signal propagation
-    const queue: PoweredNode[] = [];
-
-    // Find all primary power sources (Levers, Redstone Torches)
-    for (let x = minX; x <= maxX; x++) {
-      for (let y = minY; y <= maxY; y++) {
-        for (let z = minZ; z <= maxZ; z++) {
-          const power = this.getDirectPower(x, y, z);
-          if (power > 0) {
-            this.powerMap.set(this.getKey(x, y, z), power);
-            queue.push({ x, y, z, power });
-          }
-        }
-      }
-    }
-
-    // 3. Propagate power with signal decay
     const directions = [
       [1, 0, 0], [-1, 0, 0],
       [0, 1, 0], [0, -1, 0],
       [0, 0, 1], [0, 0, -1]
     ];
 
-    while (queue.length > 0) {
-      const current = queue.shift()!;
+    // Pre-pass: compute pure Lever power map so same-Y wires/levers invert torches without torch self-feedback
+    for (let x = minX; x <= maxX; x++) {
+      for (let y = minY; y <= maxY; y++) {
+        for (let z = minZ; z <= maxZ; z++) {
+          this.leverPowerMap.delete(this.getKey(x, y, z));
+        }
+      }
+    }
+    const leverQueue: PoweredNode[] = [];
+    for (let x = minX; x <= maxX; x++) {
+      for (let y = minY; y <= maxY; y++) {
+        for (let z = minZ; z <= maxZ; z++) {
+          if (this.world.getBlock(x, y, z) === Block.LEVER && this.isLeverActive(x, y, z)) {
+            this.leverPowerMap.set(this.getKey(x, y, z), 15);
+            leverQueue.push({ x, y, z, power: 15 });
+          }
+        }
+      }
+    }
+    while (leverQueue.length > 0) {
+      const current = leverQueue.shift()!;
       if (current.power <= 0) continue;
-
       for (const [dx, dy, dz] of directions) {
         const nx = current.x + dx;
         const ny = current.y + dy;
         const nz = current.z + dz;
-
         if (nx < minX || nx > maxX || ny < minY || ny > maxY || nz < minZ || nz > maxZ) continue;
-
-        const neighborBlock = this.world.getBlock(nx, ny, nz);
-        const neighborKey = this.getKey(nx, ny, nz);
-        const existingPower = this.powerMap.get(neighborKey) || 0;
-
-        // Propagates through redstone wire with -1 decay, or powers consumer blocks
-        if (neighborBlock === Block.REDSTONE_WIRE) {
-          const newPower = current.power - 1;
-          if (newPower > existingPower) {
-            this.powerMap.set(neighborKey, newPower);
-            queue.push({ x: nx, y: ny, z: nz, power: newPower });
+        const nb = this.world.getBlock(nx, ny, nz);
+        const nk = this.getKey(nx, ny, nz);
+        const existing = this.leverPowerMap.get(nk) || 0;
+        if (nb === Block.REDSTONE_WIRE) {
+          const np = current.power - 1;
+          if (np > existing) {
+            this.leverPowerMap.set(nk, np);
+            leverQueue.push({ x: nx, y: ny, z: nz, power: np });
           }
-        } else if (
-          neighborBlock === Block.REDSTONE_LAMP ||
-          neighborBlock === Block.REDSTONE_LAMP_LIT ||
-          neighborBlock === Block.TNT
-        ) {
-          if (current.power > existingPower) {
-            this.powerMap.set(neighborKey, current.power);
+        } else if (BLOCK_DEFS[nb]?.solid) {
+          const np = current.power - 1;
+          if (np > existing) {
+            this.leverPowerMap.set(nk, np);
+          }
+        }
+      }
+    }
+
+    // Run 2 propagation passes so Redstone Torch inverters evaluate prevPowerMap and propagate downstream
+    for (let pass = 0; pass < 2; pass++) {
+      // 1. Snapshot previous power values before clearing radius
+      const prevPowerMap = new Map<string, number>();
+      for (let x = minX; x <= maxX; x++) {
+        for (let y = minY; y <= maxY; y++) {
+          for (let z = minZ; z <= maxZ; z++) {
+            const k = this.getKey(x, y, z);
+            const oldP = this.powerMap.get(k);
+            if (oldP !== undefined && oldP > 0) {
+              prevPowerMap.set(k, oldP);
+            }
+            this.powerMap.delete(k);
+          }
+        }
+      }
+
+      // 2. Multi-source BFS queue for signal propagation
+      const queue: PoweredNode[] = [];
+
+      // Find all primary power sources (Levers, Redstone Torches)
+      for (let x = minX; x <= maxX; x++) {
+        for (let y = minY; y <= maxY; y++) {
+          for (let z = minZ; z <= maxZ; z++) {
+            const power = this.getDirectPower(x, y, z, prevPowerMap);
+            if (power > 0) {
+              this.powerMap.set(this.getKey(x, y, z), power);
+              queue.push({ x, y, z, power });
+            }
+          }
+        }
+      }
+
+      // 3. Propagate power with signal decay
+      while (queue.length > 0) {
+        const current = queue.shift()!;
+        if (current.power <= 0) continue;
+        const currentBlock = this.world.getBlock(current.x, current.y, current.z);
+
+        for (const [dx, dy, dz] of directions) {
+          // A Redstone Torch never powers the block directly beneath it
+          if (currentBlock === Block.REDSTONE_TORCH && dy === -1) continue;
+
+          const nx = current.x + dx;
+          const ny = current.y + dy;
+          const nz = current.z + dz;
+
+          if (nx < minX || nx > maxX || ny < minY || ny > maxY || nz < minZ || nz > maxZ) continue;
+
+          const neighborBlock = this.world.getBlock(nx, ny, nz);
+          const neighborKey = this.getKey(nx, ny, nz);
+          const existingPower = this.powerMap.get(neighborKey) || 0;
+
+          // Propagates through redstone wire with -1 decay, or powers consumer/conductor blocks
+          if (neighborBlock === Block.REDSTONE_WIRE) {
+            const newPower = current.power - 1;
+            if (newPower > existingPower) {
+              this.powerMap.set(neighborKey, newPower);
+              queue.push({ x: nx, y: ny, z: nz, power: newPower });
+            }
+          } else if (
+            neighborBlock === Block.REDSTONE_LAMP ||
+            neighborBlock === Block.REDSTONE_LAMP_LIT ||
+            neighborBlock === Block.TNT ||
+            (BLOCK_DEFS[neighborBlock]?.solid && neighborBlock !== Block.REDSTONE_TORCH)
+          ) {
+            const propagated = BLOCK_DEFS[neighborBlock]?.solid &&
+              neighborBlock !== Block.REDSTONE_LAMP &&
+              neighborBlock !== Block.REDSTONE_LAMP_LIT &&
+              neighborBlock !== Block.TNT
+              ? current.power - 1
+              : current.power;
+            if (propagated > existingPower) {
+              this.powerMap.set(neighborKey, propagated);
+            }
           }
         }
       }

@@ -49,7 +49,9 @@ export class DebugScreen {
 
     // Calculate FPS
     this.frameCount++;
-    if (now - this.lastFpsUpdate >= 1000) {
+    if (this.lastFpsUpdate === 0) {
+      this.lastFpsUpdate = now;
+    } else if (now - this.lastFpsUpdate >= 1000) {
       this.fps = Math.round((this.frameCount * 1000) / (now - this.lastFpsUpdate));
       this.frameCount = 0;
       this.lastFpsUpdate = now;
@@ -62,9 +64,10 @@ export class DebugScreen {
 
     const { cx, cz, lx, lz } = this.world.worldToChunkCoords(bx, bz);
     const biome = this.world.generator.getBiome(bx, bz);
+    const light = this.world.getLight(bx, Math.max(0, by + 1), bz);
+    const combinedLight = Math.max(light.sky, light.block);
 
     // Calculate facing direction based on yaw
-    // Normalize yaw to [0, 2*PI]
     let normalizedYaw = this.player.yaw % (Math.PI * 2);
     if (normalizedYaw < 0) normalizedYaw += Math.PI * 2;
 
@@ -84,15 +87,15 @@ export class DebugScreen {
 
     // Left info panel
     this.leftEl.innerHTML = `
-      <strong>Minecraft Web Edition 1.20</strong><br>
-      ${this.fps} fps, vsync on<br>
+      <strong>Minecraft Web &bull; Horizon Edition 1.20</strong><br>
+      ${this.fps} fps<br>
       <br>
       XYZ: ${pos.x.toFixed(3)} / ${pos.y.toFixed(5)} / ${pos.z.toFixed(3)}<br>
       Block: ${bx} ${by} ${bz}<br>
       Chunk: ${lx} ${by} ${lz} in ${cx} 0 ${cz}<br>
       Facing: ${facing}<br>
       Biome: ${biome}<br>
-      Light: 15 (15 sky, 0 block)
+      Light: ${combinedLight} (${light.sky} sky, ${light.block} block)
     `;
 
     const screenPhysW = Math.round(window.screen.width * dprNum);
@@ -102,7 +105,7 @@ export class DebugScreen {
     this.rightEl.innerHTML = `
       Display: ${screenPhysW}x${screenPhysH} (${window.screen.width}x${window.screen.height} @ ${dpr}x DPR)<br>
       Window: ${window.innerWidth}x${window.innerHeight} (${physW}x${physH} Px)<br>
-      Render Buffer: ${this.bufferWidth}x${this.bufferHeight} (${this.preset.toUpperCase()} @ ${Math.round(this.renderScale * 100)}%)<br>
+      Render Resolution: ${this.bufferWidth}x${this.bufferHeight} (${this.preset.toUpperCase()} @ ${Math.round(this.renderScale * 100)}%)<br>
       Renderer: WebGL (Three.js)<br>
       Dimension: ${this.world.currentDimension.toUpperCase()}<br>
       Camera: ${this.player.perspective === 0 ? 'FIRST_PERSON' : (this.player.perspective === 1 ? 'THIRD_PERSON_BACK' : (this.player.perspective === 2 ? 'THIRD_PERSON_FRONT' : 'THIRD_PERSON_ISOMETRIC'))}<br>

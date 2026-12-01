@@ -14,6 +14,8 @@ export class Controls {
   public onToggleFly?: () => void;
   public onToggleDebug?: () => void;
   public onTogglePerspective?: () => void;
+  public onToggleHud?: () => void;
+  public onTakeScreenshot?: () => void;
   public onOpenChat?: () => void;
   public onDropItem?: () => void;
   public onPointerLock?: () => void;
@@ -47,6 +49,13 @@ export class Controls {
     this.initEvents();
     this.initTouchListeners();
     this.initTouchDpad();
+  }
+
+  private isTypingInField(): boolean {
+    const active = document.activeElement as HTMLElement | null;
+    if (!active) return false;
+    const tag = active.tagName;
+    return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || active.isContentEditable;
   }
 
   private initEvents() {
@@ -134,10 +143,10 @@ export class Controls {
 
     // Keyboard events
     window.addEventListener('keydown', (e) => {
-      // Chat input handling
-      const chatInput = document.getElementById('chat-input') as HTMLInputElement;
-      if (document.activeElement === chatInput) {
-        if (e.code === 'Escape') {
+      // Ignore hotkeys whenever user is typing or interacting with INPUT, TEXTAREA, or SELECT
+      if (this.isTypingInField()) {
+        const chatInput = document.getElementById('chat-input') as HTMLInputElement | null;
+        if (chatInput && document.activeElement === chatInput && e.code === 'Escape') {
           chatInput.blur();
           chatInput.value = '';
           document.getElementById('chat-container')?.classList.add('hidden');
@@ -171,10 +180,16 @@ export class Controls {
         this.onToggleFly?.();
       } else if (e.code === 'KeyQ') {
         this.onDropItem?.();
+      } else if (e.code === 'F1') {
+        e.preventDefault();
+        this.onToggleHud?.();
+      } else if (e.code === 'F2') {
+        e.preventDefault();
+        this.onTakeScreenshot?.();
       } else if (e.code === 'F3') {
         e.preventDefault();
         this.onToggleDebug?.();
-      } else if (e.code === 'KeyC') {
+      } else if (e.code === 'F5' || e.code === 'KeyC') {
         e.preventDefault();
         this.onTogglePerspective?.();
       } else if (e.code === 'Minus' || e.code === 'NumpadSubtract' || e.code === 'BracketLeft') {

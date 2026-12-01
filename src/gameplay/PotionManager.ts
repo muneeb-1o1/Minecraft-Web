@@ -43,6 +43,7 @@ export class PotionManager {
   }
 
   private initHUD() {
+    if (typeof document === 'undefined') return;
     let container = document.getElementById('potion-effects-container');
     if (!container) {
       container = document.createElement('div');
@@ -148,7 +149,10 @@ export class PotionManager {
 
   public update(dt: number) {
     if (this.activeEffects.size === 0) {
-      this.hudContainer.innerHTML = '';
+      if (this.hudContainer && this.hudContainer.childElementCount > 0) {
+        this.hudContainer.replaceChildren();
+      }
+      this.updateParticles(dt);
       return;
     }
 
@@ -199,60 +203,113 @@ export class PotionManager {
     this.player.hasNightVision = this.activeEffects.has(PotionType.NIGHT_VISION);
   }
 
+  private buildEffectBadge(effect: ActivePotionEffect): HTMLElement {
+    const badge = document.createElement('div');
+    badge.className = 'potion-hud-badge';
+    badge.style.display = 'flex';
+    badge.style.alignItems = 'center';
+    badge.style.gap = '10px';
+    badge.style.padding = '8px 14px';
+    badge.style.borderRadius = '8px';
+    badge.style.background = 'rgba(20, 20, 24, 0.85)';
+    badge.style.backdropFilter = 'blur(8px)';
+    badge.style.border = `1.5px solid ${effect.badgeHex}`;
+    badge.style.boxShadow = `0 4px 16px rgba(0, 0, 0, 0.5), 0 0 10px ${effect.badgeHex}66`;
+    badge.style.color = '#f5f6fa';
+    badge.style.fontSize = '14px';
+    badge.style.letterSpacing = '0.5px';
+    badge.style.minWidth = '160px';
+    badge.style.justifyContent = 'space-between';
+
+    const left = document.createElement('div');
+    left.style.display = 'flex';
+    left.style.alignItems = 'center';
+    left.style.gap = '8px';
+
+    const iconSpan = document.createElement('span');
+    iconSpan.textContent = effect.icon;
+    iconSpan.style.fontSize = '16px';
+
+    const nameSpan = document.createElement('span');
+    nameSpan.textContent = effect.name;
+    nameSpan.style.fontWeight = '600';
+    nameSpan.style.color = effect.color;
+
+    left.appendChild(iconSpan);
+    left.appendChild(nameSpan);
+
+    const mins = Math.floor(Math.max(0, effect.duration) / 60);
+    const secs = Math.floor(Math.max(0, effect.duration) % 60);
+    const timeStr = `${mins}:${secs < 10 ? '0' : ''}${secs}`;
+
+    const timeSpan = document.createElement('span');
+    timeSpan.textContent = timeStr;
+    timeSpan.style.fontWeight = 'bold';
+    timeSpan.style.color = effect.duration < 15 ? '#ff4d4d' : '#dcdde1';
+
+    badge.appendChild(left);
+    badge.appendChild(timeSpan);
+    return badge;
+  }
+
   private updateHUD() {
-    this.hudContainer.innerHTML = '';
-
+    if (!this.hudContainer) return;
+    const nodes: HTMLElement[] = [];
     for (const [, effect] of this.activeEffects) {
-      const badge = document.createElement('div');
-      badge.style.display = 'flex';
-      badge.style.alignItems = 'center';
-      badge.style.gap = '10px';
-      badge.style.padding = '8px 14px';
-      badge.style.borderRadius = '8px';
-      badge.style.background = 'rgba(20, 20, 24, 0.85)';
-      badge.style.backdropFilter = 'blur(8px)';
-      badge.style.border = `1.5px solid ${effect.badgeHex}`;
-      badge.style.boxShadow = `0 4px 16px rgba(0, 0, 0, 0.5), 0 0 10px ${effect.badgeHex}66`;
-      badge.style.color = '#f5f6fa';
-      badge.style.fontSize = '14px';
-      badge.style.letterSpacing = '0.5px';
-      badge.style.minWidth = '160px';
-      badge.style.justifyContent = 'space-between';
-
-      const left = document.createElement('div');
-      left.style.display = 'flex';
-      left.style.alignItems = 'center';
-      left.style.gap = '8px';
-
-      const iconSpan = document.createElement('span');
-      iconSpan.innerText = effect.icon;
-      iconSpan.style.fontSize = '16px';
-
-      const nameSpan = document.createElement('span');
-      nameSpan.innerText = effect.name;
-      nameSpan.style.fontWeight = '600';
-      nameSpan.style.color = effect.color;
-
-      left.appendChild(iconSpan);
-      left.appendChild(nameSpan);
-
-      const mins = Math.floor(effect.duration / 60);
-      const secs = Math.floor(effect.duration % 60);
-      const timeStr = `${mins}:${secs < 10 ? '0' : ''}${secs}`;
-
-      const timeSpan = document.createElement('span');
-      timeSpan.innerText = timeStr;
-      timeSpan.style.fontWeight = 'bold';
-      timeSpan.style.color = effect.duration < 15 ? '#ff4d4d' : '#dcdde1';
-
-      badge.appendChild(left);
-      badge.appendChild(timeSpan);
-      this.hudContainer.appendChild(badge);
+      nodes.push(this.buildEffectBadge(effect));
     }
+    this.hudContainer.replaceChildren(...nodes);
   }
 
   public clearEffects() {
     this.activeEffects.clear();
+    this.applyPlayerModifications();
+    this.updateHUD();
+  }
+
+  public serialize(): { type: PotionType; duration: number; maxDuration: number }[] {
+    const out: { type: PotionType; duration: number; maxDuration: number }[] = [];
+    for (const [type, effect] of this.activeEffects) {
+      if (effect.duration > 0) {
+        out.push({
+          type,
+          duration: effect.duration,
+          maxDuration: effect.maxDuration
+        });
+      }
+    }
+    return out;
+  }
+
+  public deserialize(entries: { type: PotionType; duration: number; maxDuration?: number }[]) {
+    this.activeEffects.clear();
+    if (!Array.isArray(entries)) {
+      this.applyPlayerModifications();
+      this.updateHUD();
+      return;
+    }
+
+    const meta: Record<string, { name: string; color: string; badgeHex: string; icon: string }> = {
+      [PotionType.SPEED]: { name: 'Speed', color: '#00d2d3', badgeHex: '#00a8ff', icon: '⚡' },
+      [PotionType.FIRE_RESISTANCE]: { name: 'Fire Resistance', color: '#ff9f43', badgeHex: '#e67e22', icon: '🔥' },
+      [PotionType.NIGHT_VISION]: { name: 'Night Vision', color: '#1dd1a1', badgeHex: '#10ac84', icon: '👁️' },
+      [PotionType.STRENGTH]: { name: 'Strength', color: '#9b59b6', badgeHex: '#8e44ad', icon: '⚔️' }
+    };
+
+    for (const entry of entries) {
+      const m = entry && meta[entry.type];
+      if (!m || typeof entry.duration !== 'number' || entry.duration <= 0) continue;
+      this.activeEffects.set(entry.type, {
+        type: entry.type,
+        name: m.name,
+        duration: entry.duration,
+        maxDuration: typeof entry.maxDuration === 'number' && entry.maxDuration > 0 ? entry.maxDuration : entry.duration,
+        color: m.color,
+        badgeHex: m.badgeHex,
+        icon: m.icon
+      });
+    }
+
     this.applyPlayerModifications();
     this.updateHUD();
   }

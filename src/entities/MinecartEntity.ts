@@ -19,6 +19,8 @@ export class MinecartEntity {
   private scene: THREE.Scene;
   private sounds?: SoundManager;
   private clatterTimer: number = 0;
+  private readonly _box = new THREE.Box3();
+  private readonly _hitPoint = new THREE.Vector3();
 
   constructor(id: number, pos: THREE.Vector3, scene: THREE.Scene, sounds?: SoundManager) {
     this.id = id;
@@ -28,6 +30,12 @@ export class MinecartEntity {
 
     this.group = new THREE.Group();
     this.buildMinecartMesh();
+    this.group.traverse((child) => {
+      if ((child as THREE.Mesh).isMesh) {
+        child.castShadow = true;
+        child.receiveShadow = true;
+      }
+    });
     this.group.position.copy(this.position);
     this.scene.add(this.group);
   }
@@ -81,6 +89,22 @@ export class MinecartEntity {
     return new THREE.Vector3(this.position.x, this.position.y + 0.32, this.position.z);
   }
 
+  public getBoundingBox(target: THREE.Box3 = this._box): THREE.Box3 {
+    target.min.set(this.position.x - 0.5, this.position.y, this.position.z - 0.5);
+    target.max.set(this.position.x + 0.5, this.position.y + 0.65, this.position.z + 0.5);
+    return target;
+  }
+
+  public intersectsRay(ray: THREE.Ray, maxDist: number = 4.5): number | null {
+    if (!this.isAlive) return null;
+    const box = this.getBoundingBox();
+    if (ray.intersectBox(box, this._hitPoint)) {
+      const dist = ray.origin.distanceTo(this._hitPoint);
+      return dist <= maxDist ? dist : null;
+    }
+    return null;
+  }
+
   public mount(player: Player) {
     if (this.passenger) return;
     this.passenger = player;
@@ -112,8 +136,16 @@ export class MinecartEntity {
     this.speed = THREE.MathUtils.clamp(this.speed, -8.0, 8.0);
   }
 
-  public update(dt: number, world: World) {
+  public update(dt: number, controlsOrWorld: Controls | World, maybeWorld?: World) {
     if (!this.isAlive) return;
+
+    let world: World;
+    if (maybeWorld) {
+      this.handleInput(dt, controlsOrWorld as Controls);
+      world = maybeWorld;
+    } else {
+      world = controlsOrWorld as World;
+    }
 
     const bx = Math.floor(this.position.x);
     const by = Math.floor(this.position.y);
@@ -121,22 +153,23 @@ export class MinecartEntity {
 
     // Check if on rail (current block or block directly below)
     const blockAt = world.getBlock(bx, by, bz);
-    const blockBelow = world.getBlock(bx, by - 0.2, bz);
+    const blockBelow = world.getBlock(bx, Math.floor(this.position.y - 0.2), bz);
 
     this.onRail = blockAt === Block.RAIL || blockBelow === Block.RAIL;
 
     if (this.onRail) {
-      const railY = blockAt === Block.RAIL ? by : by - 0.2;
-      this.position.y = Math.floor(railY) + 0.08;
+      const railY = blockAt === Block.RAIL ? by : Math.floor(this.position.y - 0.2);
+      this.position.y = railY + 0.08;
       this.velocity.y = 0;
 
       // Determine rail orientation by checking neighboring rails
-      const hasRailX = world.getBlock(bx + 1, by, bz) === Block.RAIL || world.getBlock(bx - 1, by, bz) === Block.RAIL;
-      const hasRailZ = world.getBlock(bx, by, bz + 1) === Block.RAIL || world.getBlock(bx, by, bz - 1) === Block.RAIL;
+      const hasRailX = world.getBlock(bx + 1, railY, bz) === Block.RAIL || world.getBlock(bx - 1, railY, bz) === Block.RAIL;
+      const hasRailZ = world.getBlock(bx, railY, bz + 1) === Block.RAIL || world.getBlock(bx, railY, bz - 1) === Block.RAIL;
 
       // Check for slope climbing (rail 1 block higher)
-      const slopeUpX = world.getBlock(bx + 1, by + 1, bz) === Block.RAIL;
-      if (slopeUpX && this.speed > 0) {
+      const slopeUpX = world.getBlock(bx + 1, railY + 1, bz) === Block.RAIL || world.getBlock(bx - 1, railY + 1, bz) === Block.RAIL;
+      const slopeUpZ = world.getBlock(bx, railY + 1, bz + 1) === Block.RAIL || world.getBlock(bx, railY + 1, bz - 1) === Block.RAIL;
+      if ((slopeUpX || slopeUpZ) && Math.abs(this.speed) > 0) {
         this.position.y += Math.abs(this.speed) * 0.4 * dt;
       }
 
@@ -149,12 +182,10 @@ export class MinecartEntity {
 
       // Determine movement axis
       if (hasRailX || (!hasRailZ && Math.abs(this.velocity.x) >= Math.abs(this.velocity.z))) {
-        // X-axis rail movement
         this.rotationY = 0;
         this.velocity.x = this.speed;
         this.velocity.z = 0;
       } else {
-        // Z-axis rail movement
         this.rotationY = Math.PI / 2;
         this.velocity.x = 0;
         this.velocity.z = this.speed;
@@ -172,8 +203,8 @@ export class MinecartEntity {
       // Off rail: high ground friction and gravity
       this.velocity.y -= 18.0 * dt;
       this.speed *= Math.pow(0.75, dt * 60);
-      this.velocity.x = Math.sin(this.rotationY) * this.speed;
-      this.velocity.z = Math.cos(this.rotationY) * this.speed;
+      this.velocity.x = Math.cos(this.rotationY) * this.speed;
+      this.velocity.z = -Math.sin(this.rotationY) * this.speed;
 
       const footBlock = world.getBlock(Math.floor(this.position.x), Math.floor(this.position.y), Math.floor(this.position.z));
       if (footBlock !== Block.AIR && footBlock !== Block.WATER) {
@@ -198,11 +229,25 @@ export class MinecartEntity {
       this.dismount();
     }
     this.scene.remove(this.group);
-    this.group.traverse(child => {
+    const disposedGeos = new Set<THREE.BufferGeometry>();
+    const disposedMats = new Set<THREE.Material>();
+    this.group.traverse((child) => {
       if (child instanceof THREE.Mesh) {
-        child.geometry.dispose();
-        if (Array.isArray(child.material)) child.material.forEach(m => m.dispose());
-        else child.material.dispose();
+        if (child.geometry && !disposedGeos.has(child.geometry)) {
+          disposedGeos.add(child.geometry);
+          child.geometry.dispose();
+        }
+        if (Array.isArray(child.material)) {
+          for (const m of child.material) {
+            if (!disposedMats.has(m)) {
+              disposedMats.add(m);
+              m.dispose();
+            }
+          }
+        } else if (child.material && !disposedMats.has(child.material)) {
+          disposedMats.add(child.material);
+          child.material.dispose();
+        }
       }
     });
   }

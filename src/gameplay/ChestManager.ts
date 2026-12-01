@@ -1,22 +1,81 @@
+import * as THREE from 'three';
 import { ItemStack } from './Inventory';
 import { ItemId, Block } from '../world/BlockTypes';
+
+export interface SerializedChests {
+  chests: Record<string, (ItemStack | null)[]>;
+  playerPlacedKeys: string[];
+}
 
 export class ChestManager {
   // Key: 'x,y,z' -> Array of 27 slots (ItemStack | null)
   private chests: Map<string, (ItemStack | null)[]> = new Map();
+  private playerPlacedKeys: Set<string> = new Set();
 
   public getKey(x: number, y: number, z: number): string {
     return `${Math.floor(x)},${Math.floor(y)},${Math.floor(z)}`;
   }
 
-  public getChest(x: number, y: number, z: number): (ItemStack | null)[] {
-    const key = this.getKey(x, y, z);
+  private getCoordsKey(posOrX: THREE.Vector3 | number, y?: number, z?: number): {
+    key: string;
+    x: number;
+    y: number;
+    z: number;
+  } {
+    if (typeof posOrX === 'number') {
+      const bx = Math.floor(posOrX);
+      const by = Math.floor(y ?? 0);
+      const bz = Math.floor(z ?? 0);
+      return { key: `${bx},${by},${bz}`, x: bx, y: by, z: bz };
+    }
+    const bx = Math.floor(posOrX.x);
+    const by = Math.floor(posOrX.y);
+    const bz = Math.floor(posOrX.z);
+    return { key: `${bx},${by},${bz}`, x: bx, y: by, z: bz };
+  }
+
+  public registerPlayerChest(posOrX: THREE.Vector3 | number, y?: number, z?: number): (ItemStack | null)[] {
+    const { key } = this.getCoordsKey(posOrX, y, z);
+    this.playerPlacedKeys.add(key);
     let slots = this.chests.get(key);
     if (!slots) {
-      slots = this.generateLootTable(x, y, z);
+      slots = new Array(27).fill(null);
       this.chests.set(key, slots);
     }
     return slots;
+  }
+
+  public registerNaturalChest(posOrX: THREE.Vector3 | number, y?: number, z?: number): (ItemStack | null)[] {
+    const { key, x: bx, y: by, z: bz } = this.getCoordsKey(posOrX, y, z);
+    this.playerPlacedKeys.delete(key);
+    let slots = this.chests.get(key);
+    if (!slots) {
+      slots = this.generateLootTable(bx, by, bz);
+      this.chests.set(key, slots);
+    }
+    return slots;
+  }
+
+  public getChest(posOrX: THREE.Vector3 | number, y?: number, z?: number): (ItemStack | null)[] {
+    const { key, x: bx, y: by, z: bz } = this.getCoordsKey(posOrX, y, z);
+    let slots = this.chests.get(key);
+    if (!slots) {
+      if (this.playerPlacedKeys.has(key)) {
+        slots = new Array(27).fill(null);
+      } else {
+        slots = this.generateLootTable(bx, by, bz);
+      }
+      this.chests.set(key, slots);
+    }
+    return slots;
+  }
+
+  public removeChest(posOrX: THREE.Vector3 | number, y?: number, z?: number): (ItemStack | null)[] | undefined {
+    const { key } = this.getCoordsKey(posOrX, y, z);
+    const existing = this.chests.get(key);
+    this.chests.delete(key);
+    this.playerPlacedKeys.delete(key);
+    return existing;
   }
 
   private generateLootTable(x: number, y: number, z: number): (ItemStack | null)[] {
@@ -73,7 +132,53 @@ export class ChestManager {
   public setSlot(x: number, y: number, z: number, slotIndex: number, stack: ItemStack | null) {
     const chest = this.getChest(x, y, z);
     if (slotIndex >= 0 && slotIndex < 27) {
-      chest[slotIndex] = stack;
+      chest[slotIndex] = stack ? { ...stack } : null;
+    }
+  }
+
+  public serialize(): SerializedChests {
+    const chestsObj: Record<string, (ItemStack | null)[]> = {};
+    for (const [key, slots] of this.chests.entries()) {
+      chestsObj[key] = slots.map((s) => (s ? { ...s } : null));
+    }
+    return {
+      chests: chestsObj,
+      playerPlacedKeys: Array.from(this.playerPlacedKeys)
+    };
+  }
+
+  public deserialize(raw: SerializedChests | Record<string, (ItemStack | null)[]> | string | null | undefined) {
+    this.chests.clear();
+    this.playerPlacedKeys.clear();
+    if (!raw) return;
+
+    let parsed: any = raw;
+    if (typeof raw === 'string') {
+      try {
+        parsed = JSON.parse(raw);
+      } catch {
+        return;
+      }
+    }
+    if (!parsed || typeof parsed !== 'object') return;
+
+    if (Array.isArray(parsed.playerPlacedKeys)) {
+      for (const k of parsed.playerPlacedKeys) {
+        if (typeof k === 'string') this.playerPlacedKeys.add(k);
+      }
+    }
+
+    const sourceChests = parsed.chests && typeof parsed.chests === 'object' ? parsed.chests : parsed;
+    for (const [key, slots] of Object.entries(sourceChests)) {
+      if (key === 'playerPlacedKeys' || !Array.isArray(slots)) continue;
+      const normalized: (ItemStack | null)[] = new Array(27).fill(null);
+      for (let i = 0; i < 27; i++) {
+        const s = slots[i];
+        if (s && typeof s === 'object' && typeof s.id === 'number' && typeof s.count === 'number') {
+          normalized[i] = { ...s };
+        }
+      }
+      this.chests.set(key, normalized);
     }
   }
 }

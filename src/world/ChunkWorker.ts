@@ -1,0 +1,153 @@
+import { TerrainGenerator } from './TerrainGenerator';
+import { computeChunkLighting } from './VoxelLighting';
+import { meshChunkData, ChunkMeshResult, MeshGeometryBuffers, NeighborMeshData } from './ChunkMesher';
+
+export type WorkerDimension = 'overworld' | 'nether' | 'end';
+export type WorkerWorldType = 'default' | 'flat' | 'amplified';
+
+export interface GenerateChunkRequest {
+  type: 'generate';
+  requestId: number;
+  cx: number;
+  cz: number;
+  seed: number;
+  worldType: WorkerWorldType;
+  dimension: WorkerDimension;
+}
+
+export interface MeshChunkRequest {
+  type: 'mesh';
+  requestId: number;
+  cx: number;
+  cz: number;
+  meshVersion: number;
+  dimension: WorkerDimension;
+  smoothLighting: boolean;
+  computeLight: boolean;
+  data: Uint8Array;
+  light: Uint8Array;
+  biomes: Uint8Array;
+  neighbors?: NeighborMeshData;
+}
+
+export type ChunkWorkerRequest = GenerateChunkRequest | MeshChunkRequest;
+
+export interface GenerateChunkResponse {
+  type: 'generated';
+  requestId: number;
+  cx: number;
+  cz: number;
+  data: Uint8Array;
+  biomes: Uint8Array;
+  light: Uint8Array;
+}
+
+export interface MeshChunkResponse {
+  type: 'meshed';
+  requestId: number;
+  cx: number;
+  cz: number;
+  meshVersion: number;
+  light: Uint8Array;
+  mesh: ChunkMeshResult;
+}
+
+export type ChunkWorkerResponse = GenerateChunkResponse | MeshChunkResponse;
+
+let cachedGen: TerrainGenerator | null = null;
+let cachedSeed = 0;
+let cachedWorldType: WorkerWorldType = 'default';
+
+function getGenerator(seed: number, worldType: WorkerWorldType, dimension: WorkerDimension): TerrainGenerator {
+  if (!cachedGen || cachedSeed !== seed || cachedWorldType !== worldType) {
+    cachedGen = new TerrainGenerator(seed, worldType);
+    cachedSeed = seed;
+    cachedWorldType = worldType;
+  }
+  cachedGen.dimension = dimension;
+  return cachedGen;
+}
+
+function collectBufferTransfers(buf: MeshGeometryBuffers | null, transfers: Transferable[]) {
+  if (!buf) return;
+  transfers.push(
+    buf.positions.buffer,
+    buf.normals.buffer,
+    buf.uvs.buffer,
+    buf.colors.buffer,
+    buf.aLight.buffer,
+    buf.indices.buffer
+  );
+  if (buf.aFoliage) transfers.push(buf.aFoliage.buffer);
+  if (buf.aWaterDepth) transfers.push(buf.aWaterDepth.buffer);
+  if (buf.aTileRect) transfers.push(buf.aTileRect.buffer);
+}
+
+const workerSelf = globalThis as unknown as {
+  onmessage: ((e: MessageEvent<ChunkWorkerRequest>) => void) | null;
+  postMessage: (msg: ChunkWorkerResponse, transfer?: Transferable[]) => void;
+};
+
+if (typeof self !== 'undefined' && typeof workerSelf.postMessage === 'function') {
+  workerSelf.onmessage = (event: MessageEvent<ChunkWorkerRequest>) => {
+    const req = event.data;
+
+    if (req.type === 'generate') {
+      const gen = getGenerator(req.seed, req.worldType, req.dimension);
+      const biomes = new Uint8Array(TerrainGenerator.CHUNK_WIDTH * TerrainGenerator.CHUNK_DEPTH);
+      const data = gen.generateChunkData(req.cx, req.cz, biomes);
+      const hasSkyLight = req.dimension === 'overworld' || req.dimension === 'end';
+      const light = computeChunkLighting(data, undefined, undefined, hasSkyLight);
+
+      const response: GenerateChunkResponse = {
+        type: 'generated',
+        requestId: req.requestId,
+        cx: req.cx,
+        cz: req.cz,
+        data,
+        biomes,
+        light
+      };
+
+      workerSelf.postMessage(response, [data.buffer, biomes.buffer, light.buffer]);
+      return;
+    }
+
+    if (req.type === 'mesh') {
+      const hasSkyLight = req.dimension === 'overworld' || req.dimension === 'end';
+      const light = req.computeLight
+        ? computeChunkLighting(req.data, req.neighbors, req.light, hasSkyLight)
+        : req.light;
+
+      const mesh = meshChunkData(
+        req.cx,
+        req.cz,
+        req.data,
+        light,
+        req.biomes,
+        req.neighbors,
+        {
+          smoothLighting: req.smoothLighting,
+          seaLevel: TerrainGenerator.SEA_LEVEL
+        }
+      );
+
+      const transfers: Transferable[] = [light.buffer];
+      collectBufferTransfers(mesh.solid, transfers);
+      collectBufferTransfers(mesh.cutout, transfers);
+      collectBufferTransfers(mesh.water, transfers);
+
+      const response: MeshChunkResponse = {
+        type: 'meshed',
+        requestId: req.requestId,
+        cx: req.cx,
+        cz: req.cz,
+        meshVersion: req.meshVersion,
+        light,
+        mesh
+      };
+
+      workerSelf.postMessage(response, transfers);
+    }
+  };
+}

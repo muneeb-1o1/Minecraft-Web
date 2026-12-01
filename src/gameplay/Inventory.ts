@@ -1,10 +1,11 @@
-import { Block, ItemId, ITEM_DEFS, BLOCK_DEFS } from '../world/BlockTypes';
+import { Block, ItemId, ITEM_DEFS, BLOCK_DEFS, ItemEnchantment, EnchantmentType } from '../world/BlockTypes';
 
 export interface ItemStack {
   id: number;
   count: number;
   durability?: number;
   maxDurability?: number;
+  enchantments?: ItemEnchantment[];
 }
 
 export class Inventory {
@@ -25,6 +26,25 @@ export class Inventory {
     this.initDefaultStartingItems();
   }
 
+  private cloneStack(stack: ItemStack): ItemStack {
+    const copy: ItemStack = { id: stack.id, count: stack.count };
+    if (stack.durability !== undefined) copy.durability = stack.durability;
+    if (stack.maxDurability !== undefined) copy.maxDurability = stack.maxDurability;
+    if (stack.enchantments && stack.enchantments.length > 0) {
+      copy.enchantments = stack.enchantments.map((e) => ({ type: e.type, level: e.level }));
+    }
+    return copy;
+  }
+
+  private isPlainStack(stack: ItemStack): boolean {
+    const itemDef = ITEM_DEFS[stack.id];
+    const hasCustomDurability =
+      stack.durability !== undefined &&
+      (itemDef?.maxDurability === undefined || stack.durability !== itemDef.maxDurability);
+    const hasEnchantments = Boolean(stack.enchantments && stack.enchantments.length > 0);
+    return !hasCustomDurability && !hasEnchantments;
+  }
+
   // Starter survival items: wooden pickaxe, oak planks, torches, apple
   public initDefaultStartingItems() {
     const pickDef = ITEM_DEFS[ItemId.WOODEN_PICKAXE];
@@ -38,6 +58,13 @@ export class Inventory {
     this.slots[2] = { id: Block.TORCH, count: 16 };
     this.slots[3] = { id: ItemId.APPLE, count: 8 };
     this.slots[4] = { id: Block.DIRT, count: 32 };
+    this.onChange?.();
+  }
+
+  public clear() {
+    this.slots.fill(null);
+    this.armorSlots.fill(null);
+    this.selectedHotbarIndex = 0;
     this.onChange?.();
   }
 
@@ -61,7 +88,7 @@ export class Inventory {
 
   public setSlot(index: number, stack: ItemStack | null) {
     if (index < 0 || index >= Inventory.TOTAL_SIZE) return;
-    this.slots[index] = stack ? { ...stack } : null;
+    this.slots[index] = stack ? this.cloneStack(stack) : null;
     this.onChange?.();
   }
 
@@ -76,17 +103,65 @@ export class Inventory {
     return total;
   }
 
+  public getEnchantmentLevel(stack: ItemStack | null, type: EnchantmentType): number {
+    if (!stack) return 0;
+    if (stack.enchantments && stack.enchantments.length > 0) {
+      let best = 0;
+      for (const ench of stack.enchantments) {
+        if (ench.type === type && ench.level > best) {
+          best = ench.level;
+        }
+      }
+      if (best > 0) return best;
+    }
+
+    // Backwards-compatible fallback for legacy string enchantment property
+    const legacy = (stack as ItemStack & { enchantment?: string }).enchantment;
+    if (typeof legacy === 'string' && legacy.length > 0) {
+      const lower = legacy.toLowerCase();
+      const normalizedType = type.replace('_', ' ');
+      if (lower.startsWith(normalizedType)) {
+        if (lower.endsWith(' iii')) return 3;
+        if (lower.endsWith(' ii')) return 2;
+        return 1;
+      }
+    }
+    return 0;
+  }
+
+  public addItemStack(stack: ItemStack): boolean {
+    return this.addItem(
+      stack.id,
+      stack.count,
+      stack.durability,
+      stack.maxDurability,
+      stack.enchantments
+    );
+  }
+
   // Add item stack to inventory
-  public addItem(id: number, count: number, durability?: number, maxDurability?: number): boolean {
+  public addItem(
+    id: number,
+    count: number,
+    durability?: number,
+    maxDurability?: number,
+    enchantments?: ItemEnchantment[]
+  ): boolean {
+    if (count <= 0) return true;
+
     const itemDef = ITEM_DEFS[id];
     const maxStack = itemDef?.maxStack || 64;
     const isTool = maxStack === 1 || (itemDef && itemDef.maxDurability !== undefined);
+    const hasEnchantments = Boolean(enchantments && enchantments.length > 0);
+    const hasCustomDurability =
+      durability !== undefined &&
+      (itemDef?.maxDurability === undefined || durability !== itemDef.maxDurability);
 
-    // 1. If not a tool and no custom durability, try to merge into existing non-full stacks
-    if (!isTool && durability === undefined) {
+    // 1. Only merge plain unenchanted, undamaged non-tool stacks with matching plain stacks
+    if (!isTool && !hasCustomDurability && !hasEnchantments) {
       for (let i = 0; i < Inventory.TOTAL_SIZE; i++) {
         const slot = this.slots[i];
-        if (slot && slot.id === id && slot.count < maxStack) {
+        if (slot && slot.id === id && slot.count < maxStack && this.isPlainStack(slot)) {
           const canAdd = Math.min(count, maxStack - slot.count);
           slot.count += canAdd;
           count -= canAdd;
@@ -107,6 +182,11 @@ export class Inventory {
         if (toolMaxDur !== undefined) {
           newStack.durability = durability !== undefined ? durability : toolMaxDur;
           newStack.maxDurability = toolMaxDur;
+        } else if (durability !== undefined) {
+          newStack.durability = durability;
+        }
+        if (hasEnchantments && enchantments) {
+          newStack.enchantments = enchantments.map((e) => ({ type: e.type, level: e.level }));
         }
         this.slots[i] = newStack;
         count -= canAdd;
@@ -126,7 +206,22 @@ export class Inventory {
     const slot = this.slots[this.selectedHotbarIndex];
     if (!slot || slot.durability === undefined) return false;
 
-    slot.durability -= amount;
+    const unbreakingLevel = this.getEnchantmentLevel(slot, 'unbreaking');
+    let effectiveDamage = amount;
+    if (unbreakingLevel > 0 && amount > 0) {
+      effectiveDamage = 0;
+      const chance = 1 / (unbreakingLevel + 1);
+      for (let i = 0; i < amount; i++) {
+        if (Math.random() < chance) {
+          effectiveDamage++;
+        }
+      }
+      if (effectiveDamage === 0) {
+        return false;
+      }
+    }
+
+    slot.durability -= effectiveDamage;
     if (slot.durability <= 0) {
       this.slots[this.selectedHotbarIndex] = null;
       this.onChange?.();
@@ -171,7 +266,7 @@ export class Inventory {
   // Set armor slot directly
   public setArmorSlot(index: number, stack: ItemStack | null) {
     if (index < 0 || index >= 4) return;
-    this.armorSlots[index] = stack ? { ...stack } : null;
+    this.armorSlots[index] = stack ? this.cloneStack(stack) : null;
     this.onChange?.();
   }
 
@@ -186,7 +281,7 @@ export class Inventory {
     else if (itemDef.armorSlot === 'boots') slotIdx = 3;
 
     const previous = this.armorSlots[slotIdx];
-    this.armorSlots[slotIdx] = { ...stack, count: 1 };
+    this.armorSlots[slotIdx] = { ...this.cloneStack(stack), count: 1 };
     this.onChange?.();
     return previous;
   }
@@ -216,8 +311,8 @@ export class Inventory {
 
     const maxStack = ITEM_DEFS[from.id]?.maxStack || 64;
 
-    // Combine same items
-    if (to && to.id === from.id && to.count < maxStack) {
+    // Combine same items only when both stacks are plain and not tools
+    if (to && to.id === from.id && to.count < maxStack && this.isPlainStack(from) && this.isPlainStack(to)) {
       const transfer = Math.min(from.count, maxStack - to.count);
       to.count += transfer;
       from.count -= transfer;
@@ -266,10 +361,26 @@ export class Inventory {
     return true;
   }
 
+  private normalizeDeserializedStack(raw: any): ItemStack | null {
+    if (!raw || typeof raw !== 'object' || typeof raw.id !== 'number' || typeof raw.count !== 'number') {
+      return null;
+    }
+    const stack: ItemStack = { id: raw.id, count: raw.count };
+    if (typeof raw.durability === 'number') stack.durability = raw.durability;
+    if (typeof raw.maxDurability === 'number') stack.maxDurability = raw.maxDurability;
+    if (Array.isArray(raw.enchantments)) {
+      stack.enchantments = raw.enchantments
+        .filter((e: any) => e && typeof e.type === 'string' && typeof e.level === 'number')
+        .map((e: any) => ({ type: e.type as EnchantmentType, level: e.level }));
+    }
+    return stack;
+  }
+
   public serialize(): string {
     return JSON.stringify({
       slots: this.slots,
-      armor: this.armorSlots
+      armor: this.armorSlots,
+      selectedHotbarIndex: this.selectedHotbarIndex
     });
   }
 
@@ -277,14 +388,21 @@ export class Inventory {
     try {
       const parsed = JSON.parse(json);
       if (Array.isArray(parsed) && parsed.length === Inventory.TOTAL_SIZE) {
-        this.slots = parsed;
+        this.slots = parsed.map((s) => this.normalizeDeserializedStack(s));
         this.onChange?.();
       } else if (parsed && typeof parsed === 'object') {
         if (Array.isArray(parsed.slots)) {
-          this.slots = parsed.slots;
+          this.slots = new Array(Inventory.TOTAL_SIZE)
+            .fill(null)
+            .map((_, idx) => this.normalizeDeserializedStack(parsed.slots[idx]));
         }
         if (Array.isArray(parsed.armor) && parsed.armor.length === 4) {
-          this.armorSlots = parsed.armor;
+          this.armorSlots = parsed.armor.map((s: any) => this.normalizeDeserializedStack(s));
+        }
+        if (typeof parsed.selectedHotbarIndex === 'number') {
+          this.selectedHotbarIndex =
+            ((parsed.selectedHotbarIndex % Inventory.HOTBAR_SIZE) + Inventory.HOTBAR_SIZE) %
+            Inventory.HOTBAR_SIZE;
         }
         this.onChange?.();
       }
