@@ -17,6 +17,7 @@ import {
   ChunkWorkerResponse,
   WorkerDimension
 } from './ChunkWorker';
+import { DistantLodManager } from './DistantLodManager';
 import {
   AnyGraphicsPreset,
   GRAPHICS_PRESET_CONFIGS,
@@ -61,6 +62,7 @@ export class World {
   public generator: TerrainGenerator;
   public atlas: TextureAtlas;
   public fluidSimulator: FluidSimulator;
+  public lodManager: DistantLodManager;
 
   public overworldChunks: Map<string, Chunk> = new Map();
   public netherChunks: Map<string, Chunk> = new Map();
@@ -91,6 +93,9 @@ export class World {
   private nextRequestId: number = 1;
   private pendingGenRequests: Map<number, { dimension: WorkerDimension; cx: number; cz: number }> = new Map();
   private pendingMeshRequests: Map<number, { dimension: WorkerDimension; cx: number; cz: number; meshVersion: number; priority: boolean }> = new Map();
+  private pendingLodRequests: Map<number, { tx: number; tz: number; dimension: WorkerDimension }> = new Map();
+  private lastLodCenterX: number = 0;
+  private lastLodCenterZ: number = 0;
   private readyMeshQueue: { chunk: Chunk; mesh?: ChunkMeshResult; sectionsResult?: ChunkSectionsMeshResult; light: Uint8Array; meshVersion: number; priority: boolean }[] = [];
 
   // 1-entry chunk cache & zero-GC scratch state for hot block/raycast lookups
@@ -172,6 +177,7 @@ export class World {
     this.atlas = atlas;
     this.generator = new TerrainGenerator(seed, worldType);
     this.fluidSimulator = new FluidSimulator(this);
+    this.lodManager = new DistantLodManager(scene);
 
     const tileRectVec = (index: number) => {
       const [u0, v0, u1, v1] = TextureAtlas.getUV(index);
@@ -466,6 +472,18 @@ export class World {
           priority: meta.priority
         });
       }
+      return;
+    }
+
+    if (msg.type === 'lodTileGenerated') {
+      const meta = this.pendingLodRequests.get(msg.requestId);
+      this.pendingLodRequests.delete(msg.requestId);
+      if (!meta) return;
+      if (meta.dimension === this.currentDimension && this.currentDimension === 'overworld') {
+        this.lodManager.applyTileBuffers(msg.buffers);
+      } else {
+        this.lodManager.clearPendingWorker(msg.buffers.tx, msg.buffers.tz);
+      }
     }
   }
 
@@ -743,10 +761,12 @@ export class World {
                 }
               }
 
-              // Delicate animated shoreline contact foam + cascading waterfall aeration foam
-              float shoreCrest = 0.55 + 0.45 * sin(wp.x * 4.2 + wp.y * 3.8 + uTime * 2.8);
+              // Delicate animated dual-octave shoreline contact foam + cascading waterfall aeration foam
+              float shoreCrestA = 0.55 + 0.45 * sin(wp.x * 4.2 + wp.y * 3.8 + uTime * 2.8);
+              float shoreCrestB = 0.5 + 0.5 * cos(wp.x * 8.6 - wp.y * 7.4 - uTime * 3.6);
+              float shoreLace = mix(shoreCrestA, shoreCrestA * shoreCrestB, 0.55);
               float shoreFoam = !isWaterfallFace
-                ? smoothstep(0.30, 0.04, vWaterDepth) * (0.28 + 0.35 * shoreCrest)
+                ? (smoothstep(0.36, 0.03, vWaterDepth) * (0.26 + 0.48 * shoreLace))
                 : 0.0;
               float waterfallFoam = isWaterfallFace
                 ? (0.24 + 0.42 * pow(clamp(0.5 + 0.5 * sin(vCustomWorldPosition.y * 4.8 + uTime * 9.5 + (wp.x + wp.y) * 3.2), 0.0, 1.0), 1.8))
@@ -1269,11 +1289,14 @@ export class World {
     return {
       loadedChunks: this.chunks.size,
       activeSections,
-      lodTiles: 0,
+      lodTiles: this.lodManager.getActiveTileCount(),
       genQueue: this.generationQueue.length,
       meshQueue: this.meshQueue.length,
       priorityQueue: this.priorityMeshQueue.length,
-      pendingWorkers: this.pendingGenRequests.size + this.pendingMeshRequests.size
+      pendingWorkers:
+        this.pendingGenRequests.size +
+        this.pendingMeshRequests.size +
+        this.pendingLodRequests.size
     };
   }
 
@@ -1281,18 +1304,19 @@ export class World {
     const normalized = normalizeGraphicsPreset(preset);
     const cfg = GRAPHICS_PRESET_CONFIGS[normalized];
 
-    if (normalized === 'ultra') {
+    if (normalized === 'cinematic' || normalized === 'ultra') {
+      const isCin = normalized === 'cinematic';
       this.terrainMaterial.normalMap = this.atlas.normalTexture;
       this.terrainMaterial.roughnessMap = this.atlas.roughnessTexture;
       this.cutoutMaterial.normalMap = this.atlas.normalTexture;
       this.cutoutMaterial.roughnessMap = this.atlas.roughnessTexture;
-      this.waterMaterial.roughness = 0.04;
-      this.waterMaterial.metalness = 0.24;
+      this.waterMaterial.roughness = isCin ? 0.03 : 0.04;
+      this.waterMaterial.metalness = isCin ? 0.26 : 0.24;
       this.waterMaterial.opacity = 0.74;
-      this.terrainMaterial.roughness = 0.84;
-      this.terrainMaterial.metalness = 0.04;
-      this.terrainMaterial.normalScale.set(0.85, 0.85);
-      this.cutoutMaterial.normalScale.set(0.65, 0.65);
+      this.terrainMaterial.roughness = isCin ? 0.82 : 0.84;
+      this.terrainMaterial.metalness = isCin ? 0.05 : 0.04;
+      this.terrainMaterial.normalScale.set(isCin ? 0.90 : 0.85, isCin ? 0.90 : 0.85);
+      this.cutoutMaterial.normalScale.set(isCin ? 0.70 : 0.65, isCin ? 0.70 : 0.65);
     } else if (normalized === 'high') {
       this.terrainMaterial.normalMap = this.atlas.normalTexture;
       this.terrainMaterial.roughnessMap = this.atlas.roughnessTexture;
@@ -1331,10 +1355,16 @@ export class World {
       this.cutoutMaterial.normalScale.set(0.0, 0.0);
     }
 
+    this.lodManager.setLodRadiusChunks(cfg.lodRadiusChunks);
     this.setDynamicTorchLightCount(cfg.dynamicLightCount);
     this.setCutoutShadows(cfg.cutoutShadows);
     this.waterShimmer = cfg.waterShimmer;
-    const detailLevel = normalized === 'fast' ? 0.0 : normalized === 'medium' ? 1.0 : 2.0;
+    const detailLevel =
+      normalized === 'potato' || normalized === 'low'
+        ? 0.0
+        : normalized === 'medium'
+          ? 1.0
+          : 2.0;
     this.waterUniforms.uDetailLevel.value = detailLevel;
     this.terrainUniforms.uDetailLevel.value = detailLevel;
     this.waterUniforms.uWaterShimmer.value = cfg.waterShimmer ? 1.0 : 0.0;
@@ -1436,6 +1466,20 @@ export class World {
         this.terrainUniforms.uWindStrength.value = extra.windStrength;
       }
     }
+
+    this.lodManager.updateShaders(
+      timeSeconds,
+      this.lastLodCenterX,
+      64,
+      this.lastLodCenterZ,
+      this.terrainUniforms.uSunDirection.value,
+      sunColor,
+      this.terrainUniforms.uZenithColor.value,
+      this.terrainUniforms.uHorizonColor.value,
+      this.terrainUniforms.uFogRange.value,
+      this.terrainUniforms.uMistStrength.value,
+      this.terrainUniforms.uRainIntensity.value
+    );
   }
 
   public hasActiveWorkers(): boolean {
@@ -2058,7 +2102,47 @@ export class World {
       }
     }
 
+    this.lastLodCenterX = playerX;
+    this.lastLodCenterZ = playerZ;
+    this.lodManager.updateAroundPlayer(
+      playerX,
+      playerZ,
+      this.renderDistance,
+      this.generator,
+      this.currentDimension,
+      dt,
+      useWorkers ? (tx, tz) => this.dispatchLodTileWorker(tx, tz) : undefined
+    );
+
     this.updateDynamicTorchLights(playerX, playerZ, dt);
+  }
+
+  private dispatchLodTileWorker(tx: number, tz: number): boolean {
+    if (
+      this.workers.length === 0 ||
+      this.pendingLodRequests.size >= 8 ||
+      this.pendingMeshRequests.size >= 10
+    ) {
+      return false;
+    }
+    const worker = this.workers[this.workerRoundRobin % this.workers.length];
+    this.workerRoundRobin++;
+    const requestId = this.nextRequestId++;
+    this.pendingLodRequests.set(requestId, {
+      tx,
+      tz,
+      dimension: this.currentDimension
+    });
+    const req: ChunkWorkerRequest = {
+      type: 'generateLodTile',
+      requestId,
+      tx,
+      tz,
+      seed: this.generator.seed,
+      worldType: this.generator.worldType
+    };
+    worker.postMessage(req);
+    return true;
   }
 
   private flushReadyMeshes(centerCX: number, centerCZ: number, maxUploads: number = 2) {
@@ -2394,7 +2478,9 @@ export class World {
     this.priorityQueuedKeys.clear();
     this.generationQueue = [];
     this.queuedGenKeys.clear();
+    this.pendingLodRequests.clear();
     this.fluidSimulator.clear();
+    this.lodManager.clear();
     this.invalidateChunkCache();
     this.lastScanCX = 999999;
     this.lastScanCZ = 999999;
@@ -2467,12 +2553,14 @@ export class World {
     this.workers = [];
     this.pendingGenRequests.clear();
     this.pendingMeshRequests.clear();
+    this.pendingLodRequests.clear();
     this.pendingGenKeys.clear();
     this.priorityMeshQueue = [];
     this.priorityQueuedKeys.clear();
     this.readyMeshQueue = [];
     this.invalidateChunkCache();
     this.fluidSimulator.clear();
+    this.lodManager.dispose();
 
     for (const light of this.dynamicTorchLights) {
       this.scene.remove(light);

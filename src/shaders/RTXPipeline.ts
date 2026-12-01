@@ -392,8 +392,11 @@ export class RTXPipeline {
 
     this.gradingPass.uniforms.time.value = timeSeconds;
     this.gradingPass.uniforms.isUnderwater.value = isHeadUnderwater ? 1.0 : 0.0;
-    const goldenWarmthBoost = THREE.MathUtils.clamp(1.0 - Math.abs(sunElevation - 0.08) / 0.28, 0.0, 1.0) * 0.06;
-    const baseWarmth = this.currentPreset === 'ultra' ? 0.12 : this.currentPreset === 'high' ? 0.08 : 0.04;
+    const goldenWarmthBoost = THREE.MathUtils.clamp(1.0 - Math.abs(sunElevation - 0.08) / 0.28, 0.0, 1.0) * 0.065;
+    const baseWarmth =
+      this.currentPreset === 'cinematic' ? 0.14 :
+      this.currentPreset === 'ultra' ? 0.11 :
+      this.currentPreset === 'high' ? 0.08 : 0.04;
     this.gradingPass.uniforms.warmth.value = baseWarmth + goldenWarmthBoost;
   }
 
@@ -414,13 +417,19 @@ export class RTXPipeline {
     this.gradingSaturation = cfg.saturation;
     this.gradingExposure = cfg.exposure;
     this.gradingVignette = cfg.vignetteStrength;
-    this.gradingWarmth = normalized === 'ultra' ? 0.12 : normalized === 'high' ? 0.08 : 0.04;
+    this.gradingWarmth =
+      normalized === 'cinematic' ? 0.14 :
+      normalized === 'ultra' ? 0.11 :
+      normalized === 'high' ? 0.08 : 0.04;
 
     if (!cfg.pipelineEnabled) {
       this.isEnabled = false;
       if (this.bloomPass) this.bloomPass.enabled = false;
       if (this.godRaysPass) this.godRaysPass.enabled = false;
-      const directToneMapping = normalized === 'fast' ? THREE.LinearToneMapping : THREE.ACESFilmicToneMapping;
+      const directToneMapping =
+        normalized === 'potato' || normalized === 'low'
+          ? THREE.LinearToneMapping
+          : THREE.ACESFilmicToneMapping;
       this.savedToneMapping = directToneMapping;
       this.renderer.toneMapping = directToneMapping;
       this.renderer.toneMappingExposure = cfg.exposure;

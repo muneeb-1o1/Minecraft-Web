@@ -62,19 +62,23 @@ export interface PersistedSettingsState {
   touchHaptics?: boolean;
 }
 
-const PRESET_ORDER: GraphicsPreset[] = ['fast', 'medium', 'high', 'ultra'];
+const PRESET_ORDER: GraphicsPreset[] = ['potato', 'low', 'medium', 'high', 'ultra', 'cinematic'];
 const PRESET_DISPLAY_NAMES: Record<GraphicsPreset, string> = {
-  fast: 'Performance (60+ FPS)',
-  medium: 'Balanced (Recommended)',
-  high: 'Cinematic (HDR)',
-  ultra: 'Cinematic Ultra'
+  potato: 'Potato (Playability First)',
+  low: 'Low (Entry Laptop / Mobile)',
+  medium: 'Medium (Recommended)',
+  high: 'High (HDR + God Rays)',
+  ultra: 'Ultra (Dedicated GPU)',
+  cinematic: 'Cinematic (26-Chunk Horizon)'
 };
 
 const PRESET_DESCRIPTIONS: Record<GraphicsPreset, string> = {
-  fast: 'Fastest frame rate with lightweight lighting and crisp vanilla blocks.',
-  medium: 'Smooth shadows, fancy skies, and great performance on most devices.',
-  high: 'HDR bloom, volumetric clouds, and rich sunlight god rays.',
-  ultra: 'Maximum shadow detail, extended view distance, and full cinematic shaders.'
+  potato: 'Ultra-light vanilla pass for integrated GPUs & older Chromebooks.',
+  low: 'Lightweight shadows-free pass with 10-chunk distant terrain horizon.',
+  medium: 'Crisp shadows, single-pass ACES, and 16-chunk Horizon LOD vistas (60 FPS target).',
+  high: 'HDR bloom, volumetric clouds, god rays, and 20-chunk distant peaks.',
+  ultra: 'Full PBR normal/roughness maps, leaf shadows, and 24-chunk horizon terrain.',
+  cinematic: '4096px shadows, cinematic grading, and full 26-chunk continuous mountain horizons.'
 };
 
 export class OptionsManager {
@@ -318,7 +322,7 @@ export class OptionsManager {
     this.fpsPillEl?.classList.toggle('hidden', !this.showFps);
     this.debugScreen.setFpsPillVisible?.(this.showFps);
 
-    const isShaderPreset = this.currentGraphicsPreset !== 'fast';
+    const isShaderPreset = this.currentGraphicsPreset !== 'potato' && this.currentGraphicsPreset !== 'low';
     if (this.graphicsPresetBtn) {
       this.graphicsPresetBtn.textContent = `Graphics Quality: ${PRESET_DISPLAY_NAMES[this.currentGraphicsPreset]}`;
     }
@@ -774,7 +778,7 @@ export class OptionsManager {
 
     // 8. RTX Shadow Quality
     this.shadowQualityBtn?.addEventListener('click', () => {
-      if (this.currentGraphicsPreset === 'fast') {
+      if (this.currentGraphicsPreset === 'potato' || this.currentGraphicsPreset === 'low') {
         this.applyPreset('high');
       }
 
@@ -795,7 +799,7 @@ export class OptionsManager {
 
     // 8b. RTX Volumetric God Rays
     this.toggleGodRaysBtn?.addEventListener('click', () => {
-      if (this.currentGraphicsPreset === 'fast') {
+      if (this.currentGraphicsPreset === 'potato' || this.currentGraphicsPreset === 'low') {
         this.applyPreset('high');
       }
       if (this.gameCallbacks) {
@@ -810,7 +814,7 @@ export class OptionsManager {
 
     // 8c. RTX Bloom Radiant Glow
     this.toggleBloomBtn?.addEventListener('click', () => {
-      if (this.currentGraphicsPreset === 'fast') {
+      if (this.currentGraphicsPreset === 'potato' || this.currentGraphicsPreset === 'low') {
         this.applyPreset('high');
       }
       if (this.gameCallbacks) {
