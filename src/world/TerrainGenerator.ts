@@ -779,6 +779,93 @@ export class TerrainGenerator {
         }
       }
     }
+
+    // 7. Living Biome Micro-Props: shoreline pebble banks, mossy boulders & fallen logs (kept clear of central spawn hub)
+    for (let z = 1; z < 15; z++) {
+      for (let x = 1; x < 15; x++) {
+        const worldX = startX + x;
+        const worldZ = startZ + z;
+        if (worldX * worldX + worldZ * worldZ < 256) continue; // preserve spawn landing clear
+
+        const surfaceY = surfaceHeights[z * 16 + x];
+        if (surfaceY < TerrainGenerator.SEA_LEVEL - 1 || surfaceY + 3 >= TerrainGenerator.CHUNK_HEIGHT) continue;
+        const biome = indexToBiome(columnBiomes[z * 16 + x]);
+        const topBlock = data[TerrainGenerator.getIndex(x, surfaceY, z)];
+        const aboveBlock = data[TerrainGenerator.getIndex(x, surfaceY + 1, z)];
+
+        // 7a. Shoreline gravel/pebble patches adjacent to sea-level water
+        if (
+          Math.abs(surfaceY - TerrainGenerator.SEA_LEVEL) <= 1 &&
+          (topBlock === Block.SAND || topBlock === Block.GRASS || topBlock === Block.DIRT) &&
+          (aboveBlock === Block.AIR || aboveBlock === Block.WATER) &&
+          hash2D(worldX, worldZ, this.seed + 9101) > 0.80
+        ) {
+          const touchesWater =
+            data[TerrainGenerator.getIndex(x + 1, TerrainGenerator.SEA_LEVEL, z)] === Block.WATER ||
+            data[TerrainGenerator.getIndex(x - 1, TerrainGenerator.SEA_LEVEL, z)] === Block.WATER ||
+            data[TerrainGenerator.getIndex(x, TerrainGenerator.SEA_LEVEL, z + 1)] === Block.WATER ||
+            data[TerrainGenerator.getIndex(x, TerrainGenerator.SEA_LEVEL, z - 1)] === Block.WATER;
+          if (touchesWater) {
+            data[TerrainGenerator.getIndex(x, surfaceY, z)] = Block.GRAVEL;
+            continue;
+          }
+        }
+
+        if (surfaceY <= TerrainGenerator.SEA_LEVEL + 1 || aboveBlock !== Block.AIR) continue;
+        if (topBlock !== Block.GRASS && topBlock !== Block.DIRT && topBlock !== Block.SNOW) continue;
+
+        // 7b. Mossy boulders in Forest / Snowy Taiga / Mountains
+        if (
+          (biome === BiomeType.FOREST || biome === BiomeType.SNOWY_TAIGA || biome === BiomeType.MOUNTAINS) &&
+          hash2D(worldX, worldZ, this.seed + 9201) > 0.994
+        ) {
+          const bx0 = x;
+          const bz0 = z;
+          data[TerrainGenerator.getIndex(bx0, surfaceY + 1, bz0)] = Block.COBBLESTONE;
+          if (data[TerrainGenerator.getIndex(bx0 + 1, surfaceY + 1, bz0)] === Block.AIR) {
+            data[TerrainGenerator.getIndex(bx0 + 1, surfaceY + 1, bz0)] =
+              biome === BiomeType.SNOWY_TAIGA ? Block.COBBLESTONE : Block.MOSS_BLOCK;
+          }
+          if (data[TerrainGenerator.getIndex(bx0, surfaceY + 1, bz0 + 1)] === Block.AIR) {
+            data[TerrainGenerator.getIndex(bx0, surfaceY + 1, bz0 + 1)] = Block.MOSS_BLOCK;
+          }
+          if (hash2D(worldX, worldZ, this.seed + 9202) > 0.45 && data[TerrainGenerator.getIndex(bx0, surfaceY + 2, bz0)] === Block.AIR) {
+            data[TerrainGenerator.getIndex(bx0, surfaceY + 2, bz0)] =
+              biome === BiomeType.SNOWY_TAIGA ? Block.COBBLESTONE : Block.MOSS_BLOCK;
+          }
+          continue;
+        }
+
+        // 7c. Fallen mossy logs with mushroom cap on top in Forest / Plains
+        if (
+          x <= 11 &&
+          (biome === BiomeType.FOREST || biome === BiomeType.PLAINS) &&
+          hash2D(worldX, worldZ, this.seed + 9301) > 0.995
+        ) {
+          const logLen = hash2D(worldX, worldZ, this.seed + 9302) > 0.5 ? 3 : 2;
+          let canLay = true;
+          for (let ox = 0; ox < logLen; ox++) {
+            const sy = surfaceHeights[z * 16 + (x + ox)];
+            const ground = data[TerrainGenerator.getIndex(x + ox, surfaceY, z)];
+            const air = data[TerrainGenerator.getIndex(x + ox, surfaceY + 1, z)];
+            if (Math.abs(sy - surfaceY) > 0 || (ground !== Block.GRASS && ground !== Block.DIRT) || air !== Block.AIR) {
+              canLay = false;
+              break;
+            }
+          }
+          if (canLay) {
+            const logBlock = hash2D(worldX, worldZ, this.seed + 9303) > 0.72 ? Block.BIRCH_LOG : Block.OAK_LOG;
+            for (let ox = 0; ox < logLen; ox++) {
+              data[TerrainGenerator.getIndex(x + ox, surfaceY + 1, z)] = logBlock;
+            }
+            if (data[TerrainGenerator.getIndex(x + 1, surfaceY + 2, z)] === Block.AIR) {
+              data[TerrainGenerator.getIndex(x + 1, surfaceY + 2, z)] =
+                hash2D(worldX, worldZ, this.seed + 9304) > 0.45 ? Block.BROWN_MUSHROOM : Block.RED_MUSHROOM;
+            }
+          }
+        }
+      }
+    }
   }
 
   // Deterministic grid-jittered tree placement (never creates side-by-side trunk clusters, identical across chunks)

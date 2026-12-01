@@ -91,7 +91,9 @@ export class DayNightCycle {
   private sunDirOut: THREE.Vector3 = new THREE.Vector3();
   private sunColorOut: THREE.Color = new THREE.Color();
   private horizonColorOut: THREE.Color = new THREE.Color();
+  private zenithColorOut: THREE.Color = new THREE.Color();
   private rayleighColorOut: THREE.Color = new THREE.Color();
+  private cloudOffsetOut: THREE.Vector2 = new THREE.Vector2();
   private tempVecA: THREE.Vector3 = new THREE.Vector3();
   private tempVecB: THREE.Vector3 = new THREE.Vector3();
   private tempRight: THREE.Vector3 = new THREE.Vector3();
@@ -659,21 +661,22 @@ export class DayNightCycle {
           float forwardScatter = pow(max(dot(-V, S), 0.0), 3.2);
           float sunRim = (0.35 + 0.65 * sunWrap) * forwardScatter;
 
-          vec3 dayLit = uCloudTint * mix(0.76, 1.08, sunWrap + topBoost);
-          vec3 goldenRim = mix(vec3(1.0, 0.56, 0.24), uSunColor, 0.45) * goldenWindow * (0.28 + 0.72 * sunRim) * (1.0 - uRainFactor * 0.7);
-          vec3 nightShade = vec3(0.14, 0.20, 0.36) * mix(0.75, 1.15, max(N.y, 0.0));
+          vec3 dayLit = uCloudTint * mix(0.62, 1.04, sunWrap + topBoost);
+          vec3 goldenRim = mix(vec3(1.0, 0.34, 0.07), uSunColor, 0.45) * goldenWindow * (0.30 + 0.75 * sunRim) * (1.0 - uRainFactor * 0.7);
+          vec3 nightShade = vec3(0.025, 0.045, 0.12) * mix(0.75, 1.15, max(N.y, 0.0));
 
-          vec3 finalCol = baseCol * mix(dayLit, nightShade, uNightFactor * 0.78);
-          finalCol += baseCol * goldenRim * 0.68;
+          vec3 finalCol = baseCol * mix(dayLit, nightShade, uNightFactor * 0.82);
+          finalCol += baseCol * goldenRim * 0.58;
 
           // Overcast storm flattening
-          finalCol = mix(finalCol, uCloudTint * 0.82, uRainFactor * 0.45);
+          finalCol = mix(finalCol, uCloudTint * 0.65, uRainFactor * 0.45);
 
           // Soft radial horizon fade so cloud sheets never show hard edges
           float cloudDist = length(vCloudLocalPos.xz);
           float edgeFade = 1.0 - smoothstep(130.0, 212.0, cloudDist);
 
           gl_FragColor = vec4(finalCol, uOpacity * texAlpha * edgeFade);
+          #include <colorspace_fragment>
         }
       `,
       transparent: true,
@@ -865,7 +868,8 @@ export class DayNightCycle {
     dt: number,
     playerPos: THREE.Vector3,
     weatherAttenuation: number = 1.0,
-    dimension: SkyDimension = 'overworld'
+    dimension: SkyDimension = 'overworld',
+    auroraStrength: number = 0.78
   ) {
     this.elapsedSeconds += dt;
     this.rainAttenuation = THREE.MathUtils.clamp(weatherAttenuation, 0.1, 1.0);
@@ -983,20 +987,20 @@ export class DayNightCycle {
       this.sunGlowMesh.visible = false;
       this.moonGlowMesh.visible = false;
     } else if (sunElevation > 0.20) {
-      // 1. Broad Sunny Daylight
+      // 1. Broad Sunny Daylight — crisp optical cerulean zenith & airy Horizon pale-blue mist
       const t = Math.min(1, (sunElevation - 0.20) / 0.55);
-      skyColor.setHex(0x9bc2ff).lerp(this.tempColorB.setHex(0x71a5f5), t);
-      this.zenithColor.setHex(0x4c87eb).lerp(this.tempColorB.setHex(0x2e6be0), t);
-      this.horizonColor.setHex(0xb8d7ff).lerp(this.tempColorB.setHex(0x9dc6fc), t);
+      skyColor.setHex(0xa8ceff).lerp(this.tempColorB.setHex(0x84b8fa), t);
+      this.zenithColor.setHex(0x5292eb).lerp(this.tempColorB.setHex(0x4688e8), t);
+      this.horizonColor.setHex(0xc8e3ff).lerp(this.tempColorB.setHex(0xb6dcff), t);
       this.sunColor.setHex(0xfff4d4).lerp(this.tempColorB.setHex(0xfffaea), t);
 
-      this.ambientLight.intensity = THREE.MathUtils.lerp(0.50, 0.58, t) * (0.65 + 0.35 * this.rainAttenuation);
-      this.ambientLight.color.setHex(0xf4f8ff);
-      this.hemisphereLight.intensity = THREE.MathUtils.lerp(0.38, 0.46, t) * (0.68 + 0.32 * this.rainAttenuation);
-      this.hemisphereLight.color.setHex(0xd4eaff);
-      this.hemisphereLight.groundColor.setHex(0x7da85b);
+      this.ambientLight.intensity = THREE.MathUtils.lerp(0.48, 0.54, t) * (0.65 + 0.35 * this.rainAttenuation);
+      this.ambientLight.color.setHex(0xf2f7ff);
+      this.hemisphereLight.intensity = THREE.MathUtils.lerp(0.42, 0.50, t) * (0.68 + 0.32 * this.rainAttenuation);
+      this.hemisphereLight.color.setHex(0xc8e4ff);
+      this.hemisphereLight.groundColor.setHex(0x6e984e);
 
-      this.sunLight.intensity = THREE.MathUtils.lerp(0.68, 1.05, t) * this.rainAttenuation;
+      this.sunLight.intensity = THREE.MathUtils.lerp(0.72, 1.12, t) * this.rainAttenuation;
       this.sunLight.color.copy(this.sunColor);
       this.moonLight.intensity = 0.0;
 
@@ -1122,7 +1126,8 @@ export class DayNightCycle {
         rainFactor,
         lightning: this.lightningFlashFactor,
         timeSeconds: this.elapsedSeconds,
-        dimension
+        dimension,
+        auroraStrength
       });
     }
   }
@@ -1156,6 +1161,14 @@ export class DayNightCycle {
 
   public getSunColor(): THREE.Color {
     return this.sunColorOut.copy(this.sunColor);
+  }
+
+  public getZenithColor(): THREE.Color {
+    return this.zenithColorOut.copy(this.zenithColor);
+  }
+
+  public getCloudOffset(): THREE.Vector2 {
+    return this.cloudOffsetOut.copy(this.cloudOffset);
   }
 
   public getSunElevation(): number {

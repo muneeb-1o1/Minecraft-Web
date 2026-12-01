@@ -112,6 +112,19 @@ class Game {
   private titleCenter: THREE.Vector3 = new THREE.Vector3(0, 62, 0);
   private fogSkyScratch: THREE.Color = new THREE.Color();
   private fogTargetScratch: THREE.Color = new THREE.Color();
+  private shaderZenithScratch: THREE.Color = new THREE.Color(0x4688e8);
+  private shaderHorizonScratch: THREE.Color = new THREE.Color(0xb6dcff);
+  private caveDarkScratch: THREE.Color = new THREE.Color(0x090b10);
+  private currentUndergroundFactor: number = 0;
+  private shaderExtraScratch = {
+    zenithColor: this.shaderZenithScratch,
+    fogRange: 88.0,
+    mistStrength: 0.35,
+    rainIntensity: 0.0,
+    wetness: 0.0,
+    cloudOffset: new THREE.Vector2(),
+    windStrength: 1.0
+  };
   private ripplePosScratch: THREE.Vector3 = new THREE.Vector3();
   private lastAtmosPx: number = Number.NaN;
   private lastAtmosPz: number = Number.NaN;
@@ -360,6 +373,9 @@ class Game {
     this.player.onWaterSplash = (pos, count) => {
       this.splashSystem.spawnSplash(pos, count);
       this.interaction.spawnWaterSplashParticles(pos, count);
+    };
+    this.player.onUnderwaterBubble = (x, y, z) => {
+      this.particleEmitter.spawnUnderwaterBubble(x, y, z);
     };
     this.player.onSpawnSprintParticle = (x, y, z, vx, vy, vz) => {
       this.particleEmitter.spawnSprintDust(x, y, z, vx, vy, vz);
@@ -1043,11 +1059,19 @@ class Game {
           this.mobManager.update(dt, this.player.position, this.dayNight, this.player.currentHeldItemId);
           this.potionManager.update(dt);
           this.dayNight.isNightVisionActive = this.player.hasNightVision;
+          const auroraBiomeBoost =
+            this.cachedAtmosBiome === BiomeType.SNOWY_TAIGA || this.cachedAtmosBiome === BiomeType.MOUNTAINS
+              ? 1.0
+              : this.cachedAtmosBiome === BiomeType.DESERT || this.cachedAtmosBiome === BiomeType.BADLANDS
+                ? 0.22
+                : 0.65;
+          const auroraStrength = auroraBiomeBoost * Math.max(0.15, 1.0 - this.weatherSystem.rainIntensity * 0.85);
           this.dayNight.update(
             dt,
             this.player.position,
             this.weatherSystem.getSunAttenuation(),
-            this.world.currentDimension
+            this.world.currentDimension,
+            auroraStrength
           );
           this.world.updateAroundPlayer(this.player.position.x, this.player.position.z, dt);
           this.interaction.enchantingManager.update(dt, this.player.position, this.world);
@@ -1158,6 +1182,7 @@ class Game {
         this.debugScreen.update(now);
       } else {
         // Golden-hour 3D vista orbit on title screen (non-blocking height sample)
+        this.currentUndergroundFactor = 0;
         this.titlePanoramaAngle += dt * 0.065;
         const radius = 26;
         const camX = this.titleCenter.x + Math.sin(this.titlePanoramaAngle) * radius;
@@ -1167,16 +1192,54 @@ class Game {
         this.camera.position.set(camX, camY, camZ);
         this.camera.lookAt(this.titleCenter.x, this.titleCenter.y - 2, this.titleCenter.z);
 
-        this.dayNight.update(dt, this.titleCenter, 1.0, 'overworld');
+        this.dayNight.update(dt, this.titleCenter, 1.0, 'overworld', 0.68);
         this.particleEmitter.update(dt, this.titleCenter, this.world, undefined, this.tempLookDir, false);
       }
 
-      // Sync PBR World Shaders + Post-processing Sun
+      // Sync PBR World Shaders + Atmospheric Aerial Perspective + Post-processing Sun
       const isHeadUnderwater = this.isInGame && this.player ? this.player.isHeadUnderwater : false;
       const sunIntensity =
         this.world.currentDimension === 'overworld'
           ? Math.max(0.05, this.dayNight.sunLight.intensity)
           : 0.4;
+
+      const rainIntensity = this.isInGame ? this.weatherSystem.rainIntensity : 0.0;
+      const wetness = this.isInGame ? this.weatherSystem.getSurfaceWetness() : 0.0;
+      const windStrength = this.isInGame ? this.weatherSystem.getWindStrength() : 1.05;
+      const sunElev = this.dayNight.getSunElevation();
+      const goldenMist = THREE.MathUtils.clamp(1.0 - Math.abs(sunElev - 0.04) / 0.28, 0.0, 1.0);
+      const mistStrength = this.isInGame
+        ? THREE.MathUtils.clamp(0.22 + goldenMist * 0.34 + rainIntensity * 0.38, 0.14, 0.85)
+        : 0.34;
+      let fogRange = Math.max(68.0, (this.world.renderDistance - 0.25) * 16.0);
+
+      if (this.world.currentDimension === 'nether') {
+        this.shaderZenithScratch.setHex(0x220404);
+        this.shaderHorizonScratch.setHex(0x350808);
+        fogRange = Math.min(fogRange, 48.0);
+      } else if (this.world.currentDimension === 'end') {
+        this.shaderZenithScratch.setHex(0x05030c);
+        this.shaderHorizonScratch.setHex(0x0b0614);
+        fogRange = Math.min(fogRange, 66.0);
+      } else {
+        this.shaderZenithScratch.copy(this.dayNight.getZenithColor());
+        this.shaderHorizonScratch.copy(this.dayNight.getAtmosphericHorizonColor());
+        if (this.isInGame && this.currentUndergroundFactor > 0.01) {
+          const caveBlend = this.currentUndergroundFactor * 0.96;
+          this.shaderZenithScratch.lerp(this.caveDarkScratch, caveBlend);
+          this.shaderHorizonScratch.lerp(this.caveDarkScratch, caveBlend);
+          fogRange = THREE.MathUtils.lerp(fogRange, 36.0, this.currentUndergroundFactor);
+        }
+      }
+
+      this.shaderExtraScratch.zenithColor = this.shaderZenithScratch;
+      this.shaderExtraScratch.fogRange = fogRange;
+      this.shaderExtraScratch.mistStrength = mistStrength;
+      this.shaderExtraScratch.rainIntensity = rainIntensity;
+      this.shaderExtraScratch.wetness = wetness;
+      this.shaderExtraScratch.cloudOffset.copy(this.dayNight.getCloudOffset());
+      this.shaderExtraScratch.windStrength = windStrength;
+
       this.world.updateShaders(
         timeSec,
         this.dayNight.getSunDirection(),
@@ -1184,7 +1247,8 @@ class Game {
         this.dayNight.getSkyColor(),
         sunIntensity,
         isHeadUnderwater,
-        this.dayNight.getAtmosphericHorizonColor()
+        this.shaderHorizonScratch,
+        this.shaderExtraScratch
       );
 
       this.rtxPipeline.updateSun(
@@ -1203,6 +1267,7 @@ class Game {
   private updateAtmosphereAndFog() {
     if (!this.fogEnabled) {
       this.scene.fog = null;
+      this.currentUndergroundFactor = 0;
       return;
     }
 
@@ -1215,18 +1280,21 @@ class Game {
       (fog as any).userData = { isUnderwater: false };
       fog.color.setHex(0x350808);
       fog.density = 0.022;
+      this.currentUndergroundFactor = 0;
       return;
     }
     if (this.world.currentDimension === 'end') {
       (fog as any).userData = { isUnderwater: false };
       fog.color.setHex(0x0b0614);
       fog.density = 0.012;
+      this.currentUndergroundFactor = 0;
       return;
     }
     if (this.player.isHeadUnderwater) {
       (fog as any).userData = { isUnderwater: true };
       fog.color.setHex(0x0a2e58);
       fog.density = 0.042;
+      this.currentUndergroundFactor = 0;
       return;
     }
 
@@ -1263,6 +1331,7 @@ class Game {
     }
     const depthUnderground = (this.cachedSurfaceY - 3.0) - this.player.position.y;
     const undergroundFactor = THREE.MathUtils.clamp(depthUnderground / 7.0, 0.0, 1.0);
+    this.currentUndergroundFactor = undergroundFactor;
 
     if (undergroundFactor > 0.01) {
       this.fogTargetScratch.setHex(0x090b10);

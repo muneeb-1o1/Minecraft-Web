@@ -41,6 +41,8 @@ export class WeatherSystem {
 
   // Weather state & transitions
   public rainIntensity: number = 0.0; // 0 (clear) to 1 (full storm)
+  public surfaceWetness: number = 0.0; // 0 (dry) to 1 (saturated puddles)
+  public windStrength: number = 1.0; // 1.0 calm breeze up to ~3.2 thunderstorm gusts
   private targetRainIntensity: number = 0.0;
   private sunAttenuation: number = 1.0; // 1.0 clear down to 0.38 storm
   private thunderTimer: number = 10;
@@ -228,6 +230,14 @@ export class WeatherSystem {
     return this.sunAttenuation;
   }
 
+  public getSurfaceWetness(): number {
+    return this.surfaceWetness;
+  }
+
+  public getWindStrength(): number {
+    return this.windStrength;
+  }
+
   public update(
     dt: number,
     playerPos: THREE.Vector3,
@@ -250,8 +260,30 @@ export class WeatherSystem {
     // Store sun attenuation smoothly (1.0 clear -> 0.38 severe thunderstorm)
     this.sunAttenuation = THREE.MathUtils.clamp(1.0 - this.rainIntensity * 0.62, 0.38, 1.0);
 
-    // Height-based & storm-intensity rain audio attenuation
     const isPrecipitating = this.rainIntensity > 0.004;
+    const showSnowCold = isColdOrHighAltitude || playerPos.y >= 78;
+
+    // Accumulate surface wetness during liquid rain and dry gradually when rain stops (including clear weather)
+    if (isPrecipitating && !showSnowCold) {
+      this.surfaceWetness = Math.min(1.0, this.surfaceWetness + dt * 0.11 * Math.max(0.35, this.rainIntensity));
+    } else {
+      this.surfaceWetness = Math.max(0.0, this.surfaceWetness - dt * 0.045);
+    }
+
+    // Dynamic breeze -> thunderstorm gusting wind multiplier
+    const surgeWave =
+      0.5 +
+      0.32 * Math.sin(this.elapsedSeconds * 0.62) +
+      0.18 * Math.cos(this.elapsedSeconds * 1.43);
+    const targetWind = !isPrecipitating
+      ? 1.0 + surgeWave * 0.24
+      : this.currentWeather === 'thunder'
+        ? 1.85 + surgeWave * 1.35 * this.rainIntensity
+        : 1.25 + surgeWave * 0.85 * this.rainIntensity;
+    const windLerp = Math.min(1.0, dt * 2.5);
+    this.windStrength += (THREE.MathUtils.clamp(targetWind, 0.85, 3.2) - this.windStrength) * windLerp;
+
+    // Height-based & storm-intensity rain audio attenuation
     if (!isPrecipitating) {
       this.rainPoints.visible = false;
       this.snowPoints.visible = false;
@@ -269,7 +301,7 @@ export class WeatherSystem {
       this.sounds.setRainIntensity(0.0);
     }
 
-    const showSnow = isColdOrHighAltitude || playerPos.y >= 78;
+    const showSnow = showSnowCold;
     const showRain = !showSnow;
 
     this.rainPoints.visible = showRain;
