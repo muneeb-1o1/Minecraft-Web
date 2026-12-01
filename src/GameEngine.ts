@@ -37,6 +37,7 @@ import {
   AdaptiveFpsGuardian,
   AnyGraphicsPreset,
   calculateRenderDimensions,
+  detectRecommendedPreset,
   GRAPHICS_PRESET_CONFIGS,
   GraphicsPreset,
   normalizeGraphicsPreset
@@ -178,11 +179,12 @@ export class Game {
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.05;
+    this.renderer.info.autoReset = false;
 
     this.scene = new THREE.Scene();
     this.scene.fog = new THREE.FogExp2(0x78a7ff, 0.0065);
 
-    this.camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 560);
+    this.camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 900);
     this.scene.add(this.camera);
 
     (window as any).game = this;
@@ -400,12 +402,15 @@ export class Game {
     const cfg = GRAPHICS_PRESET_CONFIGS[normalized];
 
     this.renderer.shadowMap.enabled = cfg.shadowResolution > 0;
-    this.renderer.shadowMap.type = (normalized === 'high' || normalized === 'ultra')
+    this.renderer.shadowMap.type = (normalized === 'high' || normalized === 'ultra' || normalized === 'cinematic')
       ? THREE.PCFSoftShadowMap
       : THREE.PCFShadowMap;
     this.dayNight.setShadowResolution(cfg.shadowResolution);
     this.dayNight.setShadowFrustum(cfg.shadowFrustum);
     this.dayNight.setCloudQuality(cfg.cloudQuality);
+    if (this.isInGame) {
+      this.world.renderDistance = cfg.renderDistance;
+    }
     this.world.setGraphicsPreset(normalized);
     this.world.setCutoutShadows(cfg.cutoutShadows);
     this.player?.setDynamicTorchEnabled(cfg.dynamicLightCount > 0);
@@ -425,9 +430,9 @@ export class Game {
       }
     } else {
       this.rtxPipeline?.setGraphicsPreset(normalized);
-      if (normalized === 'fast') {
+      if (normalized === 'potato' || normalized === 'low') {
         this.renderer.toneMapping = THREE.LinearToneMapping;
-        this.renderer.toneMappingExposure = 0.95;
+        this.renderer.toneMappingExposure = 0.96;
       } else {
         // Balanced single-pass direct rendering uses native ACES Filmic tonemapping
         this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
@@ -946,10 +951,27 @@ export class Game {
       }
       this.options.applySettingsState(saved);
     } else {
-      if (isEligibleMobileDevice()) {
+      const mobile = isEligibleMobileDevice();
+      if (mobile) {
         this.currentRenderScale = 0.85;
       }
-      this.setGraphicsPreset('medium');
+      let rendererStr = '';
+      let maxTextureSize = 8192;
+      try {
+        const gl = this.renderer.getContext();
+        const dbg = gl?.getExtension('WEBGL_debug_renderer_info');
+        if (dbg) {
+          rendererStr = String(gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) || '');
+        }
+        maxTextureSize = this.renderer.capabilities?.maxTextureSize ?? 8192;
+      } catch {
+        // Fallback cleanly in Node / restricted WebGL contexts
+      }
+      const recommended =
+        this.isBenchmarkMode || this.benchPresetOverride
+          ? 'medium'
+          : detectRecommendedPreset({ rendererStr, maxTextureSize, isMobile: mobile });
+      this.setGraphicsPreset(recommended);
     }
 
     this.options.onSettingsChanged = () => {
@@ -1483,7 +1505,13 @@ export class Game {
       const mistStrength = this.isInGame
         ? THREE.MathUtils.clamp(0.22 + goldenMist * 0.34 + rainIntensity * 0.38, 0.14, 0.85)
         : 0.34;
-      let fogRange = Math.max(this.isInGame ? 68.0 : 44.0, (this.world.renderDistance - 0.25) * 16.0);
+      const lodRadius =
+        this.world.currentDimension === 'overworld' ? this.world.lodManager.lodRadiusChunks : 0;
+      const effectiveRadiusBlocks =
+        lodRadius > this.world.renderDistance + 1
+          ? lodRadius * 16.0 * 0.96
+          : (this.world.renderDistance - 0.25) * 16.0;
+      let fogRange = Math.max(this.isInGame ? 68.0 : 44.0, effectiveRadiusBlocks);
 
       if (this.world.currentDimension === 'nether') {
         this.shaderZenithScratch.setHex(0x220404);
@@ -1523,6 +1551,7 @@ export class Game {
         this.shaderExtraScratch
       );
 
+      this.renderer.info.reset();
       if (this.rtxPipeline?.isEnabled) {
         this.rtxPipeline.updateSun(
           this.dayNight.getSunPosition(),

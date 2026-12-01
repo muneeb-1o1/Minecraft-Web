@@ -8,6 +8,7 @@ import {
   MeshGeometryBuffers,
   NeighborMeshData
 } from './ChunkMesher';
+import { buildLodTileBuffers, LodTileBuffers } from './LodBuilder';
 
 export type WorkerDimension = 'overworld' | 'nether' | 'end';
 export type WorkerWorldType = 'default' | 'flat' | 'amplified';
@@ -53,7 +54,20 @@ export interface MeshChunkSectionsRequest {
   neighbors?: NeighborMeshData;
 }
 
-export type ChunkWorkerRequest = GenerateChunkRequest | MeshChunkRequest | MeshChunkSectionsRequest;
+export interface GenerateLodTileRequest {
+  type: 'generateLodTile';
+  requestId: number;
+  tx: number;
+  tz: number;
+  seed: number;
+  worldType: WorkerWorldType;
+}
+
+export type ChunkWorkerRequest =
+  | GenerateChunkRequest
+  | MeshChunkRequest
+  | MeshChunkSectionsRequest
+  | GenerateLodTileRequest;
 
 export interface GenerateChunkResponse {
   type: 'generated';
@@ -85,7 +99,17 @@ export interface MeshChunkSectionsResponse {
   sectionsResult: ChunkSectionsMeshResult;
 }
 
-export type ChunkWorkerResponse = GenerateChunkResponse | MeshChunkResponse | MeshChunkSectionsResponse;
+export interface LodTileGeneratedResponse {
+  type: 'lodTileGenerated';
+  requestId: number;
+  buffers: LodTileBuffers;
+}
+
+export type ChunkWorkerResponse =
+  | GenerateChunkResponse
+  | MeshChunkResponse
+  | MeshChunkSectionsResponse
+  | LodTileGeneratedResponse;
 
 let cachedGen: TerrainGenerator | null = null;
 let cachedSeed = 0;
@@ -229,6 +253,27 @@ if (typeof self !== 'undefined' && typeof workerSelf.postMessage === 'function')
       };
 
       workerSelf.postMessage(response, transfers);
+      return;
+    }
+
+    if (req.type === 'generateLodTile') {
+      const gen = getGenerator(req.seed, req.worldType, 'overworld');
+      const buffers = buildLodTileBuffers(req.tx, req.tz, gen);
+      const transfers: Transferable[] = [
+        buffers.positions.buffer,
+        buffers.normals.buffer,
+        buffers.colors.buffer,
+        buffers.isWater.buffer,
+        buffers.indices.buffer
+      ];
+      workerSelf.postMessage(
+        {
+          type: 'lodTileGenerated',
+          requestId: req.requestId,
+          buffers
+        },
+        transfers
+      );
     }
   };
 }

@@ -17,11 +17,14 @@ import { SoundManager } from '../src/audio/SoundManager.ts';
 import {
   AdaptiveFpsGuardian,
   calculateRenderDimensions,
+  detectRecommendedPreset,
+  GRAPHICS_PRESET_ORDER,
   MAX_RENDER_HEIGHT,
   MAX_RENDER_WIDTH,
   normalizeRenderScale,
   RESOLUTION_PRESETS
 } from '../src/config/GraphicsSettings.ts';
+import { DistantLodManager, buildLodTileBuffers, LOD_GRID_DIVISIONS } from '../src/world/DistantLodManager.ts';
 import { DayNightCycle, MOON_PHASE_NAMES } from '../src/gameplay/DayNightCycle.ts';
 import { TextureAtlas } from '../src/textures/TextureAtlas.ts';
 import { WeatherSystem } from '../src/gameplay/WeatherSystem.ts';
@@ -3489,4 +3492,116 @@ test('DebugScreen Performance Lab: computes rolling 1% low FPS, avg/max frame ms
     world.dispose();
   }
 });
+
+// 87. Horizon SkyScale: Celestial orbital radius 560 and proportionally scaled sun/moon discs
+test('DayNightCycle Horizon Scale: orbits celestials at 560m radius with proportionally scaled billboards', () => {
+  const scene = new THREE.Scene();
+  const dayNight = new DayNightCycle(scene);
+  dayNight.setTime(6000);
+  dayNight.update(0.1, new THREE.Vector3(0, 64, 0), 1.0, 'overworld', 0.8);
+
+  const sunDist = dayNight.getSunPosition().distanceTo(new THREE.Vector3(0, 64, 0));
+  assert.ok(Math.abs(sunDist - 560) < 1.0, `Sun orbital radius must be 560, got ${sunDist}`);
+  const moonDist = dayNight.moonMesh.position.distanceTo(new THREE.Vector3(0, 64, 0));
+  assert.ok(Math.abs(moonDist - 560) < 1.0, `Moon orbital radius must be 560, got ${moonDist}`);
+
+  const sunWidth = (dayNight.sunMesh.geometry as THREE.PlaneGeometry).parameters.width;
+  assert.ok(sunWidth > 120, `Sun plane width must scale proportionally (~135.6), got ${sunWidth}`);
+});
+
+// 88. DistantLodManager & LodBuilder: watertight tile stitching, Overworld streaming & dimension hiding
+test('DistantLodManager: stitches adjacent 64x64 LOD tiles seamlessly and clears in Nether/End/Potato', () => {
+  const gen = new TerrainGenerator(2026, 'default');
+  const tileLeft = buildLodTileBuffers(0, 0, gen);
+  const tileRight = buildLodTileBuffers(1, 0, gen);
+
+  const cols = LOD_GRID_DIVISIONS + 1;
+  for (let gz = 0; gz < cols; gz++) {
+    const leftEdgeIdx = (gz * cols + LOD_GRID_DIVISIONS) * 3;
+    const rightEdgeIdx = (gz * cols + 0) * 3;
+    assert.equal(tileLeft.positions[leftEdgeIdx + 0], tileRight.positions[rightEdgeIdx + 0], 'Tile seam X must match');
+    assert.equal(tileLeft.positions[leftEdgeIdx + 1], tileRight.positions[rightEdgeIdx + 1], 'Tile seam Y must match');
+    assert.equal(tileLeft.positions[leftEdgeIdx + 2], tileRight.positions[rightEdgeIdx + 2], 'Tile seam Z must match');
+  }
+
+  const scene = new THREE.Scene();
+  const lod = new DistantLodManager(scene);
+  try {
+    lod.setLodRadiusChunks(16);
+    for (let i = 0; i < 6; i++) {
+      lod.updateAroundPlayer(0, 0, 5, gen, 'overworld', 0.1);
+    }
+    assert.ok(lod.getActiveTileCount() > 0, 'Overworld must mount distant LOD horizon tiles');
+    assert.ok(lod.uniforms.uLodOuterRadius.value >= 256);
+
+    lod.updateAroundPlayer(0, 0, 5, gen, 'nether', 0.1);
+    assert.equal(lod.getActiveTileCount(), 0, 'Nether dimension must hide distant Overworld LOD tiles');
+
+    lod.setLodRadiusChunks(0);
+    lod.updateAroundPlayer(0, 0, 5, gen, 'overworld', 0.1);
+    assert.equal(lod.getActiveTileCount(), 0, 'Potato mode (lodRadiusChunks=0) must keep 0 active LOD tiles');
+  } finally {
+    lod.dispose();
+  }
+});
+
+// 89. GraphicsSettings 6-Preset Matrix & detectRecommendedPreset
+test('GraphicsSettings: supports 6 quality tiers, preserves legacy aliases, and detects hardware cleanly', () => {
+  assert.deepEqual(Array.from(GRAPHICS_PRESET_ORDER), [
+    'potato',
+    'low',
+    'medium',
+    'high',
+    'ultra',
+    'cinematic'
+  ]);
+
+  assert.equal(normalizeGraphicsPreset('retro'), 'potato');
+  assert.equal(normalizeGraphicsPreset('fast'), 'low');
+  assert.equal(normalizeGraphicsPreset('fancy'), 'medium');
+  assert.equal(normalizeGraphicsPreset('rtx'), 'high');
+  assert.equal(normalizeGraphicsPreset('rtx-ultra'), 'ultra');
+  assert.equal(normalizeGraphicsPreset('cinematic'), 'cinematic');
+
+  assert.equal(GRAPHICS_PRESET_CONFIGS.potato.lodRadiusChunks, 0);
+  assert.equal(GRAPHICS_PRESET_CONFIGS.low.lodRadiusChunks, 10);
+  assert.equal(GRAPHICS_PRESET_CONFIGS.medium.lodRadiusChunks, 16);
+  assert.equal(GRAPHICS_PRESET_CONFIGS.high.lodRadiusChunks, 20);
+  assert.equal(GRAPHICS_PRESET_CONFIGS.ultra.lodRadiusChunks, 24);
+  assert.equal(GRAPHICS_PRESET_CONFIGS.cinematic.lodRadiusChunks, 26);
+  assert.equal(GRAPHICS_PRESET_CONFIGS.cinematic.shadowResolution, 4096);
+
+  assert.equal(detectRecommendedPreset({ rendererStr: 'ANGLE (Google, Vulkan 1.3.0 SwiftShader)', hardwareConcurrency: 4 }), 'potato');
+  assert.equal(detectRecommendedPreset({ isMobile: true, hardwareConcurrency: 8, deviceMemory: 6 }), 'low');
+  assert.equal(detectRecommendedPreset({ rendererStr: 'NVIDIA GeForce RTX 4070', hardwareConcurrency: 16, maxTextureSize: 16384, deviceMemory: 16 }), 'high');
+  assert.equal(detectRecommendedPreset({ rendererStr: 'Intel Iris Xe Graphics', hardwareConcurrency: 8, maxTextureSize: 16384, deviceMemory: 16 }), 'medium');
+});
+
+// 90. World Horizon Preset Integration: cinematic 26-chunk LOD vs potato zero-LOD
+test('World: configures Horizon LOD tiles on cinematic preset, disables on potato, and reports live lodTiles telemetry', () => {
+  const scene = new THREE.Scene();
+  const world = new World(scene, new TextureAtlas(), 2026, 'default');
+  try {
+    world.renderDistance = 5;
+    world.setGraphicsPreset('cinematic');
+    assert.equal(world.lodManager.lodRadiusChunks, 26);
+    assert.ok(world.terrainMaterial.normalMap !== null, 'Cinematic preset binds PBR normal map');
+    assert.equal(world.terrainUniforms.uDetailLevel.value, 2.0);
+
+    for (let i = 0; i < 4; i++) {
+      world.updateAroundPlayer(0, 0, 0.25);
+    }
+    const cinStats = world.getPerfStats();
+    assert.ok(cinStats.lodTiles > 0, `Expected active lodTiles telemetry on cinematic, got ${cinStats.lodTiles}`);
+
+    world.setGraphicsPreset('potato');
+    assert.equal(world.lodManager.lodRadiusChunks, 0);
+    assert.equal(world.getPerfStats().lodTiles, 0);
+    assert.equal(world.terrainMaterial.normalMap, null);
+    assert.equal(world.terrainUniforms.uDetailLevel.value, 0.0);
+  } finally {
+    world.dispose();
+  }
+});
+
 

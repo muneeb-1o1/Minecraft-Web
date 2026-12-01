@@ -16,7 +16,7 @@ export const MOON_PHASE_NAMES = [
 
 export type MoonPhaseName = typeof MOON_PHASE_NAMES[number];
 
-const CELESTIAL_RADIUS = 190;
+const CELESTIAL_RADIUS = 560;
 const SUN_LIGHT_DISTANCE = 150;
 
 export class DayNightCycle {
@@ -120,7 +120,7 @@ export class DayNightCycle {
     // 1. Atmospheric SkyDome (skip cleanly in headless Node test environments without DOM/WebGL)
     if (typeof document !== 'undefined') {
       try {
-        this.skyDome = new SkyDome(420);
+        this.skyDome = new SkyDome(720);
         this.scene.add(this.skyDome.mesh);
       } catch {
         this.skyDome = null;
@@ -149,9 +149,11 @@ export class DayNightCycle {
     this.celestialGroup = new THREE.Group();
     this.scene.add(this.celestialGroup);
 
+    const celestialScale = CELESTIAL_RADIUS / 190;
+
     // Sun Texture & Mesh
     const sunTex = this.createSunTexture();
-    const sunGeo = new THREE.PlaneGeometry(46, 46);
+    const sunGeo = new THREE.PlaneGeometry(46 * celestialScale, 46 * celestialScale);
     const sunMat = new THREE.MeshBasicMaterial({
       map: sunTex,
       transparent: true,
@@ -168,7 +170,7 @@ export class DayNightCycle {
 
     // Sun Atmospheric Glow Flare
     const glowTex = this.createSunGlowTexture();
-    const glowGeo = new THREE.PlaneGeometry(128, 128);
+    const glowGeo = new THREE.PlaneGeometry(128 * celestialScale, 128 * celestialScale);
     const glowMat = new THREE.MeshBasicMaterial({
       map: glowTex,
       transparent: true,
@@ -179,7 +181,7 @@ export class DayNightCycle {
       toneMapped: false
     });
     this.sunGlowMesh = new THREE.Mesh(glowGeo, glowMat);
-    this.sunGlowMesh.position.set(0, CELESTIAL_RADIUS + 2, 0);
+    this.sunGlowMesh.position.set(0, CELESTIAL_RADIUS + 4, 0);
     this.sunGlowMesh.lookAt(0, 0, 0);
     this.sunGlowMesh.renderOrder = -10;
     this.celestialGroup.add(this.sunGlowMesh);
@@ -187,7 +189,7 @@ export class DayNightCycle {
     // Moon Phase Textures (8 authentic lunar phases rotating through cycles)
     this.moonTextures = this.createMoonPhaseTextures();
     const initialMoonTex = this.moonTextures[this.currentMoonPhase] || this.createMoonTexture(this.currentMoonPhase);
-    const moonGeo = new THREE.PlaneGeometry(40, 40);
+    const moonGeo = new THREE.PlaneGeometry(40 * celestialScale, 40 * celestialScale);
     const moonMat = new THREE.MeshBasicMaterial({
       map: initialMoonTex,
       transparent: true,
@@ -204,7 +206,7 @@ export class DayNightCycle {
 
     // Moon Atmospheric Glow Flare
     const moonGlowTex = this.createMoonGlowTexture();
-    const moonGlowGeo = new THREE.PlaneGeometry(96, 96);
+    const moonGlowGeo = new THREE.PlaneGeometry(96 * celestialScale, 96 * celestialScale);
     const moonGlowMat = new THREE.MeshBasicMaterial({
       map: moonGlowTex,
       transparent: true,
@@ -215,7 +217,7 @@ export class DayNightCycle {
       toneMapped: false
     });
     this.moonGlowMesh = new THREE.Mesh(moonGlowGeo, moonGlowMat);
-    this.moonGlowMesh.position.set(0, -(CELESTIAL_RADIUS + 2), 0);
+    this.moonGlowMesh.position.set(0, -(CELESTIAL_RADIUS + 4), 0);
     this.moonGlowMesh.lookAt(0, 0, 0);
     this.moonGlowMesh.renderOrder = -10;
     this.celestialGroup.add(this.moonGlowMesh);
@@ -562,7 +564,7 @@ export class DayNightCycle {
       const v = Math.random();
       const theta = u * 2.0 * Math.PI;
       const phi = Math.acos(2.0 * v - 1.0);
-      const r = 240;
+      const r = 620;
 
       positions[i * 3 + 0] = r * Math.sin(phi) * Math.cos(theta);
       positions[i * 3 + 1] = r * Math.sin(phi) * Math.sin(theta);
@@ -671,9 +673,9 @@ export class DayNightCycle {
           // Overcast storm flattening
           finalCol = mix(finalCol, uCloudTint * 0.65, uRainFactor * 0.45);
 
-          // Soft radial horizon fade so cloud sheets never show hard edges
+          // Soft radial horizon fade so cloud sheets drape smoothly over distant mountains
           float cloudDist = length(vCloudLocalPos.xz);
-          float edgeFade = 1.0 - smoothstep(130.0, 212.0, cloudDist);
+          float edgeFade = 1.0 - smoothstep(195.0, 312.0, cloudDist);
 
           gl_FragColor = vec4(finalCol, uOpacity * texAlpha * edgeFade);
           #include <colorspace_fragment>
@@ -718,9 +720,9 @@ export class DayNightCycle {
     this.cloudsGroup.visible = true;
 
     if (this.cloudQuality === 'fancy') {
-      // Multi-layered Lit 3D Volumetric Clouds at y = 104 (lower cumulus deck + wispy upper cirrus deck)
-      this.volumetricCloudMesh = this.create3DVolumetricClouds(54, 8, 4.5, 0.14, 0.86, 0);
-      this.volumetricCloudUpperMesh = this.create3DVolumetricClouds(48, 9, 2.2, 0.34, 0.56, 16);
+      // Multi-layered Lit 3D Volumetric Clouds spanning 640x640 across distant horizon ridges
+      this.volumetricCloudMesh = this.create3DVolumetricClouds(80, 8, 4.5, 0.14, 0.86, 0);
+      this.volumetricCloudUpperMesh = this.create3DVolumetricClouds(64, 10, 2.2, 0.34, 0.56, 16);
       this.volumetricCloudUpperMesh.position.y = 14;
       this.cloudsGroup.add(this.volumetricCloudMesh);
       this.cloudsGroup.add(this.volumetricCloudUpperMesh);
@@ -829,7 +831,7 @@ export class DayNightCycle {
   }
 
   private createFlatClouds(): THREE.Mesh {
-    const cloudGeo = new THREE.PlaneGeometry(432, 432, 8, 8);
+    const cloudGeo = new THREE.PlaneGeometry(640, 640, 8, 8);
     cloudGeo.rotateX(-Math.PI / 2);
 
     let tex: THREE.CanvasTexture;
@@ -851,7 +853,7 @@ export class DayNightCycle {
       tex = new THREE.CanvasTexture(canvas);
       tex.wrapS = THREE.RepeatWrapping;
       tex.wrapT = THREE.RepeatWrapping;
-      tex.repeat.set(4, 4);
+      tex.repeat.set(6, 6);
       tex.magFilter = THREE.NearestFilter;
       tex.minFilter = THREE.NearestFilter;
     } else {
@@ -933,7 +935,7 @@ export class DayNightCycle {
     if (this.cloudsGroup.visible) {
       this.cloudOffset.x += dt * 0.9;
       this.cloudOffset.y += dt * 0.35;
-      const cloudPeriod = 432;
+      const cloudPeriod = 640;
       const cx = (((playerPos.x + this.cloudOffset.x) % cloudPeriod) + cloudPeriod) % cloudPeriod;
       const cz = (((playerPos.z + this.cloudOffset.y) % cloudPeriod) + cloudPeriod) % cloudPeriod;
       this.cloudsGroup.position.set(

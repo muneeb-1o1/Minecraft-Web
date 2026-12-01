@@ -373,7 +373,7 @@ export class SkyDome {
   public material: THREE.ShaderMaterial;
   public uniforms: SkyDomeUniforms;
 
-  constructor(radius: number = 420) {
+  constructor(radius: number = 720) {
     this.uniforms = {
       uSunDir: { value: new THREE.Vector3(0, 1, 0) },
       uSunColor: { value: new THREE.Color(0xfffaea) },

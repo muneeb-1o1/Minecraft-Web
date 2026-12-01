@@ -60,8 +60,8 @@ export function calculateRenderDimensions(
   return { width, height, scale, preset: normalizedPreset };
 }
 
-export type GraphicsPreset = 'ultra' | 'high' | 'medium' | 'fast';
-export type LegacyGraphicsPreset = 'rtx-ultra' | 'rtx' | 'fancy' | 'retro';
+export type GraphicsPreset = 'potato' | 'low' | 'medium' | 'high' | 'ultra' | 'cinematic';
+export type LegacyGraphicsPreset = 'fast' | 'rtx-ultra' | 'rtx' | 'fancy' | 'retro';
 export type AnyGraphicsPreset = GraphicsPreset | LegacyGraphicsPreset;
 
 export type CloudQualitySetting = 'fancy' | 'fast' | 'off';
@@ -79,6 +79,7 @@ export interface GraphicsPresetConfig {
   bloomThreshold: number;
   godRaysEnabled: boolean;
   renderDistance: number;
+  lodRadiusChunks: number;
   waterShimmer: boolean;
   smoothLighting: boolean;
   pipelineEnabled: boolean;
@@ -90,56 +91,74 @@ export interface GraphicsPresetConfig {
   vignetteStrength: number;
 }
 
-export const GRAPHICS_PRESET_CONFIGS: Record<GraphicsPreset, GraphicsPresetConfig> = {
-  ultra: {
-    id: 'ultra',
-    label: 'Cinematic Ultra',
-    shadowResolution: 2048,
-    cutoutShadows: true,
-    shadowFrustum: 64,
-    cloudQuality: 'fancy',
-    bloomEnabled: true,
-    bloomStrength: 0.20,
-    bloomRadius: 0.40,
-    bloomThreshold: 0.90,
-    godRaysEnabled: true,
-    renderDistance: 8,
-    waterShimmer: true,
-    smoothLighting: true,
-    pipelineEnabled: true,
-    dynamicLightCount: 4,
-    maxDpr: 1.5,
-    exposure: 1.06,
-    contrast: 1.03,
-    saturation: 1.06,
-    vignetteStrength: 0.022
-  },
-  high: {
-    id: 'high',
-    label: 'Cinematic (HDR)',
-    shadowResolution: 2048,
-    cutoutShadows: false,
-    shadowFrustum: 56,
-    cloudQuality: 'fancy',
-    bloomEnabled: true,
-    bloomStrength: 0.15,
-    bloomRadius: 0.34,
-    bloomThreshold: 0.91,
-    godRaysEnabled: true,
-    renderDistance: 6,
-    waterShimmer: true,
-    smoothLighting: true,
-    pipelineEnabled: true,
-    dynamicLightCount: 4,
-    maxDpr: 1.25,
-    exposure: 1.03,
-    contrast: 1.01,
-    saturation: 1.04,
-    vignetteStrength: 0.016
-  },
+export const GRAPHICS_PRESET_ORDER: readonly GraphicsPreset[] = [
+  'potato',
+  'low',
+  'medium',
+  'high',
+  'ultra',
+  'cinematic'
+];
+
+const POTATO_CFG: GraphicsPresetConfig = {
+  id: 'potato',
+  label: 'Potato (Playability First)',
+  shadowResolution: 0,
+  cutoutShadows: false,
+  shadowFrustum: 28,
+  cloudQuality: 'off',
+  bloomEnabled: false,
+  bloomStrength: 0.0,
+  bloomRadius: 0.0,
+  bloomThreshold: 1.0,
+  godRaysEnabled: false,
+  renderDistance: 4,
+  lodRadiusChunks: 0,
+  waterShimmer: false,
+  smoothLighting: false,
+  pipelineEnabled: false,
+  dynamicLightCount: 0,
+  maxDpr: 1.0,
+  exposure: 1.0,
+  contrast: 1.0,
+  saturation: 1.0,
+  vignetteStrength: 0.0
+};
+
+const LOW_CFG: GraphicsPresetConfig = {
+  id: 'low',
+  label: 'Low (Entry Laptop / Mobile)',
+  shadowResolution: 0,
+  cutoutShadows: false,
+  shadowFrustum: 32,
+  cloudQuality: 'fast',
+  bloomEnabled: false,
+  bloomStrength: 0.0,
+  bloomRadius: 0.0,
+  bloomThreshold: 1.0,
+  godRaysEnabled: false,
+  renderDistance: 4,
+  lodRadiusChunks: 10,
+  waterShimmer: false,
+  smoothLighting: true,
+  pipelineEnabled: false,
+  dynamicLightCount: 0,
+  maxDpr: 1.0,
+  exposure: 1.0,
+  contrast: 1.0,
+  saturation: 1.01,
+  vignetteStrength: 0.0
+};
+
+export const GRAPHICS_PRESET_CONFIGS: Record<GraphicsPreset, GraphicsPresetConfig> & {
+  fast: GraphicsPresetConfig;
+} = {
+  potato: POTATO_CFG,
+  low: LOW_CFG,
+  fast: LOW_CFG,
   medium: {
     id: 'medium',
-    label: 'Balanced (Recommended)',
+    label: 'Medium (Recommended • 60 FPS)',
     shadowResolution: 1024,
     cutoutShadows: false,
     shadowFrustum: 38,
@@ -150,6 +169,7 @@ export const GRAPHICS_PRESET_CONFIGS: Record<GraphicsPreset, GraphicsPresetConfi
     bloomThreshold: 0.94,
     godRaysEnabled: false,
     renderDistance: 5,
+    lodRadiusChunks: 16,
     waterShimmer: true,
     smoothLighting: true,
     pipelineEnabled: false,
@@ -160,48 +180,148 @@ export const GRAPHICS_PRESET_CONFIGS: Record<GraphicsPreset, GraphicsPresetConfi
     saturation: 1.02,
     vignetteStrength: 0.010
   },
-  fast: {
-    id: 'fast',
-    label: 'Performance (60+ FPS)',
-    shadowResolution: 0,
+  high: {
+    id: 'high',
+    label: 'High (HDR + God Rays)',
+    shadowResolution: 2048,
     cutoutShadows: false,
-    shadowFrustum: 32,
-    cloudQuality: 'fast',
-    bloomEnabled: false,
-    bloomStrength: 0.0,
-    bloomRadius: 0.0,
-    bloomThreshold: 1.0,
-    godRaysEnabled: false,
-    renderDistance: 4,
-    waterShimmer: false,
+    shadowFrustum: 56,
+    cloudQuality: 'fancy',
+    bloomEnabled: true,
+    bloomStrength: 0.15,
+    bloomRadius: 0.34,
+    bloomThreshold: 0.91,
+    godRaysEnabled: true,
+    renderDistance: 6,
+    lodRadiusChunks: 20,
+    waterShimmer: true,
     smoothLighting: true,
-    pipelineEnabled: false,
-    dynamicLightCount: 0,
-    maxDpr: 1.0,
-    exposure: 1.00,
-    contrast: 1.00,
-    saturation: 1.00,
-    vignetteStrength: 0.0
+    pipelineEnabled: true,
+    dynamicLightCount: 4,
+    maxDpr: 1.25,
+    exposure: 1.03,
+    contrast: 1.01,
+    saturation: 1.04,
+    vignetteStrength: 0.016
+  },
+  ultra: {
+    id: 'ultra',
+    label: 'Ultra (Dedicated GPU)',
+    shadowResolution: 2048,
+    cutoutShadows: true,
+    shadowFrustum: 64,
+    cloudQuality: 'fancy',
+    bloomEnabled: true,
+    bloomStrength: 0.20,
+    bloomRadius: 0.40,
+    bloomThreshold: 0.90,
+    godRaysEnabled: true,
+    renderDistance: 7,
+    lodRadiusChunks: 24,
+    waterShimmer: true,
+    smoothLighting: true,
+    pipelineEnabled: true,
+    dynamicLightCount: 4,
+    maxDpr: 1.5,
+    exposure: 1.06,
+    contrast: 1.03,
+    saturation: 1.06,
+    vignetteStrength: 0.022
+  },
+  cinematic: {
+    id: 'cinematic',
+    label: 'Cinematic (26-Chunk Horizon)',
+    shadowResolution: 4096,
+    cutoutShadows: true,
+    shadowFrustum: 72,
+    cloudQuality: 'fancy',
+    bloomEnabled: true,
+    bloomStrength: 0.24,
+    bloomRadius: 0.46,
+    bloomThreshold: 0.87,
+    godRaysEnabled: true,
+    renderDistance: 8,
+    lodRadiusChunks: 26,
+    waterShimmer: true,
+    smoothLighting: true,
+    pipelineEnabled: true,
+    dynamicLightCount: 4,
+    maxDpr: 2.0,
+    exposure: 1.08,
+    contrast: 1.04,
+    saturation: 1.08,
+    vignetteStrength: 0.032
   }
 };
 
 export function normalizeGraphicsPreset(preset: string): GraphicsPreset {
   switch (preset) {
-    case 'ultra':
-    case 'rtx-ultra':
-      return 'ultra';
-    case 'high':
-    case 'rtx':
-      return 'high';
+    case 'potato':
+    case 'retro':
+      return 'potato';
+    case 'low':
+    case 'fast':
+      return 'low';
     case 'medium':
     case 'fancy':
       return 'medium';
-    case 'fast':
-    case 'retro':
-      return 'fast';
+    case 'high':
+    case 'rtx':
+      return 'high';
+    case 'ultra':
+    case 'rtx-ultra':
+      return 'ultra';
+    case 'cinematic':
+      return 'cinematic';
     default:
       return 'medium';
   }
+}
+
+export interface HardwareDetectionHints {
+  rendererStr?: string;
+  maxTextureSize?: number;
+  hardwareConcurrency?: number;
+  deviceMemory?: number;
+  isMobile?: boolean;
+}
+
+export function detectRecommendedPreset(hints?: HardwareDetectionHints): GraphicsPreset {
+  const nav = typeof navigator !== 'undefined' ? (navigator as any) : undefined;
+  const renderer = (hints?.rendererStr ?? '').toLowerCase();
+  const maxTex = hints?.maxTextureSize ?? 8192;
+  const cores =
+    hints?.hardwareConcurrency ?? (typeof nav?.hardwareConcurrency === 'number' ? nav.hardwareConcurrency : 4);
+  const mem = hints?.deviceMemory ?? (typeof nav?.deviceMemory === 'number' ? nav.deviceMemory : 8);
+  const isMobile = hints?.isMobile ?? false;
+
+  if (
+    renderer.includes('swiftshader') ||
+    renderer.includes('llvmpipe') ||
+    renderer.includes('software') ||
+    renderer.includes('microsoft basic') ||
+    maxTex < 4096 ||
+    cores <= 2
+  ) {
+    return 'potato';
+  }
+
+  if (isMobile || mem <= 4 || cores <= 4) {
+    return 'low';
+  }
+
+  const hasDiscreteGpu =
+    renderer.includes('rtx') ||
+    renderer.includes('geforce') ||
+    renderer.includes('radeon') ||
+    renderer.includes('rx ') ||
+    renderer.includes('apple m');
+
+  if (hasDiscreteGpu && cores >= 8 && maxTex >= 8192) {
+    return 'high';
+  }
+
+  return 'medium';
 }
 
 export class AdaptiveFpsGuardian {
@@ -220,7 +340,7 @@ export class AdaptiveFpsGuardian {
   private cooldownRemainingSec: number = 0;
 
   public configure(preset: GraphicsPreset, baseScale: number, preserveManualOverride: boolean = false) {
-    this.active = preset === 'medium' || preset === 'fast';
+    this.active = preset === 'medium' || preset === 'low' || preset === 'potato';
     this.baseScale = Math.max(AdaptiveFpsGuardian.MIN_SCALE, normalizeRenderScale(baseScale));
     if (!preserveManualOverride) {
       this.manualOverride = false;
