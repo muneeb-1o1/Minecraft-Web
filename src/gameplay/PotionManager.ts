@@ -129,6 +129,11 @@ export class PotionManager {
         badgeHex = '#8e44ad';
         icon = '⚔️';
         break;
+      case ItemId.WATER_BOTTLE:
+      case ItemId.AWKWARD_POTION:
+        this.sounds.playDrinkPotion();
+        this.spawnEffectBurst('#3b82f6');
+        return true;
       default:
         return false;
     }

@@ -53,6 +53,8 @@ export class Chunk {
   public isMeshing: boolean = false;
   public meshVersion: number = 0;
   public torchPositions: THREE.Vector3[] = [];
+  private spawnerCoords: [number, number, number][] = [];
+  private spawnersDirty: boolean = true;
 
   constructor(chunkX: number, chunkZ: number, data?: Uint8Array, biomes?: Uint8Array, light?: Uint8Array) {
     this.chunkX = chunkX;
@@ -165,11 +167,37 @@ export class Chunk {
     ) {
       return;
     }
-    this.data[this.getIndex(x, y, z)] = block;
+    const idx = this.getIndex(x, y, z);
+    const prev = this.data[idx];
+    if (prev === Block.SPAWNER || block === Block.SPAWNER) {
+      this.spawnersDirty = true;
+    }
+    this.data[idx] = block;
     this.markSectionDirty(y);
     this.isLightDirty = true;
     this.isModified = true;
     this.meshVersion++;
+  }
+
+  public getSpawnerPositions(): [number, number, number][] {
+    if (!this.spawnersDirty) return this.spawnerCoords;
+    this.spawnerCoords = [];
+    const W = TerrainGenerator.CHUNK_WIDTH;
+    const D = TerrainGenerator.CHUNK_DEPTH;
+    const H = TerrainGenerator.CHUNK_HEIGHT;
+    for (let y = 1; y < H - 1; y++) {
+      const yBase = y * D * W;
+      for (let z = 0; z < D; z++) {
+        const zBase = yBase + z * W;
+        for (let x = 0; x < W; x++) {
+          if (this.data[zBase + x] === Block.SPAWNER) {
+            this.spawnerCoords.push([this.worldX + x, y, this.worldZ + z]);
+          }
+        }
+      }
+    }
+    this.spawnersDirty = false;
+    return this.spawnerCoords;
   }
 
   public getLightByte(x: number, y: number, z: number): number {

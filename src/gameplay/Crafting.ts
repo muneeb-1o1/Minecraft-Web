@@ -802,6 +802,16 @@ export class CraftingManager {
       pattern: [Block.GLASS, ItemId.GHAST_TEAR, ItemId.EYE_OF_ENDER, null],
       output: { id: Block.END_CRYSTAL, count: 1 }
     });
+
+    // 46. Sugar from Sugar Cane (shapeless / 1x1)
+    this.registerRecipe({
+      id: 'sugar_from_cane',
+      category: 'survival',
+      shapeless: true,
+      width: 1, height: 1,
+      pattern: [Block.SUGAR_CANE],
+      output: { id: ItemId.SUGAR, count: 1 }
+    });
   }
 
   public registerRecipe(recipe: Recipe | Omit<Recipe, 'id'> & { id?: string }) {

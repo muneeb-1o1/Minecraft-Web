@@ -60,6 +60,9 @@ export class HUD {
   private xpLevelEl: HTMLElement | null;
   private photoModeToastEl: HTMLElement | null;
   private fpsPillEl: HTMLElement | null;
+  private bossBarContainer: HTMLElement | null;
+  private bossBarTitle: HTMLElement | null;
+  private bossBarFill: HTMLElement | null;
   private touchFullscreenBtn: HTMLElement | null = null;
   private touchRotateBtn: HTMLElement | null = null;
 
@@ -76,6 +79,7 @@ export class HUD {
   private lastAirVisible: boolean = false;
   private lastXpPct: string = '';
   private lastLevel: string = '';
+  private lastBossSig: string = 'hidden';
 
   constructor(player: Player, inventory: Inventory, atlas: TextureAtlas) {
     this.player = player;
@@ -95,6 +99,9 @@ export class HUD {
     this.xpLevelEl = document.getElementById('xp-level');
     this.photoModeToastEl = document.getElementById('photo-mode-toast');
     this.fpsPillEl = document.getElementById('fps-pill');
+    this.bossBarContainer = document.getElementById('boss-bar-container');
+    this.bossBarTitle = document.getElementById('boss-bar-title');
+    this.bossBarFill = document.getElementById('boss-bar-fill');
 
     this.initHotbar();
     this.initTouchQuickButtons();
@@ -472,5 +479,25 @@ export class HUD {
       this.expLevel.textContent = lvlStr;
       if (this.xpLevelEl) this.xpLevelEl.textContent = lvlStr;
     }
+  }
+
+  public updateBossBar(title: string | null, ratio: number) {
+    if (!this.bossBarContainer || !this.bossBarFill || !this.bossBarTitle) return;
+    if (!title || ratio <= 0) {
+      if (this.lastBossSig !== 'hidden') {
+        this.lastBossSig = 'hidden';
+        this.bossBarContainer.classList.add('hidden');
+      }
+      return;
+    }
+    const clampedPct = Math.max(0, Math.min(100, Math.round(ratio * 1000) / 10));
+    const sig = `${title}:${clampedPct}`;
+    if (sig === this.lastBossSig) return;
+    this.lastBossSig = sig;
+    this.bossBarContainer.classList.remove('hidden');
+    if (this.bossBarTitle.textContent !== title) {
+      this.bossBarTitle.textContent = title;
+    }
+    this.bossBarFill.style.width = `${clampedPct}%`;
   }
 }

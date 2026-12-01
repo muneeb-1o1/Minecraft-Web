@@ -17,7 +17,11 @@ export enum MobType {
   FISH = 'fish',
   COD = 'cod',
   SALMON = 'salmon',
-  IRON_GOLEM = 'iron_golem'
+  IRON_GOLEM = 'iron_golem',
+  SKELETON = 'skeleton',
+  SPIDER = 'spider',
+  ENDERMAN = 'enderman',
+  ENDER_DRAGON = 'ender_dragon'
 }
 
 export interface MobDrop {
@@ -783,12 +787,17 @@ export class Mob {
   public creeperFuseTimer: number = 0;
   public isHissing: boolean = false;
 
-  // Nether mob specific state
+  // Nether & Phase 3 Boss/Hostile mob specific state
   public isAngry: boolean = false;
+  public isBoss: boolean = false;
   public onPigmanAggro?: (pos: THREE.Vector3) => void;
   public onSpawnFireball?: (pos: THREE.Vector3, dir: THREE.Vector3) => void;
+  public onSpawnArrow?: (pos: THREE.Vector3, dir: THREE.Vector3) => void;
+  public onTeleport?: (from: THREE.Vector3, to: THREE.Vector3) => void;
   public tentacleMeshes: THREE.Mesh[] = [];
   public blazeRods: THREE.Mesh[] = [];
+  public wingMeshes: THREE.Mesh[] = [];
+  public tailMeshes: THREE.Mesh[] = [];
   public ghastAttackTimer: number = 0;
   public ghastCharging: boolean = false;
   public ghastBodyMesh?: THREE.Mesh;
@@ -799,6 +808,12 @@ export class Mob {
   public fishFinMeshL?: THREE.Mesh;
   public fishFinMeshR?: THREE.Mesh;
   public fishVariant: 'cod' | 'salmon' = 'cod';
+  public activeEndCrystals: number = 0;
+  public crystalHealTimer: number = 0;
+  public dragonOrbitAngle: number = 0;
+  public teleportCooldown: number = 0;
+  public pounceCooldown: number = 0;
+  private cachedWorld?: World;
   public get isFish(): boolean {
     return this.type === MobType.FISH || this.type === MobType.COD || this.type === MobType.SALMON;
   }
@@ -936,6 +951,43 @@ export class Mob {
         this.moveSpeed = 2.2;
         this.buildIronGolem();
         break;
+      case MobType.SKELETON:
+        this.width = 0.6;
+        this.height = 1.95;
+        this.depth = 0.6;
+        this.health = this.maxHealth = 20;
+        this.isHostile = true;
+        this.moveSpeed = 2.6;
+        this.buildSkeleton();
+        break;
+      case MobType.SPIDER:
+        this.width = 1.35;
+        this.height = 0.9;
+        this.depth = 1.35;
+        this.health = this.maxHealth = 16;
+        this.isHostile = true;
+        this.moveSpeed = 3.5;
+        this.buildSpider();
+        break;
+      case MobType.ENDERMAN:
+        this.width = 0.65;
+        this.height = 2.9;
+        this.depth = 0.65;
+        this.health = this.maxHealth = 40;
+        this.isHostile = false;
+        this.moveSpeed = 3.9;
+        this.buildEnderman();
+        break;
+      case MobType.ENDER_DRAGON:
+        this.width = 4.6;
+        this.height = 2.8;
+        this.depth = 4.6;
+        this.health = this.maxHealth = 200;
+        this.isHostile = true;
+        this.isBoss = true;
+        this.moveSpeed = 9.0;
+        this.buildEnderDragon();
+        break;
     }
 
     // Cast shadows only from primary body/head torso meshes; keep small limbs/fins/tails shadow-cast free
@@ -946,7 +998,7 @@ export class Mob {
         mesh.receiveShadow = true;
       }
     });
-    if (!this.isFish && type !== MobType.GHAST) {
+    if (!this.isFish && type !== MobType.GHAST && type !== MobType.ENDER_DRAGON) {
       const { geo, mat } = getSharedContactShadowResources();
       const shadowMesh = new THREE.Mesh(geo, mat);
       shadowMesh.scale.set(this.width * 1.15, 1, this.depth * 1.15);
@@ -1875,6 +1927,271 @@ export class Mob {
     this.legMeshes.push(legL, legR);
   }
 
+  private buildSkeleton() {
+    const assets = MobResourceCache.getOrCreate(MobType.SKELETON, () => {
+      const boneTex = createMobTexture(32, 32, (ctx) => {
+        ctx.fillStyle = '#dcdcdc';
+        ctx.fillRect(0, 0, 32, 32);
+        ctx.fillStyle = '#b4b4b4';
+        for (let y = 0; y < 32; y += 8) ctx.fillRect(4, y + 4, 24, 2);
+      });
+      const skullTex = createMobTexture(32, 32, (ctx) => {
+        ctx.fillStyle = '#e5e5e5';
+        ctx.fillRect(0, 0, 32, 32);
+        ctx.fillStyle = '#222222';
+        ctx.fillRect(4, 12, 8, 6);
+        ctx.fillRect(20, 12, 8, 6);
+        ctx.fillRect(14, 18, 4, 4);
+        ctx.fillStyle = '#555555';
+        ctx.fillRect(6, 24, 20, 4);
+      });
+      const boneMat = new THREE.MeshLambertMaterial({ map: boneTex });
+      const skullMat = new THREE.MeshLambertMaterial({ map: skullTex });
+      const bowMat = new THREE.MeshLambertMaterial({ color: 0x6b4423 });
+      return {
+        geometries: {
+          body: new THREE.BoxGeometry(0.46, 0.72, 0.24),
+          head: new THREE.BoxGeometry(0.44, 0.44, 0.44),
+          arm: new THREE.BoxGeometry(0.14, 0.68, 0.14),
+          leg: new THREE.BoxGeometry(0.15, 0.72, 0.15),
+          bowStaff: new THREE.BoxGeometry(0.06, 0.54, 0.06),
+          bowString: new THREE.BoxGeometry(0.02, 0.5, 0.02)
+        },
+        materials: { body: boneMat, skull: skullMat, bow: bowMat },
+        textures: { bone: boneTex, skull: skullTex }
+      };
+    });
+
+    const body = this.registerPartMesh(new THREE.Mesh(assets.geometries.body, assets.materials.body), assets.materials.body, true);
+    body.position.set(0, 1.08, 0);
+    this.group.add(body);
+
+    const head = this.registerPartMesh(new THREE.Mesh(assets.geometries.head, assets.materials.skull), assets.materials.skull, true);
+    this.headGroup.position.set(0, 1.66, 0);
+    this.headGroup.add(head);
+
+    const armL = this.registerPartMesh(new THREE.Mesh(assets.geometries.arm, assets.materials.body), assets.materials.body, false);
+    armL.position.set(-0.34, 1.12, -0.18);
+    armL.rotation.x = -Math.PI * 0.42;
+    const armR = this.registerPartMesh(new THREE.Mesh(assets.geometries.arm, assets.materials.body), assets.materials.body, false);
+    armR.position.set(0.34, 1.12, -0.2);
+    armR.rotation.x = -Math.PI * 0.46;
+
+    const bowGroup = new THREE.Group();
+    const staff = this.registerPartMesh(new THREE.Mesh(assets.geometries.bowStaff, assets.materials.bow), assets.materials.bow, false);
+    staff.position.set(0, -0.28, -0.14);
+    const stringMesh = this.registerPartMesh(new THREE.Mesh(assets.geometries.bowString, assets.materials.body), assets.materials.body, false);
+    stringMesh.position.set(0, -0.28, -0.04);
+    bowGroup.add(staff, stringMesh);
+    armR.add(bowGroup);
+
+    this.group.add(armL, armR);
+    this.armMeshes.push(armL, armR);
+
+    const legL = this.registerPartMesh(new THREE.Mesh(assets.geometries.leg, assets.materials.body), assets.materials.body, false);
+    legL.position.set(-0.14, 0.36, 0);
+    const legR = this.registerPartMesh(new THREE.Mesh(assets.geometries.leg, assets.materials.body), assets.materials.body, false);
+    legR.position.set(0.14, 0.36, 0);
+    this.group.add(legL, legR);
+    this.legMeshes.push(legL, legR);
+  }
+
+  private buildSpider() {
+    const assets = MobResourceCache.getOrCreate(MobType.SPIDER, () => {
+      const chitinTex = createMobTexture(32, 32, (ctx) => {
+        ctx.fillStyle = '#241f22';
+        ctx.fillRect(0, 0, 32, 32);
+        ctx.fillStyle = '#362d32';
+        for (let y = 0; y < 32; y += 6) ctx.fillRect(0, y, 32, 2);
+      });
+      const bodyMat = new THREE.MeshLambertMaterial({ map: chitinTex });
+      const eyeMat = new THREE.MeshLambertMaterial({ color: 0xcc1122, emissive: new THREE.Color(0x991111) });
+      return {
+        geometries: {
+          abdomen: new THREE.BoxGeometry(0.75, 0.48, 0.72),
+          thorax: new THREE.BoxGeometry(0.52, 0.36, 0.42),
+          head: new THREE.BoxGeometry(0.46, 0.38, 0.44),
+          eye: new THREE.BoxGeometry(0.08, 0.08, 0.06),
+          leg: new THREE.BoxGeometry(0.68, 0.1, 0.1)
+        },
+        materials: { body: bodyMat, eye: eyeMat },
+        textures: { chitin: chitinTex }
+      };
+    });
+
+    const abdomen = this.registerPartMesh(new THREE.Mesh(assets.geometries.abdomen, assets.materials.body), assets.materials.body, true);
+    abdomen.position.set(0, 0.36, 0.44);
+    const thorax = this.registerPartMesh(new THREE.Mesh(assets.geometries.thorax, assets.materials.body), assets.materials.body, true);
+    thorax.position.set(0, 0.32, -0.06);
+    this.group.add(abdomen, thorax);
+
+    const head = this.registerPartMesh(new THREE.Mesh(assets.geometries.head, assets.materials.body), assets.materials.body, true);
+    this.headGroup.position.set(0, 0.36, -0.44);
+    const eyeOffsets = [
+      [-0.14, 0.04, -0.22], [0.14, 0.04, -0.22],
+      [-0.06, 0.08, -0.22], [0.06, 0.08, -0.22]
+    ];
+    for (const [ex, ey, ez] of eyeOffsets) {
+      const eMesh = this.registerPartMesh(new THREE.Mesh(assets.geometries.eye, assets.materials.eye), assets.materials.eye, false);
+      eMesh.position.set(ex, ey, ez);
+      this.headGroup.add(eMesh);
+    }
+    this.headGroup.add(head);
+
+    // 8 Spider legs (4 left, 4 right)
+    for (let i = 0; i < 4; i++) {
+      const zPos = 0.22 - i * 0.22;
+      const yawSpread = 0.45 - i * 0.3;
+      const legL = this.registerPartMesh(new THREE.Mesh(assets.geometries.leg, assets.materials.body), assets.materials.body, false);
+      legL.position.set(-0.5, 0.24, zPos);
+      legL.rotation.set(0, yawSpread, 0.36);
+
+      const legR = this.registerPartMesh(new THREE.Mesh(assets.geometries.leg, assets.materials.body), assets.materials.body, false);
+      legR.position.set(0.5, 0.24, zPos);
+      legR.rotation.set(0, -yawSpread, -0.36);
+
+      this.group.add(legL, legR);
+      this.legMeshes.push(legL, legR);
+    }
+  }
+
+  private buildEnderman() {
+    const assets = MobResourceCache.getOrCreate(MobType.ENDERMAN, () => {
+      const skinTex = createMobTexture(16, 16, (ctx) => {
+        ctx.fillStyle = '#0e0e12';
+        ctx.fillRect(0, 0, 16, 16);
+        ctx.fillStyle = '#18181f';
+        ctx.fillRect(2, 2, 4, 4);
+        ctx.fillRect(10, 8, 4, 4);
+      });
+      const bodyMat = new THREE.MeshLambertMaterial({ map: skinTex });
+      const eyeMat = new THREE.MeshLambertMaterial({ color: 0xe879f9, emissive: new THREE.Color(0xc026d3) });
+      return {
+        geometries: {
+          body: new THREE.BoxGeometry(0.46, 0.72, 0.24),
+          head: new THREE.BoxGeometry(0.46, 0.46, 0.46),
+          eye: new THREE.BoxGeometry(0.12, 0.06, 0.04),
+          limb: new THREE.BoxGeometry(0.12, 1.48, 0.12)
+        },
+        materials: { body: bodyMat, eye: eyeMat },
+        textures: { skin: skinTex }
+      };
+    });
+
+    const body = this.registerPartMesh(new THREE.Mesh(assets.geometries.body, assets.materials.body), assets.materials.body, true);
+    body.position.set(0, 1.82, 0);
+    this.group.add(body);
+
+    const head = this.registerPartMesh(new THREE.Mesh(assets.geometries.head, assets.materials.body), assets.materials.body, true);
+    this.headGroup.position.set(0, 2.42, 0);
+    const eyeL = this.registerPartMesh(new THREE.Mesh(assets.geometries.eye, assets.materials.eye), assets.materials.eye, false);
+    eyeL.position.set(-0.12, 0.02, -0.23);
+    const eyeR = this.registerPartMesh(new THREE.Mesh(assets.geometries.eye, assets.materials.eye), assets.materials.eye, false);
+    eyeR.position.set(0.12, 0.02, -0.23);
+    this.headGroup.add(head, eyeL, eyeR);
+
+    const armL = this.registerPartMesh(new THREE.Mesh(assets.geometries.limb, assets.materials.body), assets.materials.body, false);
+    armL.position.set(-0.34, 1.46, 0);
+    const armR = this.registerPartMesh(new THREE.Mesh(assets.geometries.limb, assets.materials.body), assets.materials.body, false);
+    armR.position.set(0.34, 1.46, 0);
+    this.group.add(armL, armR);
+    this.armMeshes.push(armL, armR);
+
+    const legL = this.registerPartMesh(new THREE.Mesh(assets.geometries.limb, assets.materials.body), assets.materials.body, false);
+    legL.position.set(-0.13, 0.74, 0);
+    const legR = this.registerPartMesh(new THREE.Mesh(assets.geometries.limb, assets.materials.body), assets.materials.body, false);
+    legR.position.set(0.13, 0.74, 0);
+    this.group.add(legL, legR);
+    this.legMeshes.push(legL, legR);
+  }
+
+  private buildEnderDragon() {
+    const assets = MobResourceCache.getOrCreate(MobType.ENDER_DRAGON, () => {
+      const scaleTex = createMobTexture(32, 32, (ctx) => {
+        ctx.fillStyle = '#0c0c10';
+        ctx.fillRect(0, 0, 32, 32);
+        ctx.fillStyle = '#1b1b24';
+        for (let y = 0; y < 32; y += 8) {
+          for (let x = 0; x < 32; x += 8) {
+            ctx.fillRect(x + ((y / 8) % 2) * 4, y, 4, 6);
+          }
+        }
+      });
+      const membraneTex = createMobTexture(32, 32, (ctx) => {
+        ctx.fillStyle = '#191421';
+        ctx.fillRect(0, 0, 32, 32);
+        ctx.fillStyle = '#2d1c3d';
+        ctx.fillRect(0, 0, 32, 4);
+      });
+      const dragonMat = new THREE.MeshLambertMaterial({ map: scaleTex });
+      const hornMat = new THREE.MeshLambertMaterial({ color: 0x3f3f46 });
+      const eyeMat = new THREE.MeshLambertMaterial({ color: 0xf0abfc, emissive: new THREE.Color(0xc026d3) });
+      const membraneMat = new THREE.MeshLambertMaterial({ map: membraneTex, side: THREE.DoubleSide });
+      return {
+        geometries: {
+          torso: new THREE.BoxGeometry(1.4, 1.2, 3.0),
+          neck: new THREE.BoxGeometry(0.65, 0.65, 1.4),
+          head: new THREE.BoxGeometry(0.95, 0.85, 1.15),
+          snout: new THREE.BoxGeometry(0.65, 0.46, 0.75),
+          eye: new THREE.BoxGeometry(0.18, 0.12, 0.08),
+          horn: new THREE.BoxGeometry(0.16, 0.24, 0.5),
+          tailSeg: new THREE.BoxGeometry(0.45, 0.45, 0.85),
+          wingBone: new THREE.BoxGeometry(3.6, 0.16, 0.26),
+          wingMembrane: new THREE.BoxGeometry(3.6, 0.05, 1.8)
+        },
+        materials: { dragon: dragonMat, horn: hornMat, eye: eyeMat, membrane: membraneMat },
+        textures: { scale: scaleTex, membrane: membraneTex }
+      };
+    });
+
+    const torso = this.registerPartMesh(new THREE.Mesh(assets.geometries.torso, assets.materials.dragon), assets.materials.dragon, true);
+    torso.position.set(0, 1.1, 0);
+    this.group.add(torso);
+
+    // Neck + Jawed Head
+    const neck = this.registerPartMesh(new THREE.Mesh(assets.geometries.neck, assets.materials.dragon), assets.materials.dragon, false);
+    neck.position.set(0, 1.25, -2.0);
+    this.group.add(neck);
+
+    this.headGroup.position.set(0, 1.35, -3.0);
+    const head = this.registerPartMesh(new THREE.Mesh(assets.geometries.head, assets.materials.dragon), assets.materials.dragon, true);
+    const snout = this.registerPartMesh(new THREE.Mesh(assets.geometries.snout, assets.materials.dragon), assets.materials.dragon, false);
+    snout.position.set(0, -0.1, -0.82);
+    const eyeL = this.registerPartMesh(new THREE.Mesh(assets.geometries.eye, assets.materials.eye), assets.materials.eye, false);
+    eyeL.position.set(-0.34, 0.16, -0.58);
+    const eyeR = this.registerPartMesh(new THREE.Mesh(assets.geometries.eye, assets.materials.eye), assets.materials.eye, false);
+    eyeR.position.set(0.34, 0.16, -0.58);
+    const hornL = this.registerPartMesh(new THREE.Mesh(assets.geometries.horn, assets.materials.horn), assets.materials.horn, false);
+    hornL.position.set(-0.3, 0.48, 0.2);
+    const hornR = this.registerPartMesh(new THREE.Mesh(assets.geometries.horn, assets.materials.horn), assets.materials.horn, false);
+    hornR.position.set(0.3, 0.48, 0.2);
+    this.headGroup.add(head, snout, eyeL, eyeR, hornL, hornR);
+
+    // 4-segment articulated Tail
+    for (let t = 0; t < 4; t++) {
+      const seg = this.registerPartMesh(new THREE.Mesh(assets.geometries.tailSeg, assets.materials.dragon), assets.materials.dragon, false);
+      seg.position.set(0, 1.05, 1.8 + t * 0.9);
+      this.group.add(seg);
+      this.tailMeshes.push(seg);
+    }
+
+    // 2 Broad Wings (~9 blocks total span)
+    const wingL = this.registerPartMesh(new THREE.Mesh(assets.geometries.wingBone, assets.materials.dragon), assets.materials.dragon, true);
+    wingL.position.set(-2.4, 1.55, -0.35);
+    const memL = this.registerPartMesh(new THREE.Mesh(assets.geometries.wingMembrane, assets.materials.membrane), assets.materials.membrane, false);
+    memL.position.set(0, -0.02, 0.95);
+    wingL.add(memL);
+
+    const wingR = this.registerPartMesh(new THREE.Mesh(assets.geometries.wingBone, assets.materials.dragon), assets.materials.dragon, true);
+    wingR.position.set(2.4, 1.55, -0.35);
+    const memR = this.registerPartMesh(new THREE.Mesh(assets.geometries.wingMembrane, assets.materials.membrane), assets.materials.membrane, false);
+    memR.position.set(0, -0.02, 0.95);
+    wingR.add(memR);
+
+    this.group.add(wingL, wingR);
+    this.wingMeshes.push(wingL, wingR);
+  }
+
   private addMaterial(mat: THREE.MeshLambertMaterial): THREE.MeshLambertMaterial {
     if (!this.materialBaseColors.has(mat)) {
       this.materials.push(mat);
@@ -1954,13 +2271,18 @@ export class Mob {
 
     this.health = Math.max(0, this.health - amount);
     this.hurtTimer = 0.25;
-    this.panicTimer = 4.0; // Passive mobs panic and sprint away
+    if (!this.isHostile && this.type !== MobType.SPIDER && this.type !== MobType.ENDERMAN) {
+      this.panicTimer = 4.0; // Passive mobs panic and sprint away
+    }
     this.syncFlashMaterials();
 
-    // Knockback
-    this.velocity.x += knockbackDir.x * 5.5;
-    this.velocity.y = 3.5;
-    this.velocity.z += knockbackDir.z * 5.5;
+    // Knockback (heavy bosses resist knockback)
+    const kbScale = this.isBoss ? 0.12 : 1.0;
+    this.velocity.x += knockbackDir.x * 5.5 * kbScale;
+    if (!this.isBoss) {
+      this.velocity.y = 3.5;
+    }
+    this.velocity.z += knockbackDir.z * 5.5 * kbScale;
 
     // Audio
     if (this.type === MobType.IRON_GOLEM) {
@@ -1972,15 +2294,23 @@ export class Mob {
 
     if (this.health <= 0) {
       this.die();
+      return;
     }
 
-    // Zombie Pigman horde aggro mechanic
+    // Provoke neutral / conditional hostiles and Zombie Pigman horde aggro
     if (this.type === MobType.ZOMBIE_PIGMAN && !this.isAngry) {
       this.isAngry = true;
       this.isHostile = true;
       this.moveSpeed = 4.2; // Sprints furiously towards player!
       this.sounds.playPigmanAngry();
       this.onPigmanAggro?.(this.position);
+    } else if ((this.type === MobType.SPIDER || this.type === MobType.ENDERMAN) && !this.isAngry) {
+      this.isAngry = true;
+      this.isHostile = true;
+    }
+
+    if (this.type === MobType.ENDERMAN && this.cachedWorld && this.teleportCooldown <= 0) {
+      this.teleportSafe(this.cachedWorld);
     }
   }
 
@@ -1999,6 +2329,10 @@ export class Mob {
         break;
       case MobType.GHAST: this.sounds.playGhastWeep(); break;
       case MobType.BLAZE: this.sounds.playBlazeBreathe(); break;
+      case MobType.SKELETON: this.sounds.playSkeletonRattle(); break;
+      case MobType.SPIDER: this.sounds.playMobHit(); break;
+      case MobType.ENDERMAN: this.sounds.playPortalHum(); break;
+      case MobType.ENDER_DRAGON: this.sounds.playGhastWeep(); break;
     }
   }
 
@@ -2044,6 +2378,20 @@ export class Mob {
         break;
       case MobType.BLAZE:
         pushDrop(ItemId.BLAZE_ROD, 1 + Math.floor(Math.random() * 2));
+        break;
+      case MobType.SKELETON:
+        pushDrop(ItemId.BONE, 1 + Math.floor(Math.random() * 2));
+        pushDrop(ItemId.ARROW, 1 + Math.floor(Math.random() * 3));
+        break;
+      case MobType.SPIDER:
+        pushDrop(ItemId.STRING, 1 + Math.floor(Math.random() * 2));
+        if (Math.random() < 0.35) pushDrop(ItemId.SPIDER_EYE, 1);
+        break;
+      case MobType.ENDERMAN:
+        pushDrop(ItemId.ENDER_PEARL, 1 + (Math.random() < 0.35 ? 1 : 0));
+        break;
+      case MobType.ENDER_DRAGON:
+        pushDrop(ItemId.DRAGON_EGG, 1);
         break;
       case MobType.FISH:
       case MobType.COD:
@@ -2102,6 +2450,20 @@ export class Mob {
     playerHeldItemId: number = 0
   ) {
     if (!this.isAlive) return;
+    this.cachedWorld = world;
+    if (this.teleportCooldown > 0) this.teleportCooldown = Math.max(0, this.teleportCooldown - dt);
+    if (this.pounceCooldown > 0) this.pounceCooldown = Math.max(0, this.pounceCooldown - dt);
+
+    // Enderman takes rapid water damage and teleports away
+    if (this.type === MobType.ENDERMAN && this.inWater) {
+      if (this.hurtTimer <= 0) {
+        this.takeDamage(2, _zeroKnockbackScratch);
+        if (!this.isAlive) return;
+      }
+      if (this.teleportCooldown <= 0) {
+        this.teleportSafe(world);
+      }
+    }
 
     // Burning tick (e.g. Flame arrows / Fire Aspect)
     if (this.onFireTimer > 0) {
@@ -2194,7 +2556,14 @@ export class Mob {
     if (allMobs) {
       for (const m of allMobs) {
         if (!m.isAlive || m === this) continue;
-        if (m.type === MobType.ZOMBIE || m.type === MobType.CREEPER || (m.type === MobType.ZOMBIE_PIGMAN && m.isAngry)) {
+        if (
+          m.type === MobType.ZOMBIE ||
+          m.type === MobType.CREEPER ||
+          m.type === MobType.SKELETON ||
+          (m.type === MobType.SPIDER && m.isHostile) ||
+          (m.type === MobType.ENDERMAN && m.isAngry) ||
+          (m.type === MobType.ZOMBIE_PIGMAN && m.isAngry)
+        ) {
           const d = this.position.distanceTo(m.position);
           if (d < nearestDist) {
             nearestDist = d;
@@ -2598,7 +2967,248 @@ export class Mob {
       } else {
         this.updatePassiveAI(dt, distToPlayer, playerPos);
       }
+    } else if (this.type === MobType.SKELETON) {
+      // Skeleton kiting ranged archer
+      const dx = playerPos.x - this.position.x;
+      const dz = playerPos.z - this.position.z;
+      const angle = Math.atan2(dx, dz);
+      if (distToPlayer < 22) {
+        this.rotationY = angle + Math.PI;
+        if (distToPlayer > 11.5) {
+          this.isMoving = true;
+          this.wanderDir.set(Math.sin(angle), 0, Math.cos(angle)).normalize();
+          this.velocity.x = this.wanderDir.x * this.moveSpeed;
+          this.velocity.z = this.wanderDir.z * this.moveSpeed;
+        } else if (distToPlayer < 5.2) {
+          // Backpedal / strafe to maintain bow range
+          this.isMoving = true;
+          const backAngle = angle + Math.PI + (Math.sin(this.walkCycle * 0.5) > 0 ? 0.5 : -0.5);
+          this.wanderDir.set(Math.sin(backAngle), 0, Math.cos(backAngle)).normalize();
+          this.velocity.x = this.wanderDir.x * (this.moveSpeed * 0.85);
+          this.velocity.z = this.wanderDir.z * (this.moveSpeed * 0.85);
+        } else {
+          // Strafe slowly while lining up shot
+          this.isMoving = true;
+          const strafeAngle = angle + Math.PI / 2;
+          this.wanderDir.set(Math.sin(strafeAngle), 0, Math.cos(strafeAngle)).normalize();
+          this.velocity.x = this.wanderDir.x * (this.moveSpeed * 0.45);
+          this.velocity.z = this.wanderDir.z * (this.moveSpeed * 0.45);
+        }
+
+        if (this.attackCooldown <= 0 && distToPlayer < 18) {
+          this.attackCooldown = 2.2;
+          this.sounds.playBowShoot();
+          const startPos = this.position.clone().add(new THREE.Vector3(0, 1.45, 0));
+          const aimTarget = playerPos.clone().add(new THREE.Vector3(0, 1.05 + distToPlayer * 0.045, 0));
+          const aimDir = aimTarget.sub(startPos).normalize();
+          this.onSpawnArrow?.(startPos, aimDir);
+        }
+      } else {
+        this.updatePassiveAI(dt, distToPlayer, playerPos);
+      }
+    } else if (this.type === MobType.SPIDER) {
+      // Spider melee + leaping pounce + ledge climbing
+      if (distToPlayer < 18) {
+        const dx = playerPos.x - this.position.x;
+        const dz = playerPos.z - this.position.z;
+        const angle = Math.atan2(dx, dz);
+        this.rotationY = angle + Math.PI;
+        this.isMoving = true;
+        this.wanderDir.set(Math.sin(angle), 0, Math.cos(angle)).normalize();
+        const chaseSpeed = this.moveSpeed * (distToPlayer < 6 ? 1.25 : 1.0);
+        this.velocity.x = this.wanderDir.x * chaseSpeed;
+        this.velocity.z = this.wanderDir.z * chaseSpeed;
+
+        // Leap pounce toward player from mid-close distance
+        if (this.onGround && distToPlayer > 2.2 && distToPlayer < 5.5 && this.pounceCooldown <= 0) {
+          this.pounceCooldown = 2.4;
+          this.velocity.y = 5.4;
+          this.velocity.x = this.wanderDir.x * (this.moveSpeed * 2.1);
+          this.velocity.z = this.wanderDir.z * (this.moveSpeed * 2.1);
+        }
+
+        if (distToPlayer < 1.5 && this.attackCooldown <= 0) {
+          this.attackCooldown = 1.0;
+          onPlayerDamage(2);
+          this.sounds.playMobHit();
+        }
+      } else {
+        this.updatePassiveAI(dt, distToPlayer, playerPos);
+      }
+    } else if (this.type === MobType.ENDERMAN) {
+      // Enderman: neutral until angry or approached closely; agile teleport flanking
+      if (!this.isAngry && distToPlayer < 6.5) {
+        this.isAngry = true;
+      }
+
+      if (this.isAngry && distToPlayer < 28) {
+        const dx = playerPos.x - this.position.x;
+        const dz = playerPos.z - this.position.z;
+        const angle = Math.atan2(dx, dz);
+        this.rotationY = angle + Math.PI;
+        this.isMoving = true;
+        this.wanderDir.set(Math.sin(angle), 0, Math.cos(angle)).normalize();
+        this.velocity.x = this.wanderDir.x * (this.moveSpeed * 1.45);
+        this.velocity.z = this.wanderDir.z * (this.moveSpeed * 1.45);
+
+        if (distToPlayer > 9.0 && this.teleportCooldown <= 0 && this.cachedWorld) {
+          this.teleportSafe(this.cachedWorld, playerPos);
+        }
+
+        if (distToPlayer < 1.8 && this.attackCooldown <= 0) {
+          this.attackCooldown = 1.1;
+          onPlayerDamage(5);
+          this.sounds.playPortalHum();
+        }
+      } else {
+        this.updatePassiveAI(dt, distToPlayer, playerPos);
+      }
+    } else if (this.type === MobType.ENDER_DRAGON) {
+      // Ender Dragon: orbital boss flight around (0, 74, 0), crystal heal, swoop & dragon fireballs
+      const orbitTime = performance.now() * 0.00045;
+      const swooping = distToPlayer < 38 && Math.sin(orbitTime * 2.3) > 0.35;
+      const targetX = swooping ? playerPos.x : Math.cos(orbitTime) * 26;
+      const targetZ = swooping ? playerPos.z : Math.sin(orbitTime) * 26;
+      const targetY = swooping ? Math.max(58, playerPos.y + 5.5) : 73 + Math.sin(orbitTime * 2.0) * 5.0;
+
+      const dx = targetX - this.position.x;
+      const dy = targetY - this.position.y;
+      const dz = targetZ - this.position.z;
+      const horizDist = Math.hypot(dx, dz) || 1;
+      const angle = Math.atan2(dx, dz);
+      this.rotationY = angle + Math.PI;
+      this.isMoving = true;
+
+      this.velocity.x = (dx / horizDist) * this.moveSpeed;
+      this.velocity.z = (dz / horizDist) * this.moveSpeed;
+      this.velocity.y = THREE.MathUtils.clamp(dy * 0.9, -6.5, 6.5);
+
+      // End Crystal healing aura when hovering over obsidian pillars
+      if (this.cachedWorld && this.health < this.maxHealth) {
+        const px = Math.floor(this.position.x);
+        const pz = Math.floor(this.position.z);
+        for (let oy = 56; oy <= 86; oy += 2) {
+          if (this.cachedWorld.getBlock(px, oy, pz) === Block.END_CRYSTAL) {
+            this.health = Math.min(this.maxHealth, this.health + 2.5 * dt);
+            break;
+          }
+        }
+      }
+
+      // Swoop contact wing-buffet damage
+      if (distToPlayer < 4.5 && this.attackCooldown <= 0) {
+        this.attackCooldown = 1.6;
+        onPlayerDamage(6);
+        this.sounds.playGhastWeep();
+      }
+
+      // Dragon fireball breath attack
+      this.ghastAttackTimer += dt;
+      if (distToPlayer < 52 && this.ghastAttackTimer >= 3.2) {
+        this.ghastAttackTimer = 0;
+        this.sounds.playGhastShoot();
+        const startPos = this.position.clone().add(new THREE.Vector3(Math.sin(angle) * 2.6, 0.2, Math.cos(angle) * 2.6));
+        const aimDir = playerPos.clone().add(new THREE.Vector3(0, 1.0, 0)).sub(startPos).normalize();
+        this.onSpawnFireball?.(startPos, aimDir);
+      }
     }
+  }
+
+  public teleportSafe(world: World, focusPos?: THREE.Vector3): boolean {
+    if (this.teleportCooldown > 0) return false;
+    const from = this.position.clone();
+    const base = focusPos ?? this.position;
+
+    for (let attempt = 0; attempt < 10; attempt++) {
+      const angle = Math.random() * Math.PI * 2;
+      const dist = focusPos ? 3.5 + Math.random() * 4.5 : 5.0 + Math.random() * 7.0;
+      const tx = Math.floor(base.x + Math.sin(angle) * dist) + 0.5;
+      const tz = Math.floor(base.z + Math.cos(angle) * dist) + 0.5;
+      const baseY = Math.floor(base.y);
+
+      for (let dy = 4; dy >= -4; dy--) {
+        const ty = baseY + dy;
+        if (ty < 2 || ty >= 122) continue;
+        const floor = world.getBlock(Math.floor(tx), ty - 1, Math.floor(tz));
+        const body1 = world.getBlock(Math.floor(tx), ty, Math.floor(tz));
+        const body2 = world.getBlock(Math.floor(tx), ty + 1, Math.floor(tz));
+        const body3 = world.getBlock(Math.floor(tx), ty + 2, Math.floor(tz));
+        if (
+          floor !== Block.AIR &&
+          floor !== Block.WATER &&
+          floor !== Block.LAVA &&
+          BLOCK_DEFS[floor]?.solid &&
+          body1 === Block.AIR &&
+          body2 === Block.AIR &&
+          body3 === Block.AIR
+        ) {
+          this.position.set(tx, ty, tz);
+          this.velocity.set(0, 0, 0);
+          this.teleportCooldown = 2.0;
+          this.inWater = false;
+          this.sounds.playPortalWarp();
+          this.onTeleport?.(from, this.position.clone());
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  private isHazardAt(world: World, wx: number, wy: number, wz: number): boolean {
+    const bx = Math.floor(wx);
+    const by = Math.floor(wy);
+    const bz = Math.floor(wz);
+    for (let yOff = -1; yOff <= 1; yOff++) {
+      const b = world.getBlock(bx, by + yOff, bz);
+      if (b === Block.LAVA || b === Block.CACTUS) return true;
+      if (this.type === MobType.ENDERMAN && b === Block.WATER) return true;
+    }
+    // Check steep drop (> 3 blocks) unless flying/boss
+    if (this.onGround && !this.isBoss && this.type !== MobType.GHAST) {
+      let hasSupport = false;
+      for (let d = 1; d <= 3; d++) {
+        const below = world.getBlock(bx, by - d, bz);
+        if (below !== Block.AIR && below !== Block.WATER) {
+          hasSupport = below !== Block.LAVA;
+          break;
+        }
+      }
+      if (!hasSupport) return true;
+    }
+    return false;
+  }
+
+  private steerAroundHazard(world: World, dt: number) {
+    if (!this.isMoving || this.isFish || this.isBoss || this.type === MobType.GHAST || this.type === MobType.BLAZE) {
+      return;
+    }
+    const speed = Math.hypot(this.velocity.x, this.velocity.z);
+    if (speed < 0.05) return;
+    const probeDist = Math.max(0.85, speed * dt * 2.5);
+    const nx = this.velocity.x / speed;
+    const nz = this.velocity.z / speed;
+    const lookX = this.position.x + nx * probeDist;
+    const lookZ = this.position.z + nz * probeDist;
+
+    if (!this.isHazardAt(world, lookX, this.position.y, lookZ)) return;
+
+    // Try 90-degree left, 90-degree right, then reverse
+    const candidates: [number, number][] = [
+      [-nz, nx],
+      [nz, -nx],
+      [-nx, -nz]
+    ];
+    for (const [cx, cz] of candidates) {
+      if (!this.isHazardAt(world, this.position.x + cx * probeDist, this.position.y, this.position.z + cz * probeDist)) {
+        this.velocity.x = cx * speed * 0.7;
+        this.velocity.z = cz * speed * 0.7;
+        return;
+      }
+    }
+    this.velocity.x = 0;
+    this.velocity.z = 0;
+    this.isMoving = false;
   }
 
   private hasSolidCollisionAt(world: World, x: number, y: number, z: number): boolean {
@@ -2625,6 +3235,14 @@ export class Mob {
   }
 
   private updatePhysics(dt: number, world: World) {
+    if (this.type === MobType.ENDER_DRAGON) {
+      this.position.x += this.velocity.x * dt;
+      this.position.y = Math.max(54, Math.min(108, this.position.y + this.velocity.y * dt));
+      this.position.z += this.velocity.z * dt;
+      this.onGround = false;
+      this.inWater = false;
+      return;
+    }
     if (this.type === MobType.GHAST) {
       this.position.x += this.velocity.x * dt;
       this.position.y += this.velocity.y * dt;
@@ -2757,11 +3375,16 @@ export class Mob {
       }
     }
 
+    // Steer around lava, cactus, water (Enderman), and cliff drops before horizontal integration
+    this.steerAroundHazard(world, dt);
+
     // Horizontal solid-block collision resolution (prevents clipping through walls/fences)
+    let hitWall = false;
     const nextX = this.position.x + this.velocity.x * dt;
     if (!this.hasSolidCollisionAt(world, nextX, this.position.y, this.position.z)) {
       this.position.x = nextX;
     } else {
+      hitWall = true;
       this.velocity.x = 0;
       if (!this.isHostile) {
         this.wanderDir.x = -this.wanderDir.x;
@@ -2773,11 +3396,17 @@ export class Mob {
     if (!this.hasSolidCollisionAt(world, this.position.x, this.position.y, nextZ)) {
       this.position.z = nextZ;
     } else {
+      hitWall = true;
       this.velocity.z = 0;
       if (!this.isHostile) {
         this.wanderDir.z = -this.wanderDir.z;
         this.rotationY = Math.atan2(this.wanderDir.x, this.wanderDir.z) + Math.PI;
       }
+    }
+
+    if (hitWall && this.type === MobType.SPIDER && this.isHostile && this.isMoving) {
+      this.velocity.y = 4.6;
+      this.onGround = false;
     }
 
     // Vertical movement & ground/ceiling collision
@@ -2819,15 +3448,41 @@ export class Mob {
     const swing = Math.sin(this.walkCycle) * 0.55;
 
     // Four-legged mobs (Cow, Pig, Sheep, Creeper)
-    if (this.legMeshes.length === 4) {
+    if (this.legMeshes.length === 8) {
+      // Spider alternating arachnid gait
+      for (let i = 0; i < 8; i++) {
+        const sideSign = i % 2 === 0 ? 1 : -1;
+        const pairPhase = (i >> 1) % 2 === 0 ? 1 : -1;
+        this.legMeshes[i].rotation.y = sideSign * pairPhase * swing * 0.65;
+      }
+    } else if (this.legMeshes.length === 4) {
       this.legMeshes[0].rotation.x = swing;
       this.legMeshes[1].rotation.x = -swing;
       this.legMeshes[2].rotation.x = -swing;
       this.legMeshes[3].rotation.x = swing;
     } else if (this.legMeshes.length === 2) {
-      // Two-legged mobs (Villager, Zombie, Chicken)
+      // Two-legged mobs (Villager, Zombie, Skeleton, Enderman, Chicken)
       this.legMeshes[0].rotation.x = swing;
       this.legMeshes[1].rotation.x = -swing;
+    }
+
+    // Skeleton raised bow-aim arms
+    if (this.type === MobType.SKELETON && this.armMeshes.length === 2) {
+      this.armMeshes[0].rotation.x = -Math.PI / 2 + 0.15 + Math.sin(this.walkCycle * 0.4) * 0.08;
+      this.armMeshes[1].rotation.x = -Math.PI / 2 + 0.1;
+    }
+
+    // Ender Dragon wing flapping & tail wave
+    if (this.type === MobType.ENDER_DRAGON) {
+      const t = performance.now() * 0.006;
+      if (this.wingMeshes.length === 2) {
+        const flapAngle = Math.sin(t) * 0.48;
+        this.wingMeshes[0].rotation.z = flapAngle;
+        this.wingMeshes[1].rotation.z = -flapAngle;
+      }
+      for (let i = 0; i < this.tailMeshes.length; i++) {
+        this.tailMeshes[i].position.y = -0.15 + Math.sin(t - i * 0.55) * 0.18;
+      }
     }
 
     // Chicken wing flap

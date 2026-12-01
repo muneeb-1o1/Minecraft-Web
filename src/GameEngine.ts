@@ -20,6 +20,7 @@ import { Chat } from './gameplay/Chat';
 import { OptionsManager } from './ui/Options';
 import { MobManager } from './entities/MobManager';
 import { FurnaceManager } from './gameplay/FurnaceManager';
+import { BrewingManager } from './gameplay/BrewingManager';
 import { ChestManager } from './gameplay/ChestManager';
 import { BedManager } from './gameplay/BedManager';
 import { WeatherSystem } from './gameplay/WeatherSystem';
@@ -33,6 +34,7 @@ import type { TradingGUI } from './ui/TradingGUI';
 import type { FurnaceGUI } from './ui/FurnaceGUI';
 import type { ChestGUI } from './ui/ChestGUI';
 import type { EnchantingGUI } from './ui/EnchantingGUI';
+import type { BrewingGUI } from './ui/BrewingGUI';
 import {
   AdaptiveFpsGuardian,
   AnyGraphicsPreset,
@@ -80,6 +82,7 @@ export class Game {
   public mobManager!: MobManager;
   public potionManager!: PotionManager;
   public furnaceManager!: FurnaceManager;
+  public brewingManager!: BrewingManager;
   public chestManager!: ChestManager;
   public bedManager!: BedManager;
   public redstoneManager!: RedstoneManager;
@@ -92,6 +95,7 @@ export class Game {
   public furnaceGui: FurnaceGUI | null = null;
   public chestGui: ChestGUI | null = null;
   public enchantingGui: EnchantingGUI | null = null;
+  public brewingGui: BrewingGUI | null = null;
   private secondaryGuisPromise: Promise<void> | null = null;
 
   public debugScreen!: DebugScreen;
@@ -325,14 +329,15 @@ export class Game {
   }
 
   private async ensureSecondaryGuis(): Promise<void> {
-    if (this.tradingGui && this.furnaceGui && this.chestGui && this.enchantingGui) return;
+    if (this.tradingGui && this.furnaceGui && this.chestGui && this.enchantingGui && this.brewingGui) return;
     if (!this.secondaryGuisPromise) {
       this.secondaryGuisPromise = Promise.all([
         import('./ui/TradingGUI'),
         import('./ui/FurnaceGUI'),
         import('./ui/ChestGUI'),
-        import('./ui/EnchantingGUI')
-      ]).then(([{ TradingGUI }, { FurnaceGUI }, { ChestGUI }, { EnchantingGUI }]) => {
+        import('./ui/EnchantingGUI'),
+        import('./ui/BrewingGUI')
+      ]).then(([{ TradingGUI }, { FurnaceGUI }, { ChestGUI }, { EnchantingGUI }, { BrewingGUI }]) => {
         this.tradingGui = new TradingGUI(this.player, this.inventory, this.atlas, this.sounds);
         this.furnaceGui = new FurnaceGUI(
           this.player,
@@ -355,6 +360,14 @@ export class Game {
           this.inventory,
           this.atlas,
           this.interaction.enchantingManager,
+          this.dragDrop
+        );
+        this.brewingGui = new BrewingGUI(
+          this.player,
+          this.inventory,
+          this.brewingManager,
+          this.atlas,
+          this.sounds,
           this.dragDrop
         );
         this.tradingGui.advancements = this.advancements;
@@ -632,8 +645,10 @@ export class Game {
     this.hud = new HUD(this.player, this.inventory, this.atlas);
     this.inventoryGui = new InventoryGUI(this.player, this.inventory, this.crafting, this.atlas, this.dragDrop);
     this.furnaceManager = new FurnaceManager();
+    this.brewingManager = new BrewingManager();
     this.chestManager = new ChestManager();
     this.interaction.chestManager = this.chestManager;
+    this.interaction.brewingManager = this.brewingManager;
 
     this.debugScreen = new DebugScreen(this.player, this.world);
     this.debugScreen.renderer = this.renderer;
@@ -731,6 +746,9 @@ export class Game {
     this.interaction.onOpenEnchanting = (pos) => {
       void this.ensureSecondaryGuis().then(() => this.enchantingGui?.open(pos));
     };
+    this.interaction.onOpenBrewing = (pos) => {
+      void this.ensureSecondaryGuis().then(() => this.brewingGui?.open(pos));
+    };
 
     // Bed & Sleep
     this.bedManager = new BedManager(this.player, this.dayNight, this.sounds, this.chat);
@@ -746,6 +764,10 @@ export class Game {
       if (count <= 0) return;
       this.interaction.spawnDroppedItem(id, count, pos);
       this.interaction.spawnExperienceOrbs(pos, 2, 1);
+    };
+    this.mobManager.onDragonDefeated = () => {
+      this.advancements.award('free_the_end');
+      this.interaction.spawnExperienceOrbs(new THREE.Vector3(0, 58, 0), 120, 6);
     };
 
     // Player Death & Respawn
@@ -778,6 +800,7 @@ export class Game {
         this.furnaceGui?.isOpen ||
         this.chestGui?.isOpen ||
         this.enchantingGui?.isOpen ||
+        this.brewingGui?.isOpen ||
         this.deathScreen.isOpen
       ) {
         return;
@@ -794,7 +817,9 @@ export class Game {
       const optionsEl = document.getElementById('options-screen');
       const controlsEl = document.getElementById('controls-screen');
 
-      if (this.enchantingGui?.isOpen) {
+      if (this.brewingGui?.isOpen) {
+        this.brewingGui.close();
+      } else if (this.enchantingGui?.isOpen) {
         this.enchantingGui.close();
       } else if (this.furnaceGui?.isOpen) {
         this.furnaceGui.close();
@@ -821,6 +846,7 @@ export class Game {
         !this.furnaceGui?.isOpen &&
         !this.chestGui?.isOpen &&
         !this.enchantingGui?.isOpen &&
+        !this.brewingGui?.isOpen &&
         !this.chat.isOpen &&
         !this.deathScreen.isOpen
       ) {
@@ -868,6 +894,7 @@ export class Game {
         !this.chestGui?.isOpen &&
         !this.furnaceGui?.isOpen &&
         !this.enchantingGui?.isOpen &&
+        !this.brewingGui?.isOpen &&
         !this.tradingGui?.isOpen
       ) {
         this.chat.open();
@@ -882,6 +909,7 @@ export class Game {
         this.chestGui?.isOpen ||
         this.furnaceGui?.isOpen ||
         this.enchantingGui?.isOpen ||
+        this.brewingGui?.isOpen ||
         this.tradingGui?.isOpen ||
         this.chat.isOpen
       ) {
@@ -1068,6 +1096,8 @@ export class Game {
         modifiedChunks: { overworld, nether, end },
         chests: this.chestManager.serialize(),
         furnaces: this.furnaceManager.serialize(),
+        brewing: this.brewingManager.serialize(),
+        dragonDefeated: this.mobManager.dragonDefeated,
         redstoneLevers: this.redstoneManager.serializeLevers(),
         advancements: this.advancements.serialize()
       };
@@ -1152,9 +1182,16 @@ export class Game {
       this.interaction.spawnDroppedItem(id, count, pos);
       this.interaction.spawnExperienceOrbs(pos, 2, 1);
     };
+    this.mobManager.onDragonDefeated = () => {
+      this.advancements.award('free_the_end');
+      this.interaction.spawnExperienceOrbs(new THREE.Vector3(0, 58, 0), 120, 6);
+    };
 
     this.furnaceManager = new FurnaceManager();
     if (this.furnaceGui) this.furnaceGui.furnaceManager = this.furnaceManager;
+    this.brewingManager = new BrewingManager();
+    if (this.brewingGui) this.brewingGui.brewingManager = this.brewingManager;
+    this.interaction.brewingManager = this.brewingManager;
     this.chestManager = new ChestManager();
     if (this.chestGui) this.chestGui.chestManager = this.chestManager;
     this.interaction.chestManager = this.chestManager;
@@ -1209,6 +1246,10 @@ export class Game {
       this.inventory.deserialize(JSON.stringify(saved.inventory));
       this.chestManager.deserialize(saved.chests);
       this.furnaceManager.deserialize(saved.furnaces);
+      if (saved.brewing) {
+        this.brewingManager.deserialize(saved.brewing);
+      }
+      this.mobManager.dragonDefeated = !!saved.dragonDefeated;
       this.redstoneManager.loadLevers(saved.redstoneLevers || []);
       this.advancements.deserialize(saved.advancements || []);
 
@@ -1260,11 +1301,13 @@ export class Game {
     this.controls.unlockPointer();
     this.deathScreen.hide();
     this.hud.hide();
+    this.hud.updateBossBar(null, 0);
     this.inventoryGui.close();
     this.tradingGui?.close();
     this.furnaceGui?.close();
     this.chestGui?.close();
     this.enchantingGui?.close();
+    this.brewingGui?.close();
     this.chat.close();
     this.pauseMenu.close();
     this.player.handContainer.visible = false;
@@ -1318,6 +1361,7 @@ export class Game {
           !!this.furnaceGui?.isOpen ||
           !!this.chestGui?.isOpen ||
           !!this.enchantingGui?.isOpen ||
+          !!this.brewingGui?.isOpen ||
           this.chat.isOpen ||
           this.deathScreen.isOpen;
 
@@ -1336,6 +1380,11 @@ export class Game {
           }
           this.interaction.update(dt);
           this.mobManager.update(dt, this.player.position, this.dayNight, this.player.currentHeldItemId);
+          const activeBoss = this.mobManager.getActiveBossInfo();
+          this.hud.updateBossBar(
+            activeBoss ? activeBoss.name : null,
+            activeBoss ? activeBoss.health / activeBoss.maxHealth : 0
+          );
           this.potionManager.update(dt);
           this.dayNight.isNightVisionActive = this.player.hasNightVision;
           const auroraBiomeBoost =
@@ -1419,11 +1468,15 @@ export class Game {
           }
         }
 
-        // Sleep & Furnaces
+        // Sleep, Furnaces & Brewing Stands
         this.bedManager.update(dt);
         this.furnaceManager.update(dt);
         if (this.furnaceGui?.isOpen) {
           this.furnaceGui.render();
+        }
+        this.brewingManager.update(dt);
+        if (this.brewingGui?.isOpen) {
+          this.brewingGui.render();
         }
 
         // Weather (supports cold/alpine snow with cached biome check)

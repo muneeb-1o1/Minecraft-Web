@@ -5,10 +5,15 @@ import { Mob, MobResourceCache, MobType } from './Mob';
 import { Block, BLOCK_DEFS } from '../world/BlockTypes';
 import { DayNightCycle } from '../gameplay/DayNightCycle';
 import { GhastFireball } from './GhastFireball';
+import { ArrowEntity } from './ArrowEntity';
 
 export class MobManager {
   public mobs: Mob[] = [];
   public fireballs: GhastFireball[] = [];
+  public enemyArrows: ArrowEntity[] = [];
+  public dragonDefeated: boolean = false;
+  public onDragonDefeated?: () => void;
+  public spawnerCooldowns: Map<string, number> = new Map();
   private nextMobId: number = 1;
   private scene: THREE.Scene;
   private world: World;
@@ -83,10 +88,106 @@ export class MobManager {
   public spawnMob(type: MobType, x: number, y: number, z: number): Mob {
     const mob = new Mob(this.nextMobId++, type, new THREE.Vector3(x, y, z), this.scene, this.sounds);
     mob.onSpawnFireball = (pos, dir) => this.spawnFireball(pos, dir);
+    mob.onSpawnArrow = (pos, dir) => this.spawnEnemyArrow(pos, dir);
+    mob.onTeleport = (from, to) => {
+      this.particleEmitter?.('poof', from);
+      this.particleEmitter?.('poof', to);
+    };
     mob.onPigmanAggro = (pos) => this.alertNearbyPigmen(pos);
     mob.onSpawnHearts = (pos) => this.createHeartParticles(pos);
     this.mobs.push(mob);
     return mob;
+  }
+
+  public getActiveBossInfo(): { name: string; health: number; maxHealth: number } | null {
+    for (const mob of this.mobs) {
+      if (mob.isAlive && mob.isBoss) {
+        return {
+          name: mob.type === MobType.ENDER_DRAGON ? 'Ender Dragon' : mob.type,
+          health: mob.health,
+          maxHealth: mob.maxHealth
+        };
+      }
+    }
+    return null;
+  }
+
+  public spawnEnemyArrow(pos: THREE.Vector3, dir: THREE.Vector3) {
+    const arrow = new ArrowEntity(this.scene, this.sounds, pos, dir, 0.72);
+    this.enemyArrows.push(arrow);
+  }
+
+  public tickSpawners(dt: number, playerPos: THREE.Vector3) {
+    // Decrement active cooldowns
+    for (const [key, cd] of this.spawnerCooldowns.entries()) {
+      if (cd - dt <= 0) {
+        this.spawnerCooldowns.delete(key);
+      } else {
+        this.spawnerCooldowns.set(key, cd - dt);
+      }
+    }
+
+    if (this.mobs.length >= this.MAX_MOBS) return;
+
+    const pChunkX = Math.floor(playerPos.x) >> 4;
+    const pChunkZ = Math.floor(playerPos.z) >> 4;
+
+    for (let dcx = -1; dcx <= 1; dcx++) {
+      for (let dcz = -1; dcz <= 1; dcz++) {
+        const chunk = this.world.getChunk(pChunkX + dcx, pChunkZ + dcz);
+        if (!chunk) continue;
+
+        const spawners = chunk.getSpawnerPositions();
+        for (let s = 0; s < spawners.length; s++) {
+          if (this.mobs.length >= this.MAX_MOBS) return;
+          const [sx, sy, sz] = spawners[s];
+          const dx = sx + 0.5 - playerPos.x;
+          const dy = sy + 0.5 - playerPos.y;
+          const dz = sz + 0.5 - playerPos.z;
+          if (dx * dx + dy * dy + dz * dz > 16 * 16) continue;
+
+          const key = `${sx},${sy},${sz}`;
+          if (this.spawnerCooldowns.has(key)) continue;
+
+          // Count existing mobs near this spawner (cap <= 4)
+          let localCount = 0;
+          for (const m of this.mobs) {
+            if (!m.isAlive) continue;
+            const mdx = m.position.x - (sx + 0.5);
+            const mdy = m.position.y - sy;
+            const mdz = m.position.z - (sz + 0.5);
+            if (mdx * mdx + mdy * mdy + mdz * mdz <= 12 * 12) {
+              localCount++;
+            }
+          }
+          if (localCount >= 4) {
+            this.spawnerCooldowns.set(key, 6.0);
+            continue;
+          }
+
+          this.spawnerCooldowns.set(key, 10.0);
+
+          let spawnType: MobType;
+          if (this.world.currentDimension === 'nether') {
+            spawnType = MobType.BLAZE;
+          } else {
+            const hash = Math.abs((sx * 73856093) ^ (sy * 19349663) ^ (sz * 83492791)) % 3;
+            spawnType = hash === 0 ? MobType.ZOMBIE : hash === 1 ? MobType.SKELETON : MobType.SPIDER;
+          }
+
+          for (let attempt = 0; attempt < 4; attempt++) {
+            const ox = sx + Math.floor((Math.random() - 0.5) * 5);
+            const oz = sz + Math.floor((Math.random() - 0.5) * 5);
+            const b = this.world.getBlock(ox, sy, oz);
+            const above = this.world.getBlock(ox, sy + 1, oz);
+            if (b === Block.AIR && above === Block.AIR) {
+              this.spawnMob(spawnType, ox + 0.5, sy + 0.1, oz + 0.5);
+              break;
+            }
+          }
+        }
+      }
+    }
   }
 
   public spawnFireball(pos: THREE.Vector3, dir: THREE.Vector3) {
@@ -171,7 +272,18 @@ export class MobManager {
   }
 
   public update(dt: number, playerPos: THREE.Vector3, dayNight: DayNightCycle, playerHeldItemId: number = 0) {
-    // 1. Spawner routine (runs peacefully every 14 seconds)
+    // Immediately manifest the Ender Dragon when entering The End
+    if (
+      this.world.currentDimension === 'end' &&
+      !this.dragonDefeated &&
+      !this.mobs.some((m) => m.type === MobType.ENDER_DRAGON)
+    ) {
+      this.spawnMob(MobType.ENDER_DRAGON, 0, 74, 0);
+    }
+
+    // 1. Spawner routine (natural mob cap + active dungeon/fortress Block.SPAWNER ticking)
+    this.tickSpawners(dt, playerPos);
+
     this.spawnTimer -= dt;
     if (this.spawnTimer <= 0) {
       this.spawnTimer = 14.0;
@@ -190,8 +302,13 @@ export class MobManager {
     for (let i = this.mobs.length - 1; i >= 0; i--) {
       const mob = this.mobs[i];
 
-      // Daylight burning for zombies
-      if (mob.type === MobType.ZOMBIE && isDay && mob.isAlive) {
+      // Spiders are neutral during bright outdoor daytime unless provoked or sheltered
+      if (mob.type === MobType.SPIDER) {
+        mob.isHostile = !isDay || mob.isAngry || !this.isExposedToSky(mob.position.x, mob.position.y, mob.position.z);
+      }
+
+      // Daylight burning for zombies & skeletons
+      if ((mob.type === MobType.ZOMBIE || mob.type === MobType.SKELETON) && isDay && mob.isAlive) {
         const exposedToSky = this.isExposedToSky(mob.position.x, mob.position.y, mob.position.z);
         if (exposedToSky) {
           this.spawnBurnParticles(mob.position);
@@ -218,13 +335,23 @@ export class MobManager {
             this.onSpawnDropItem?.(drop.id, drop.count, mob.position.clone());
           }
         }
+        if (mob.type === MobType.ENDER_DRAGON && !this.dragonDefeated) {
+          this.dragonDefeated = true;
+          this.world.setBlock(0, 56, 0, Block.BEDROCK);
+          for (let dx = -1; dx <= 1; dx++) {
+            for (let dz = -1; dz <= 1; dz++) {
+              this.world.setBlock(dx, 55, dz, Block.END_PORTAL);
+            }
+          }
+          this.onDragonDefeated?.();
+        }
         mob.dispose();
         this.mobs.splice(i, 1);
         continue;
       }
 
-      // Despawn non-village mobs that are far from player (> 54 blocks)
-      if (mob.type !== MobType.VILLAGER && mob.type !== MobType.IRON_GOLEM) {
+      // Despawn non-village / non-boss mobs that are far from player (> 54 blocks)
+      if (mob.type !== MobType.VILLAGER && mob.type !== MobType.IRON_GOLEM && !mob.isBoss) {
         const distSq = mob.position.distanceToSquared(playerPos);
         if (distSq > 54 * 54) {
           mob.dispose();
@@ -233,7 +360,7 @@ export class MobManager {
       }
     }
 
-    // 3. Update active Ghast / Blaze fireballs
+    // 3. Update active Ghast / Blaze / Dragon fireballs
     for (let i = this.fireballs.length - 1; i >= 0; i--) {
       const fb = this.fireballs[i];
       fb.update(
@@ -245,6 +372,27 @@ export class MobManager {
       if (!fb.isAlive) {
         fb.dispose();
         this.fireballs.splice(i, 1);
+      }
+    }
+
+    // 3b. Update Skeleton arrows targeting the player
+    for (let i = this.enemyArrows.length - 1; i >= 0; i--) {
+      const arrow = this.enemyArrows[i];
+      const alive = arrow.update(dt, this.world);
+      if (!alive || !arrow.isAlive) {
+        arrow.dispose();
+        this.enemyArrows.splice(i, 1);
+        continue;
+      }
+      if (!arrow.isStuck) {
+        const dx = arrow.position.x - playerPos.x;
+        const dz = arrow.position.z - playerPos.z;
+        const dy = arrow.position.y - playerPos.y;
+        if (dx * dx + dz * dz < 0.5 * 0.5 && dy >= -0.1 && dy <= 1.85) {
+          this.onPlayerDamage?.(4);
+          arrow.dispose();
+          this.enemyArrows.splice(i, 1);
+        }
       }
     }
 
@@ -282,6 +430,25 @@ export class MobManager {
   }
 
   private trySpawnNaturalMobs(playerPos: THREE.Vector3, dayNight: DayNightCycle) {
+    if (this.world.currentDimension === 'end') {
+      if (!this.dragonDefeated && !this.mobs.some((m) => m.type === MobType.ENDER_DRAGON)) {
+        this.spawnMob(MobType.ENDER_DRAGON, 0, 74, 0);
+      }
+      if (this.mobs.length >= this.MAX_MOBS) return;
+      const angle = Math.random() * Math.PI * 2;
+      const dist = 12 + Math.random() * 24;
+      const x = Math.floor(Math.sin(angle) * dist);
+      const z = Math.floor(Math.cos(angle) * dist);
+      if (!this.world.getChunk(x >> 4, z >> 4)) return;
+      for (let ey = 58; ey >= 46; ey--) {
+        if (this.world.getBlock(x, ey, z) === Block.END_STONE && this.world.getBlock(x, ey + 1, z) === Block.AIR && this.world.getBlock(x, ey + 2, z) === Block.AIR) {
+          this.spawnMob(MobType.ENDERMAN, x + 0.5, ey + 1.1, z + 0.5);
+          break;
+        }
+      }
+      return;
+    }
+
     if (this.mobs.length >= this.MAX_MOBS) return;
 
     if (this.world.currentDimension === 'nether') {
@@ -334,7 +501,17 @@ export class MobManager {
         if (block === Block.AIR && BLOCK_DEFS[floorBlock]?.solid && floorBlock !== Block.LAVA && floorBlock !== Block.WATER) {
           if (!this.isExposedToSky(caveX, cy, caveZ)) {
             if (Math.random() < 0.45) {
-              const mob = Math.random() < 0.6 ? MobType.ZOMBIE : MobType.CREEPER;
+              const r = Math.random();
+              const mob =
+                r < 0.30
+                  ? MobType.ZOMBIE
+                  : r < 0.55
+                  ? MobType.SKELETON
+                  : r < 0.78
+                  ? MobType.SPIDER
+                  : r < 0.92
+                  ? MobType.CREEPER
+                  : MobType.ENDERMAN;
               this.spawnMob(mob, caveX + 0.5, cy + 0.1, caveZ + 0.5);
               return;
             }
@@ -374,7 +551,17 @@ export class MobManager {
     if (dayNight.isNight) {
       // Night-time: hostile mob on surface (35% chance)
       if (Math.random() < 0.35) {
-        const hostileType = Math.random() < 0.5 ? MobType.ZOMBIE : MobType.CREEPER;
+        const r = Math.random();
+        const hostileType =
+          r < 0.28
+            ? MobType.ZOMBIE
+            : r < 0.55
+            ? MobType.SKELETON
+            : r < 0.78
+            ? MobType.SPIDER
+            : r < 0.93
+            ? MobType.CREEPER
+            : MobType.ENDERMAN;
         this.spawnMob(hostileType, x + 0.5, y + 0.1, z + 0.5);
       }
     } else {
@@ -576,6 +763,10 @@ export class MobManager {
       fb.dispose();
     }
     this.fireballs = [];
+    for (const arr of this.enemyArrows) {
+      arr.dispose();
+    }
+    this.enemyArrows = [];
 
     for (let i = this.particleGroup.children.length - 1; i >= 0; i--) {
       const p = this.particleGroup.children[i] as THREE.Mesh;

@@ -99,6 +99,13 @@ export const ADVANCEMENTS: Record<string, AdvancementDef> = {
     description: 'Breed two animals together with their favored food',
     iconChar: '❤️',
     iconBg: '#c2185b'
+  },
+  free_the_end: {
+    id: 'free_the_end',
+    title: 'Free the End',
+    description: 'Slay the Ender Dragon and reclaim the End',
+    iconChar: '🐉',
+    iconBg: '#6c2eb9'
   }
 };
 

@@ -39,6 +39,8 @@ export interface SerializedWorldState {
   };
   chests: any;
   furnaces: any;
+  brewing?: any;
+  dragonDefeated?: boolean;
   redstoneLevers: [string, boolean][];
   advancements: string[];
 }
