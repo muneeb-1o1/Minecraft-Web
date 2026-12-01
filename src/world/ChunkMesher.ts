@@ -53,6 +53,10 @@ export interface NeighborMeshData {
   pxLight?: Uint8Array;
   nzLight?: Uint8Array;
   pzLight?: Uint8Array;
+  nxBiomes?: Uint8Array;
+  pxBiomes?: Uint8Array;
+  nzBiomes?: Uint8Array;
+  pzBiomes?: Uint8Array;
 }
 
 export interface ChunkMesherOptions {
@@ -69,13 +73,14 @@ const AO_LEVELS = [0.46, 0.66, 0.84, 1.0];
 
 // Precomputed atlas UV table (256 tiles * 4 floats) to avoid [u0, v0, u1, v1] allocations in hot meshing loops
 const ATLAS_UV_TABLE = new Float32Array(256 * 4);
+const UV_PAD = 0.25 / ATLAS_SIZE;
 for (let i = 0; i < 256; i++) {
   const tileU = (i % ATLAS_TILES_PER_ROW) * ATLAS_TILE_SIZE;
   const tileV = Math.floor(i / ATLAS_TILES_PER_ROW) * ATLAS_TILE_SIZE;
-  ATLAS_UV_TABLE[i * 4 + 0] = tileU / ATLAS_SIZE;
-  ATLAS_UV_TABLE[i * 4 + 1] = 1 - (tileV + ATLAS_TILE_SIZE) / ATLAS_SIZE;
-  ATLAS_UV_TABLE[i * 4 + 2] = (tileU + ATLAS_TILE_SIZE) / ATLAS_SIZE;
-  ATLAS_UV_TABLE[i * 4 + 3] = 1 - tileV / ATLAS_SIZE;
+  ATLAS_UV_TABLE[i * 4 + 0] = tileU / ATLAS_SIZE + UV_PAD;
+  ATLAS_UV_TABLE[i * 4 + 1] = 1 - (tileV + ATLAS_TILE_SIZE) / ATLAS_SIZE + UV_PAD;
+  ATLAS_UV_TABLE[i * 4 + 2] = (tileU + ATLAS_TILE_SIZE) / ATLAS_SIZE - UV_PAD;
+  ATLAS_UV_TABLE[i * 4 + 3] = 1 - tileV / ATLAS_SIZE - UV_PAD;
 }
 
 // Module-level scratch buffers (safe in both main thread and isolated Web Worker scope)
@@ -92,21 +97,13 @@ const maskColR = new Float32Array(SLICE_SIZE);
 const maskColG = new Float32Array(SLICE_SIZE);
 const maskColB = new Float32Array(SLICE_SIZE);
 const maskFoliage = new Uint8Array(SLICE_SIZE);
+const smoothTintR = new Float32Array(256);
+const smoothTintG = new Float32Array(256);
+const smoothTintB = new Float32Array(256);
 const scratchTint = new Float32Array(3);
 const scratchBoxUV = new Float32Array(24); // 6 faces * 4 floats
 
-function writeBiomeFoliageTint(biomeIdx: number, block: Block) {
-  // Cherry blossom leaves & pink blossoms carry their own rich pink palette -> neutral white tint
-  if (block === Block.CHERRY_LEAVES || block === Block.PINK_BLOSSOM) {
-    scratchTint[0] = 1.0; scratchTint[1] = 1.0; scratchTint[2] = 1.0;
-    return;
-  }
-  // Flowers/crops keep crisp natural colors
-  if (block === Block.DANDELION || block === Block.POPPY || block === Block.BLUE_ORCHID ||
-      block === Block.RED_MUSHROOM || block === Block.BROWN_MUSHROOM || block === Block.WHEAT_CROP) {
-    scratchTint[0] = 1.0; scratchTint[1] = 1.0; scratchTint[2] = 1.0;
-    return;
-  }
+function writeRawBiomeTint(biomeIdx: number) {
   const biome = indexToBiome(biomeIdx);
   switch (biome) {
     case BiomeType.PLAINS:
@@ -135,6 +132,78 @@ function writeBiomeFoliageTint(biomeIdx: number, block: Block) {
       scratchTint[0] = 1.0; scratchTint[1] = 1.0; scratchTint[2] = 1.0;
       return;
   }
+}
+
+function isNeutralFoliageTintBlock(block: Block): boolean {
+  return (
+    block === Block.CHERRY_LEAVES ||
+    block === Block.PINK_BLOSSOM ||
+    block === Block.DANDELION ||
+    block === Block.POPPY ||
+    block === Block.BLUE_ORCHID ||
+    block === Block.RED_MUSHROOM ||
+    block === Block.BROWN_MUSHROOM ||
+    block === Block.WHEAT_CROP
+  );
+}
+
+function precomputeSmoothBiomeTints(biomes: Uint8Array, neighbors?: NeighborMeshData) {
+  const getBiomeAt = (lx: number, lz: number): number => {
+    if (lx >= 0 && lx < W && lz >= 0 && lz < D) {
+      return biomes[lz * W + lx] ?? 0;
+    }
+    if (lx < 0 && lz >= 0 && lz < D && neighbors?.nxBiomes) {
+      return neighbors.nxBiomes[lz * W + (W - 1)] ?? 0;
+    }
+    if (lx >= W && lz >= 0 && lz < D && neighbors?.pxBiomes) {
+      return neighbors.pxBiomes[lz * W + 0] ?? 0;
+    }
+    if (lz < 0 && lx >= 0 && lx < W && neighbors?.nzBiomes) {
+      return neighbors.nzBiomes[(D - 1) * W + lx] ?? 0;
+    }
+    if (lz >= D && lx >= 0 && lx < W && neighbors?.pzBiomes) {
+      return neighbors.pzBiomes[0 * W + lx] ?? 0;
+    }
+    const cx = lx < 0 ? 0 : lx >= W ? W - 1 : lx;
+    const cz = lz < 0 ? 0 : lz >= D ? D - 1 : lz;
+    return biomes[cz * W + cx] ?? 0;
+  };
+
+  for (let z = 0; z < D; z++) {
+    for (let x = 0; x < W; x++) {
+      let r = 0;
+      let g = 0;
+      let b = 0;
+      let weightSum = 0;
+      for (let dz = -1; dz <= 1; dz++) {
+        for (let dx = -1; dx <= 1; dx++) {
+          const w = dx === 0 && dz === 0 ? 2 : (dx === 0 || dz === 0 ? 1 : 1);
+          writeRawBiomeTint(getBiomeAt(x + dx, z + dz));
+          r += scratchTint[0] * w;
+          g += scratchTint[1] * w;
+          b += scratchTint[2] * w;
+          weightSum += w;
+        }
+      }
+      const idx = z * W + x;
+      // Quantize smoothly to 1/32 steps so uniform regions stay 100% greedy-merged while borders feather smoothly
+      smoothTintR[idx] = Math.round((r / weightSum) * 32) / 32;
+      smoothTintG[idx] = Math.round((g / weightSum) * 32) / 32;
+      smoothTintB[idx] = Math.round((b / weightSum) * 32) / 32;
+    }
+  }
+}
+
+function writeColumnFoliageTint(colIdx: number, block: Block) {
+  if (isNeutralFoliageTintBlock(block)) {
+    scratchTint[0] = 1.0;
+    scratchTint[1] = 1.0;
+    scratchTint[2] = 1.0;
+    return;
+  }
+  scratchTint[0] = smoothTintR[colIdx];
+  scratchTint[1] = smoothTintG[colIdx];
+  scratchTint[2] = smoothTintB[colIdx];
 }
 
 function isOpaqueForAO(block: Block): boolean {
@@ -378,6 +447,8 @@ export function meshChunkData(
   const water = createBuilder();
   const torchPositions: number[] = [];
 
+  precomputeSmoothBiomeTints(biomes, neighbors);
+
   const getChunkIdx = (x: number, y: number, z: number) => (y * D + z) * W + x;
 
   const getBlockLocalOrNeighbor = (lx: number, y: number, lz: number): Block => {
@@ -448,7 +519,7 @@ export function meshChunkData(
         const wx = worldX + x;
         const wz = worldZ + z;
         const shape = def.renderShape ?? 'cube';
-        const biomeIdx = biomes[z * 16 + x] ?? 0;
+        const colIdx = z * 16 + x;
         const lByte = getLightByteLocalOrNeighbor(x, y, z);
         const skyNorm = ((lByte >> 4) & 0xf) / 15;
         const blkNorm = (lByte & 0xf) / 15;
@@ -466,7 +537,7 @@ export function meshChunkData(
 
           let cr = 0.92, cg = 0.92, cb = 0.92;
           if (def.foliageTint) {
-            writeBiomeFoliageTint(biomeIdx, block);
+            writeColumnFoliageTint(colIdx, block);
             cr *= scratchTint[0];
             cg *= scratchTint[1];
             cb *= scratchTint[2];
@@ -514,7 +585,7 @@ export function meshChunkData(
 
           let cr = 0.95, cg = 0.95, cb = 0.95;
           if (def.foliageTint) {
-            writeBiomeFoliageTint(biomeIdx, block);
+            writeColumnFoliageTint(colIdx, block);
             cr *= scratchTint[0];
             cg *= scratchTint[1];
             cb *= scratchTint[2];
@@ -775,7 +846,7 @@ export function meshChunkData(
           const isLeaves = isLeavesBlock(block);
           let tr = 1.0, tg = 1.0, tb = 1.0;
           if (def.foliageTint) {
-            writeBiomeFoliageTint(biomeIdx, block);
+            writeColumnFoliageTint(colIdx, block);
             tr = scratchTint[0]; tg = scratchTint[1]; tb = scratchTint[2];
           }
           const sway = isLeaves ? 1.0 : 0.0;
@@ -1011,14 +1082,16 @@ export function meshChunkData(
           const nlByte = getLightByteLocalOrNeighbor(nx, ny, nz);
           const nSky = (nlByte >> 4) & 0xf;
           const nBlk = nlByte & 0xf;
-          const biomeIdx = biomes[z * 16 + x] ?? 0;
+          const colIdx = z * 16 + x;
           const applyTint = Boolean(def.foliageTint && (f === 2 || block === Block.MOSS_BLOCK));
           let tR = 1.0, tG = 1.0, tB = 1.0;
           if (applyTint) {
-            writeBiomeFoliageTint(biomeIdx, block);
+            writeColumnFoliageTint(colIdx, block);
             tR = scratchTint[0]; tG = scratchTint[1]; tB = scratchTint[2];
           }
-          const tintKey = applyTint ? biomeIdx : 15;
+          const tintKey = applyTint
+            ? ((Math.round(tR * 16) + Math.round(tG * 16) * 3 + Math.round(tB * 16) * 7) & 0xf)
+            : 15;
 
           const key =
             ((block & 0xff) + 1) |

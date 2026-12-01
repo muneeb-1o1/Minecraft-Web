@@ -13,6 +13,7 @@ export interface SkyDomeUniforms {
   uLightning: { value: number };
   uTime: { value: number };
   uDimension: { value: number };
+  uAuroraStrength: { value: number };
 }
 
 const SKY_VERTEX_SHADER = /* glsl */ `
@@ -209,88 +210,160 @@ const SKY_FRAGMENT_SHADER = /* glsl */ `
     return col;
   }
 
+  uniform float uAuroraStrength;
+
+  float auroraHash(vec2 p) {
+    p = fract(p * vec2(123.34, 456.21));
+    p += dot(p, p + 45.32);
+    return fract(p.x * p.y);
+  }
+
+  float auroraNoise(vec2 p) {
+    vec2 i = floor(p);
+    vec2 f = fract(p);
+    vec2 u = f * f * (3.0 - 2.0 * f);
+    return mix(
+      mix(auroraHash(i), auroraHash(i + vec2(1.0, 0.0)), u.x),
+      mix(auroraHash(i + vec2(0.0, 1.0)), auroraHash(i + vec2(1.0, 1.0)), u.x),
+      u.y
+    );
+  }
+
+  vec3 computeAurora(vec3 dir, float nightVis, float strength) {
+    if (nightVis <= 0.01 || strength <= 0.01 || dir.y <= 0.03) return vec3(0.0);
+    float polarBias = smoothstep(-0.35, 0.45, -dir.z + 0.18);
+    float elevBand = smoothstep(0.04, 0.22, dir.y) * (1.0 - smoothstep(0.55, 0.92, dir.y));
+    vec2 uv = dir.xz / max(dir.y + 0.18, 0.22);
+
+    float warp1 = auroraNoise(uv * 1.45 + vec2(uTime * 0.018, -uTime * 0.011));
+    float warp2 = auroraNoise(uv * 2.90 + vec2(-uTime * 0.025, uTime * 0.016) + warp1 * 1.2);
+    float curtainWave = sin(uv.x * 2.4 + warp1 * 4.2 + uTime * 0.14);
+    float ribbon = exp(-pow(curtainWave * 1.6 + (warp2 - 0.5) * 1.9, 2.0) * 3.8);
+
+    float rays = 0.65 + 0.35 * auroraNoise(vec2(uv.x * 11.0 + warp1 * 3.0, dir.y * 2.2 - uTime * 0.12));
+    float altitude = clamp((dir.y - 0.06) / 0.52, 0.0, 1.0);
+
+    vec3 emeraldBase = vec3(0.14, 0.95, 0.56);
+    vec3 cyanMid = vec3(0.12, 0.78, 0.88);
+    vec3 violetTop = vec3(0.62, 0.26, 0.92);
+    vec3 aurCol = mix(emeraldBase, cyanMid, smoothstep(0.0, 0.45, altitude));
+    aurCol = mix(aurCol, violetTop, smoothstep(0.45, 0.95, altitude));
+
+    float intensity = ribbon * rays * elevBand * (0.42 + 0.58 * polarBias) * nightVis * strength;
+    return aurCol * intensity * 0.52;
+  }
+
+  vec3 computeMeteors(vec3 dir, float nightVis) {
+    if (nightVis <= 0.15 || dir.y <= 0.12) return vec3(0.0);
+    float cycle = floor(uTime / 11.0);
+    float phase = fract(uTime / 11.0);
+    if (phase > 0.14) return vec3(0.0);
+    float rndA = auroraHash(vec2(cycle, 13.7));
+    if (rndA < 0.35) return vec3(0.0);
+
+    float rndB = auroraHash(vec2(cycle, 29.1));
+    float rndC = auroraHash(vec2(cycle, 51.3));
+    vec3 startDir = normalize(vec3((rndB - 0.5) * 1.6, 0.38 + rndC * 0.45, (rndA - 0.5) * 1.6));
+    vec3 velDir = normalize(vec3(rndC - 0.45, -0.34, rndB - 0.55));
+    float prog = phase / 0.14;
+    vec3 head = normalize(startDir + velDir * prog * 0.42);
+    vec3 tail = normalize(startDir + velDir * max(prog - 0.22, 0.0) * 0.42);
+
+    vec3 seg = head - tail;
+    float segLen2 = max(dot(seg, seg), 0.0001);
+    float proj = clamp(dot(dir - tail, seg) / segLen2, 0.0, 1.0);
+    vec3 closest = tail + seg * proj;
+    float d = length(dir - closest);
+
+    float streak = exp(-d * 420.0) * pow(proj, 1.6) * sin(prog * 3.14159265);
+    return vec3(0.92, 0.96, 1.0) * streak * nightVis * 1.15;
+  }
+
   void main() {
     vec3 dir = normalize(vWorldDir);
+    vec3 outCol = vec3(0.0);
 
     // Dimension overrides: 1 = Nether crimson haze, 2 = End void nebula
     if (uDimension > 0.5 && uDimension < 1.5) {
-      gl_FragColor = vec4(renderNetherSky(dir), 1.0);
-      return;
+      outCol = renderNetherSky(dir);
+    } else if (uDimension >= 1.5) {
+      outCol = renderEndSky(dir);
+    } else {
+      vec3 sunDir = normalize(uSunDir);
+      float sunElev = sunDir.y;
+      float viewElev = max(dir.y, 0.0);
+
+      // Optical airmass curve: smooth Rayleigh sky dome gradient from zenith to horizon
+      float horizonFactor = pow(1.0 - clamp(viewElev, 0.0, 1.0), 2.5);
+      vec3 baseSky = mix(uZenithColor, uHorizonColor, horizonFactor);
+
+      // Below-horizon atmospheric ground bounce so looking down through transparent gaps stays seamless
+      if (dir.y < 0.0) {
+        vec3 nadirColor = mix(uHorizonColor * 0.45, vec3(0.004, 0.006, 0.012), uNightFactor);
+        baseSky = mix(uHorizonColor, nadirColor, clamp(-dir.y * 2.2, 0.0, 1.0));
+      }
+
+      // Twilight Rayleigh-Mie directional scattering band along the solar azimuth near sunrise/sunset
+      float cosSun = dot(dir, sunDir);
+      float goldenWindow = smoothstep(-0.22, 0.02, sunElev) * (1.0 - smoothstep(0.04, 0.40, sunElev));
+      float forwardScatter = pow(max(cosSun, 0.0), 3.2);
+      float horizonBand = exp(-abs(dir.y) * 4.4);
+
+      vec3 twilightHaloColor = mix(
+        vec3(0.92, 0.08, 0.015),
+        vec3(1.00, 0.48, 0.08),
+        clamp((sunElev + 0.14) / 0.30, 0.0, 1.0)
+      );
+      baseSky += twilightHaloColor * goldenWindow * horizonBand * (0.28 + 0.78 * forwardScatter) * (1.0 - uRainFactor * 0.72);
+
+      // Smooth Mie forward-scattering solar corona & aureole (voxel Sun disc rendered by DayNightCycle)
+      float sunAbove = smoothstep(-0.12, 0.06, sunElev);
+      float mieWide = miePhase(cosSun, 0.62) * 0.22;
+      float mieTight = miePhase(cosSun, 0.88) * 0.32;
+
+      float weatherMask = 1.0 - uRainFactor * 0.84;
+      vec3 mieContribution = uSunColor * (mieWide + mieTight) * sunAbove * weatherMask;
+
+      baseSky += mieContribution;
+
+      // Subtle anti-solar lavender/rose Belt of Venus glow during golden hour
+      float antiSun = pow(max(-cosSun, 0.0), 2.5);
+      baseSky += vec3(0.14, 0.04, 0.18) * goldenWindow * horizonBand * antiSun * 0.32 * (1.0 - uRainFactor * 0.7);
+
+      // Nocturnal indigo vault, animated Milky Way band, twinkling starfield, Aurora & meteors
+      float nightSkyVis = clamp(uNightFactor * (1.0 - uRainFactor * 0.88), 0.0, 1.0);
+      if (nightSkyVis > 0.001) {
+        vec3 nightZenith = vec3(0.0022, 0.0042, 0.016);
+        vec3 nightHorizon = vec3(0.0065, 0.014, 0.042);
+        vec3 nightVault = mix(nightZenith, nightHorizon, pow(1.0 - viewElev, 3.0));
+        baseSky = mix(baseSky, nightVault, nightSkyVis * 0.55);
+
+        baseSky += computeMilkyWay(dir, nightSkyVis) * 0.52;
+        baseSky += computeStarfield(dir, nightSkyVis) * 0.65;
+        baseSky += computeAurora(dir, nightSkyVis, uAuroraStrength) * 0.72;
+        baseSky += computeMeteors(dir, nightSkyVis) * 0.85;
+      }
+
+      // Overcast storm desaturation & darkening
+      if (uRainFactor > 0.001) {
+        float lum = dot(baseSky, vec3(0.2126, 0.7152, 0.0722));
+        vec3 stormTone = mix(vec3(0.065, 0.088, 0.125), vec3(0.005, 0.008, 0.016), uNightFactor);
+        vec3 overcast = mix(vec3(lum) * 0.65, stormTone, 0.66);
+        baseSky = mix(baseSky, overcast, uRainFactor * 0.84);
+      }
+
+      // Multi-stroke thunderstorm lightning flash across cloud ceiling & sky
+      if (uLightning > 0.001) {
+        float cloudFlash = 0.72 + 0.28 * fbm3(dir * 4.0 + vec3(uTime * 0.2));
+        vec3 lightningColor = vec3(0.75, 0.86, 1.00);
+        baseSky = mix(baseSky, lightningColor * 1.35, clamp(uLightning * 0.78 * cloudFlash, 0.0, 0.95));
+      }
+
+      outCol = baseSky;
     }
-    if (uDimension >= 1.5) {
-      gl_FragColor = vec4(renderEndSky(dir), 1.0);
-      return;
-    }
 
-    vec3 sunDir = normalize(uSunDir);
-    float sunElev = sunDir.y;
-    float viewElev = max(dir.y, 0.0);
-
-    // Optical airmass curve: smooth Rayleigh sky dome gradient from zenith to horizon
-    float horizonFactor = pow(1.0 - clamp(viewElev, 0.0, 1.0), 3.1);
-    vec3 baseSky = mix(uZenithColor, uHorizonColor, horizonFactor);
-
-    // Below-horizon atmospheric ground bounce so looking down through transparent gaps stays seamless
-    if (dir.y < 0.0) {
-      vec3 nadirColor = mix(uHorizonColor * 0.55, vec3(0.02, 0.03, 0.05), uNightFactor);
-      baseSky = mix(uHorizonColor, nadirColor, clamp(-dir.y * 2.2, 0.0, 1.0));
-    }
-
-    // Twilight Rayleigh-Mie directional scattering band along the solar azimuth near sunrise/sunset
-    float cosSun = dot(dir, sunDir);
-    float goldenWindow = smoothstep(-0.22, 0.02, sunElev) * (1.0 - smoothstep(0.04, 0.38, sunElev));
-    float forwardScatter = pow(max(cosSun, 0.0), 3.5);
-    float horizonBand = exp(-abs(dir.y) * 5.0);
-
-    vec3 twilightHaloColor = mix(
-      vec3(0.95, 0.24, 0.08),
-      vec3(1.00, 0.66, 0.24),
-      clamp((sunElev + 0.14) / 0.30, 0.0, 1.0)
-    );
-    baseSky += twilightHaloColor * goldenWindow * horizonBand * (0.28 + 0.72 * forwardScatter) * (1.0 - uRainFactor * 0.72);
-
-    // Smooth Mie forward-scattering solar corona & aureole (voxel Sun disc rendered by DayNightCycle)
-    float sunAbove = smoothstep(-0.12, 0.06, sunElev);
-    float mieWide = miePhase(cosSun, 0.62) * 0.22;
-    float mieTight = miePhase(cosSun, 0.88) * 0.30;
-
-    float weatherMask = 1.0 - uRainFactor * 0.84;
-    vec3 mieContribution = uSunColor * (mieWide + mieTight) * sunAbove * weatherMask;
-
-    baseSky += mieContribution;
-
-    // Subtle anti-solar lavender/rose Belt of Venus glow during golden hour
-    float antiSun = pow(max(-cosSun, 0.0), 2.5);
-    baseSky += vec3(0.32, 0.18, 0.36) * goldenWindow * horizonBand * antiSun * 0.22 * (1.0 - uRainFactor * 0.7);
-
-    // Nocturnal indigo vault, animated Milky Way band & twinkling starfield
-    float nightSkyVis = clamp(uNightFactor * (1.0 - uRainFactor * 0.88), 0.0, 1.0);
-    if (nightSkyVis > 0.001) {
-      vec3 nightZenith = vec3(0.012, 0.022, 0.062);
-      vec3 nightHorizon = vec3(0.032, 0.056, 0.125);
-      vec3 nightVault = mix(nightZenith, nightHorizon, pow(1.0 - viewElev, 3.2));
-      baseSky = mix(baseSky, nightVault, nightSkyVis * 0.45);
-
-      baseSky += computeMilkyWay(dir, nightSkyVis);
-      baseSky += computeStarfield(dir, nightSkyVis);
-    }
-
-    // Overcast storm desaturation & darkening
-    if (uRainFactor > 0.001) {
-      float lum = dot(baseSky, vec3(0.299, 0.587, 0.114));
-      vec3 stormTone = mix(vec3(0.24, 0.28, 0.34), vec3(0.05, 0.06, 0.09), uNightFactor);
-      vec3 overcast = mix(vec3(lum) * 0.72, stormTone, 0.62);
-      baseSky = mix(baseSky, overcast, uRainFactor * 0.82);
-    }
-
-    // Multi-stroke thunderstorm lightning flash across cloud ceiling & sky
-    if (uLightning > 0.001) {
-      float cloudFlash = 0.72 + 0.28 * fbm3(dir * 4.0 + vec3(uTime * 0.2));
-      vec3 lightningColor = vec3(0.88, 0.94, 1.00);
-      baseSky = mix(baseSky, lightningColor * 1.45, clamp(uLightning * 0.78 * cloudFlash, 0.0, 0.95));
-    }
-
-    gl_FragColor = vec4(max(baseSky, vec3(0.0)), 1.0);
+    gl_FragColor = vec4(max(outCol, vec3(0.0)), 1.0);
+    #include <colorspace_fragment>
   }
 `;
 
@@ -310,7 +383,8 @@ export class SkyDome {
       uRainFactor: { value: 0.0 },
       uLightning: { value: 0.0 },
       uTime: { value: 0.0 },
-      uDimension: { value: 0.0 }
+      uDimension: { value: 0.0 },
+      uAuroraStrength: { value: 0.78 }
     };
 
     this.geometry = new THREE.SphereGeometry(radius, 32, 20);
@@ -343,6 +417,7 @@ export class SkyDome {
     lightning: number;
     timeSeconds: number;
     dimension: SkyDimension;
+    auroraStrength?: number;
   }) {
     this.mesh.position.copy(params.center);
     this.uniforms.uSunDir.value.copy(params.sunDir).normalize();
@@ -355,6 +430,7 @@ export class SkyDome {
     this.uniforms.uTime.value = params.timeSeconds;
     this.uniforms.uDimension.value =
       params.dimension === 'nether' ? 1.0 : params.dimension === 'end' ? 2.0 : 0.0;
+    this.uniforms.uAuroraStrength.value = THREE.MathUtils.clamp(params.auroraStrength ?? 0.78, 0, 1);
   }
 
   public dispose() {

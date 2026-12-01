@@ -75,6 +75,7 @@ export class Player {
   public deathRoll: number = 0;
   public onDeath?: () => void;
   public onWaterSplash?: (pos: THREE.Vector3, count?: number) => void;
+  public onUnderwaterBubble?: (x: number, y: number, z: number) => void;
   public onSpawnSprintParticle?: (x: number, y: number, z: number, vx: number, vy: number, vz: number) => void;
 
   // Stats
@@ -105,6 +106,8 @@ export class Player {
   private wasHeadUnderwater: boolean = false;
   private wasInWater: boolean = false;
   private swimSoundTimer: number = 0;
+  private bubbleSpawnTimer: number = 0;
+  private handFlickerTimer: number = 0;
   private lastOverlayUnderwater: boolean | null = null;
   private waterOverlayEl: HTMLElement | null = null;
 
@@ -964,6 +967,17 @@ export class Player {
     } else {
       this.swimSoundTimer = 0;
     }
+
+    // Underwater rising micro-bubbles while submerged
+    if (this.isHeadUnderwater && this.onUnderwaterBubble) {
+      this.bubbleSpawnTimer += dt;
+      if (this.bubbleSpawnTimer >= 0.16) {
+        this.bubbleSpawnTimer = 0;
+        this.onUnderwaterBubble(this.position.x, this.position.y + 1.15, this.position.z);
+      }
+    } else {
+      this.bubbleSpawnTimer = 0;
+    }
   }
 
   // Add experience points and trigger level up fanfare if threshold reached
@@ -1631,11 +1645,44 @@ export class Player {
   }
 
   private updateHeldItem(dt: number) {
+    this.handFlickerTimer += dt;
+
     // Check if held item's enchantment state changed dynamically (e.g. enchanted on table)
     const selected = this.inventory?.getSelectedItem();
     const isEnch = this.isStackEnchanted(selected);
     if (selected && selected.id === this.currentHeldItemId && isEnch !== this.currentHeldEnchanted) {
       this.setHeldItem(selected.id, selected);
+    }
+
+    if (this.handTorchLight && this.handTorchLight.intensity > 0) {
+      const isFlame =
+        this.currentHeldItemId === Block.TORCH ||
+        this.currentHeldItemId === Block.CAMPFIRE ||
+        this.currentHeldItemId === Block.LANTERN ||
+        this.currentHeldItemId === Block.LAVA ||
+        this.currentHeldItemId === ItemId.LAVA_BUCKET;
+      const flicker = isFlame
+        ? 1.28 + 0.16 * Math.sin(this.handFlickerTimer * 10.5) + 0.06 * Math.cos(this.handFlickerTimer * 17.8)
+        : 1.38 + 0.06 * Math.sin(this.handFlickerTimer * 3.2);
+      this.handTorchLight.intensity = flicker;
+      if (this.heldTorchHeadMat && this.currentHeldItemId === Block.TORCH) {
+        this.heldTorchHeadMat.emissiveIntensity =
+          1.38 + 0.24 * Math.sin(this.handFlickerTimer * 11.4);
+      }
+    }
+
+    if (!this.currentHeldEnchanted && this.heldExtrudedMat && this.world) {
+      const localLight = this.world.getLight(
+        Math.floor(this.position.x),
+        Math.floor(this.position.y + 1.1),
+        Math.floor(this.position.z)
+      );
+      if (localLight.block >= 4) {
+        this.heldExtrudedMat.emissive.setHex(0xff9944);
+        this.heldExtrudedMat.emissiveIntensity = Math.min(0.24, localLight.block * 0.015);
+      } else {
+        this.heldExtrudedMat.emissiveIntensity = 0;
+      }
     }
 
     if (this.isSwinging) {

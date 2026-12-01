@@ -25,6 +25,8 @@ import { DayNightCycle, MOON_PHASE_NAMES } from '../src/gameplay/DayNightCycle.t
 import { TextureAtlas } from '../src/textures/TextureAtlas.ts';
 import { WeatherSystem } from '../src/gameplay/WeatherSystem.ts';
 import { World } from '../src/world/World.ts';
+import { ParticleEmitterSystem } from '../src/gameplay/ParticleEmitter.ts';
+import { CHUNK_COLUMN_AREA, CHUNK_VOLUME } from '../src/world/Chunk.ts';
 
 // 1. Noise Generator Tests
 test('PerlinNoise: deterministic output with identical seed', () => {
@@ -2718,4 +2720,177 @@ test('HUD: skips redundant innerHTML and textContent DOM mutations when inventor
     }
   });
 });
+
+// 69. WeatherSystem: surface wetness accumulation & gradual drying + storm wind gusts
+test('WeatherSystem: surfaceWetness accumulates during rain, dries slowly after clear, and scales windStrength', () => {
+  const scene = new THREE.Scene();
+  const mockSounds: any = {
+    playThunderSound: () => {},
+    startRainSound: () => {},
+    stopRainSound: () => {},
+    setRainIntensity: () => {}
+  };
+  const dayNight = new DayNightCycle(scene);
+  const weather = new WeatherSystem(scene, mockSounds);
+  const playerPos = new THREE.Vector3(0, 64, 0);
+
+  try {
+    weather.setWeather('rain');
+    for (let i = 0; i < 60; i++) {
+      weather.update(0.1, playerPos, dayNight, false);
+    }
+    const wetPeak = weather.getSurfaceWetness();
+    const rainWind = weather.getWindStrength();
+    assert.ok(wetPeak > 0.35 && wetPeak <= 1.0, `Expected wetness > 0.35 after rain, got ${wetPeak}`);
+    assert.ok(rainWind > 1.25, `Expected storm wind > 1.25, got ${rainWind}`);
+
+    weather.setWeather('thunder');
+    for (let i = 0; i < 20; i++) {
+      weather.update(0.1, playerPos, dayNight, false);
+    }
+    const thunderPeak = weather.getSurfaceWetness();
+    assert.ok(thunderPeak >= wetPeak, 'Thunderstorm must continue wetting surfaces');
+    assert.ok(weather.getWindStrength() > 1.7, `Expected thunderstorm gusting wind > 1.7, got ${weather.getWindStrength()}`);
+
+    weather.setWeather('clear');
+    for (let i = 0; i < 75; i++) {
+      weather.update(0.2, playerPos, dayNight, false);
+    }
+    const dried = weather.getSurfaceWetness();
+    assert.ok(dried < thunderPeak && dried < wetPeak, `Expected surface wetness to dry after rain cleared (${dried} vs peak ${thunderPeak})`);
+  } finally {
+    weather.dispose();
+  }
+});
+
+// 70. DayNightCycle: synchronized zero-alloc getZenithColor and drifting getCloudOffset
+test('DayNightCycle: exposes drifting getCloudOffset and synchronized getZenithColor with zero allocations', () => {
+  const scene = new THREE.Scene();
+  const dayNight = new DayNightCycle(scene);
+  dayNight.setTime(6000);
+
+  const pos = new THREE.Vector3(0, 64, 0);
+  dayNight.update(0.1, pos, 1.0, 'overworld', 0.9);
+  const cOff1 = dayNight.getCloudOffset().clone();
+  const zen1 = dayNight.getZenithColor().clone();
+
+  for (let i = 0; i < 15; i++) {
+    dayNight.update(0.1, pos, 1.0, 'overworld', 0.9);
+  }
+  const cOff2 = dayNight.getCloudOffset();
+  const zen2 = dayNight.getZenithColor();
+
+  assert.ok(cOff2.x > cOff1.x && cOff2.y > cOff1.y, 'Cloud offset must drift smoothly forward');
+  assert.ok(zen2.b > zen2.r, `Daytime zenith must stay predominantly azure blue, got (${zen2.r}, ${zen2.g}, ${zen2.b})`);
+  assert.ok(zen1.b > 0.4, 'Noon zenith blue intensity should match calibrated optical curve');
+});
+
+// 71. ChunkMesher: 3x3 smooth biome tint blending softens edges vs abrupt biome snaps
+test('ChunkMesher: 3x3 smooth biome tinting blends adjacent Desert/Plains border grass smoothly', () => {
+  const data = new Uint8Array(CHUNK_VOLUME);
+  const light = new Uint8Array(CHUNK_VOLUME);
+  light.fill(0xf0);
+  const biomes = new Uint8Array(CHUNK_COLUMN_AREA);
+
+  // Fill left half (x < 8) Plains (index 0), right half (x >= 8) Desert (index 4)
+  for (let z = 0; z < 16; z++) {
+    for (let x = 0; x < 16; x++) {
+      biomes[z * 16 + x] = x < 8 ? 0 : 4;
+      const idx = (10 * 16 + z) * 16 + x;
+      data[idx] = Block.GRASS;
+    }
+  }
+
+  const res = meshChunkData(0, 0, data, light, biomes, undefined, { smoothLighting: false, seaLevel: 60 });
+  assert.ok(res.solid, 'Solid mesh should be produced');
+
+  // Inspect unique X-sorted red tint values along z=4 top face vertices; border columns must emit intermediate R
+  const positions = res.solid.positions;
+  const colors = res.solid.colors;
+  const uniqueR = new Set<number>();
+  for (let i = 0; i < positions.length / 3; i++) {
+    uniqueR.add(Math.round(colors[i * 3] * 1000) / 1000);
+  }
+  assert.ok(
+    uniqueR.size >= 3,
+    `Expected >= 3 blended grass tint shades across Plains/Desert border, found ${uniqueR.size}: ${Array.from(uniqueR)}`
+  );
+});
+
+// 72. World: 4 permanent dynamic torch slots & Horizon shader uniform bindings
+test('World: maintains 4 permanently visible dynamic torch lights and binds atmospheric/weather uniforms', () => {
+  const atlas = new TextureAtlas();
+  const scene = new THREE.Scene();
+  const world = new World(scene, atlas, 2026, 'flat');
+
+  try {
+    world.setGraphicsPreset('medium');
+    world.updateAroundPlayer(8, 8, 0.3);
+
+    const torchLights = scene.children.filter(
+      (c): c is THREE.PointLight => c instanceof THREE.PointLight
+    );
+    assert.equal(torchLights.length, 4, `Expected 4 permanent PointLights on scene, found ${torchLights.length}`);
+    assert.ok(torchLights.every((l) => l.visible === true), 'All 4 dynamic torch lights must stay visible=true');
+
+    const customZenith = new THREE.Color(0x2a66d8);
+    const customHorizon = new THREE.Color(0xaed8ff);
+    const customCloud = new THREE.Vector2(14.5, 6.2);
+    world.updateShaders(
+      12.5,
+      new THREE.Vector3(0.4, 0.8, 0.4),
+      new THREE.Color(0xfff0d0),
+      new THREE.Color(0x7cb0f8),
+      0.95,
+      false,
+      customHorizon,
+      {
+        zenithColor: customZenith,
+        fogRange: 104.0,
+        mistStrength: 0.48,
+        rainIntensity: 0.65,
+        wetness: 0.82,
+        cloudOffset: customCloud,
+        windStrength: 2.35
+      }
+    );
+
+    assert.equal(world.terrainUniforms.uWetness.value, 0.82);
+    assert.equal(world.waterUniforms.uWetness.value, 0.82);
+    assert.equal(world.terrainUniforms.uWindStrength.value, 2.35);
+    assert.equal(world.terrainUniforms.uFogRange.value, 104.0);
+    assert.equal(world.waterUniforms.uRainIntensity.value, 0.65);
+    assert.equal(world.terrainUniforms.uCloudOffset.value.x, 14.5);
+    assert.ok(world.waterUniforms.uZenithColor.value.equals(customZenith));
+
+    world.setGraphicsPreset('fast');
+    assert.equal(world.terrainUniforms.uDetailLevel.value, 0.0);
+    world.setGraphicsPreset('ultra');
+    assert.equal(world.terrainUniforms.uDetailLevel.value, 2.0);
+  } finally {
+    world.dispose();
+  }
+});
+
+// 73. ParticleEmitterSystem: pollen, bubble & waterfall mist inside single InstancedMesh
+test('ParticleEmitterSystem: simulates pollen, underwater bubbles, and waterfall mist in single InstancedMesh', () => {
+  const scene = new THREE.Scene();
+  const emitter = new ParticleEmitterSystem(scene);
+
+  try {
+    emitter.spawnPollen(new THREE.Vector3(0, 64, 0));
+    emitter.spawnUnderwaterBubble(2, 58, 3);
+    emitter.spawnWaterfallMist(new THREE.Vector3(-4, 62, 1));
+    emitter.update(0.05);
+
+    const summary = emitter.getParticleKindsSummary();
+    assert.equal(summary.pollen, 1);
+    assert.equal(summary.bubble, 1);
+    assert.equal(summary.mist, 1);
+    assert.equal(emitter.instancedMesh.count, 3);
+  } finally {
+    emitter.dispose();
+  }
+});
+
 

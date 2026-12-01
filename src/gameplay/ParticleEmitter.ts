@@ -11,7 +11,10 @@ export type ParticleKind =
   | 'debris'
   | 'dust'
   | 'crit'
-  | 'splash';
+  | 'splash'
+  | 'pollen'
+  | 'bubble'
+  | 'mist';
 
 export interface EmitterSource {
   pos: THREE.Vector3;
@@ -27,7 +30,7 @@ export interface ParticleView {
   maxAge: number;
 }
 
-const MAX_PARTICLES = 1500;
+const MAX_PARTICLES = 1800;
 
 const KIND_SMOKE = 0;
 const KIND_EMBER = 1;
@@ -37,6 +40,9 @@ const KIND_DEBRIS = 4;
 const KIND_DUST = 5;
 const KIND_CRIT = 6;
 const KIND_SPLASH = 7;
+const KIND_POLLEN = 8;
+const KIND_BUBBLE = 9;
+const KIND_MIST = 10;
 
 const KIND_NAMES: readonly ParticleKind[] = [
   'smoke',
@@ -46,7 +52,10 @@ const KIND_NAMES: readonly ParticleKind[] = [
   'debris',
   'dust',
   'crit',
-  'splash'
+  'splash',
+  'pollen',
+  'bubble',
+  'mist'
 ];
 
 /**
@@ -99,6 +108,11 @@ export class ParticleEmitterSystem {
   private heldTorchTimer: number = 0;
   private ambientTimer: number = 0;
   private fireflyTimer: number = 0;
+  private pollenTimer: number = 0;
+  private sandTimer: number = 0;
+  private mistTimer: number = 0;
+  private waterfallAnchorPos: THREE.Vector3 | null = null;
+  private waterfallScanCooldown: number = 0;
   private elapsedSeconds: number = 0;
 
   public spawnSprintDust(x: number, y: number, z: number, vx: number, vy: number, vz: number) {
@@ -132,6 +146,10 @@ export class ParticleEmitterSystem {
   private static readonly FIREFLY_COLORS = [0xd8ff66, 0xffee77, 0xb8ff55, 0xfff394];
   private static readonly CRIT_COLORS = [0xffdd33, 0xffbb00, 0xffffff, 0xff9900];
   private static readonly SPLASH_COLORS = [0x99ccff, 0xcce6ff, 0x73b2ff, 0xffffff];
+  private static readonly POLLEN_COLORS = [0xfff49a, 0xf9d86c, 0xffb8d4, 0xc4f5ff, 0xffffff];
+  private static readonly SAND_COLORS = [0xe8d094, 0xd9bc78, 0xcf9b5e, 0xf2dfad];
+  private static readonly BUBBLE_COLORS = [0xc9f4ff, 0xe8fbff, 0x8ae2ff];
+  private static readonly MIST_COLORS = [0xdcf6ff, 0xf0fbff, 0xb8ecff];
 
   constructor(scene: THREE.Scene) {
     this.scene = scene;
@@ -495,6 +513,95 @@ export class ParticleEmitterSystem {
     }
   }
 
+  public spawnPollen(playerPos: THREE.Vector3) {
+    const col = ParticleEmitterSystem.POLLEN_COLORS[Math.floor(Math.random() * ParticleEmitterSystem.POLLEN_COLORS.length)];
+    const angle = Math.random() * Math.PI * 2;
+    const dist = 2.0 + Math.random() * 11.0;
+    const isButterfly = Math.random() < 0.22;
+    const size = isButterfly ? 0.085 : (0.032 + Math.random() * 0.025);
+    this.allocateParticle(
+      KIND_POLLEN,
+      playerPos.x + Math.cos(angle) * dist,
+      playerPos.y + 0.2 + Math.random() * 3.4,
+      playerPos.z + Math.sin(angle) * dist,
+      (Math.random() - 0.5) * (isButterfly ? 0.65 : 0.25),
+      isButterfly ? (0.12 + Math.random() * 0.2) : (0.04 + Math.random() * 0.08),
+      (Math.random() - 0.5) * (isButterfly ? 0.65 : 0.25),
+      isButterfly ? (3.2 + Math.random() * 1.8) : (2.6 + Math.random() * 1.6),
+      size,
+      size * 0.85,
+      col,
+      isButterfly ? 6.0 : 1.5,
+      isButterfly ? 0.72 : 0.35,
+      isButterfly ? 3.8 : 2.1
+    );
+  }
+
+  public spawnSandMote(playerPos: THREE.Vector3) {
+    const col = ParticleEmitterSystem.SAND_COLORS[Math.floor(Math.random() * ParticleEmitterSystem.SAND_COLORS.length)];
+    const angle = Math.random() * Math.PI * 2;
+    const dist = 1.5 + Math.random() * 12.0;
+    const size = 0.04 + Math.random() * 0.03;
+    this.allocateParticle(
+      KIND_POLLEN,
+      playerPos.x + Math.cos(angle) * dist,
+      playerPos.y + 0.1 + Math.random() * 1.8,
+      playerPos.z + Math.sin(angle) * dist,
+      1.6 + Math.random() * 1.4,
+      (Math.random() - 0.35) * 0.18,
+      0.55 + Math.random() * 0.65,
+      1.6 + Math.random() * 1.2,
+      size,
+      size * 0.65,
+      col,
+      3.5,
+      0.22,
+      3.0
+    );
+  }
+
+  public spawnWaterfallMist(pos: THREE.Vector3) {
+    const col = ParticleEmitterSystem.MIST_COLORS[Math.floor(Math.random() * ParticleEmitterSystem.MIST_COLORS.length)];
+    const size = 0.09 + Math.random() * 0.06;
+    this.allocateParticle(
+      KIND_MIST,
+      pos.x + (Math.random() - 0.5) * 0.9,
+      pos.y + Math.random() * 0.5,
+      pos.z + (Math.random() - 0.5) * 0.9,
+      (Math.random() - 0.5) * 0.55,
+      0.45 + Math.random() * 0.55,
+      (Math.random() - 0.5) * 0.55,
+      1.1 + Math.random() * 0.7,
+      size,
+      size * 2.2,
+      col,
+      2.0,
+      0.28,
+      1.6
+    );
+  }
+
+  public spawnUnderwaterBubble(x: number, y: number, z: number) {
+    const col = ParticleEmitterSystem.BUBBLE_COLORS[Math.floor(Math.random() * ParticleEmitterSystem.BUBBLE_COLORS.length)];
+    const size = 0.045 + Math.random() * 0.035;
+    this.allocateParticle(
+      KIND_BUBBLE,
+      x + (Math.random() - 0.5) * 0.55,
+      y + (Math.random() - 0.5) * 0.35,
+      z + (Math.random() - 0.5) * 0.55,
+      (Math.random() - 0.5) * 0.18,
+      1.1 + Math.random() * 0.75,
+      (Math.random() - 0.5) * 0.18,
+      1.1 + Math.random() * 0.7,
+      size,
+      size * 1.25,
+      col,
+      1.5,
+      0.16,
+      4.5
+    );
+  }
+
   /**
    * 1-block-step discovery around player (never skips blocks like += 2 did!).
    * Staggers X-slices across consecutive scans when called incrementally, or full bounded scan when called directly.
@@ -510,6 +617,10 @@ export class ParticleEmitterSystem {
       if (em.pos.distanceToSquared(playerPos) > maxDistSq) {
         this.emitters.delete(key);
       }
+    }
+
+    if (this.waterfallAnchorPos && this.waterfallAnchorPos.distanceToSquared(playerPos) > maxDistSq) {
+      this.waterfallAnchorPos = null;
     }
 
     // Step by 1 block on X, Y, Z so every torch/campfire/lantern/furnace is discovered reliably
@@ -539,6 +650,22 @@ export class ParticleEmitterSystem {
               this.tempVec.set(bx, by, bz);
               this.registerEmitter(this.tempVec, type);
             }
+          } else if (
+            b === Block.WATER &&
+            this.waterfallScanCooldown <= 0 &&
+            world.getBlock(bx, by - 1, bz) === Block.WATER &&
+            world.getBlock(bx, by + 1, bz) === Block.WATER &&
+            (world.getBlock(bx + 1, by, bz) === Block.AIR ||
+              world.getBlock(bx - 1, by, bz) === Block.AIR ||
+              world.getBlock(bx, by, bz + 1) === Block.AIR ||
+              world.getBlock(bx, by, bz - 1) === Block.AIR)
+          ) {
+            if (!this.waterfallAnchorPos) {
+              this.waterfallAnchorPos = new THREE.Vector3(bx + 0.5, by, bz + 0.5);
+            } else {
+              this.waterfallAnchorPos.set(bx + 0.5, by, bz + 0.5);
+            }
+            this.waterfallScanCooldown = 2.0;
           }
         }
       }
@@ -572,6 +699,7 @@ export class ParticleEmitterSystem {
     isNightTime: boolean = false
   ) {
     this.elapsedSeconds += dt;
+    if (this.waterfallScanCooldown > 0) this.waterfallScanCooldown = Math.max(0, this.waterfallScanCooldown - dt);
 
     // 1. Staggered 1-block-step emitter discovery around player (never skips torches/campfires)
     if (playerPos && world) {
@@ -581,7 +709,7 @@ export class ParticleEmitterSystem {
         this.scanAroundPlayer(playerPos, world, 8, true);
       }
 
-      // Check biome (cached every 0.35s) for Cherry Blossom petals & dusk/night fireflies
+      // Check biome (cached every 0.35s) for Cherry Blossom petals, dusk fireflies, meadow pollen & desert wind sand
       this.biomeCheckTimer -= dt;
       if (this.biomeCheckTimer <= 0) {
         this.biomeCheckTimer = 0.35;
@@ -593,6 +721,30 @@ export class ParticleEmitterSystem {
         if (this.ambientTimer >= 0.08) {
           this.ambientTimer = 0;
           this.spawnCherryPetal(playerPos);
+        }
+      }
+
+      if (!isNightTime && (biome === BiomeType.PLAINS || biome === BiomeType.FOREST || biome === BiomeType.CHERRY_GROVE) && playerPos.y >= 34) {
+        this.pollenTimer += dt;
+        if (this.pollenTimer >= 0.14) {
+          this.pollenTimer = 0;
+          this.spawnPollen(playerPos);
+        }
+      }
+
+      if ((biome === BiomeType.DESERT || biome === BiomeType.BADLANDS) && playerPos.y >= 34) {
+        this.sandTimer += dt;
+        if (this.sandTimer >= 0.12) {
+          this.sandTimer = 0;
+          this.spawnSandMote(playerPos);
+        }
+      }
+
+      if (this.waterfallAnchorPos) {
+        this.mistTimer += dt;
+        if (this.mistTimer >= 0.11) {
+          this.mistTimer = 0;
+          this.spawnWaterfallMist(this.waterfallAnchorPos);
         }
       }
 
@@ -693,6 +845,26 @@ export class ParticleEmitterSystem {
         const env = Math.sin(progress * Math.PI);
         scale *= 0.6 + 0.6 * pulse * env;
         brightness = 1.45 * pulse * env;
+      } else if (k === KIND_POLLEN) {
+        const phase = life * this.swaySpeed[i] + this.seed[i];
+        this.px[i] += (this.vx[i] + Math.sin(phase) * this.swayAmount[i]) * dt;
+        this.py[i] += (this.vy[i] + Math.sin(phase * 1.6) * 0.22) * dt;
+        this.pz[i] += (this.vz[i] + Math.cos(phase * 0.9) * this.swayAmount[i]) * dt;
+        this.rx[i] += this.rvx[i] * dt;
+        this.ry[i] += this.rvy[i] * dt;
+        brightness = Math.sin(progress * Math.PI);
+      } else if (k === KIND_BUBBLE) {
+        const phase = life * this.swaySpeed[i] + this.seed[i];
+        this.px[i] += (this.vx[i] + Math.sin(phase) * this.swayAmount[i]) * dt;
+        this.py[i] += this.vy[i] * dt;
+        this.pz[i] += (this.vz[i] + Math.cos(phase * 1.1) * this.swayAmount[i]) * dt;
+        brightness = Math.min(1.0, (1.0 - progress * 0.45) * 1.15);
+      } else if (k === KIND_MIST) {
+        const phase = life * this.swaySpeed[i] + this.seed[i];
+        this.px[i] += (this.vx[i] + Math.sin(phase) * this.swayAmount[i]) * dt;
+        this.py[i] += this.vy[i] * dt;
+        this.pz[i] += (this.vz[i] + Math.cos(phase * 0.7) * this.swayAmount[i]) * dt;
+        brightness = Math.sin(progress * Math.PI) * 0.82;
       } else {
         // DEBRIS, CRIT, SPLASH ballistic gravity
         const grav = k === KIND_SPLASH ? 13.5 : 15.0;
@@ -746,7 +918,10 @@ export class ParticleEmitterSystem {
       debris: 0,
       dust: 0,
       crit: 0,
-      splash: 0
+      splash: 0,
+      pollen: 0,
+      bubble: 0,
+      mist: 0
     };
     for (let i = 0; i < this.activeCount; i++) {
       const name = KIND_NAMES[this.kind[i]];

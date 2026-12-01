@@ -134,6 +134,36 @@ const RTXGradingShader = {
       return mix(high, low, step(lin, vec3(0.0031308)));
     }
 
+    vec2 rtxHash22(vec2 p) {
+      vec3 p3 = fract(vec3(p.xyx) * vec3(0.1031, 0.1030, 0.0973));
+      p3 += dot(p3, p3.yzx + 33.33);
+      return fract((p3.xx + p3.yz) * p3.zy);
+    }
+
+    float rtxVoronoi(vec2 x, float t) {
+      vec2 n = floor(x);
+      vec2 f = fract(x);
+      float md1 = 8.0;
+      float md2 = 8.0;
+      for (int j = -1; j <= 1; j++) {
+        for (int i = -1; i <= 1; i++) {
+          vec2 g = vec2(float(i), float(j));
+          vec2 o = rtxHash22(n + g);
+          o = 0.5 + 0.42 * sin(t + 6.2831 * o);
+          vec2 r = g + o - f;
+          float d = dot(r, r);
+          if (d < md1) {
+            md2 = md1;
+            md1 = d;
+          } else if (d < md2) {
+            md2 = d;
+          }
+        }
+      }
+      float edge = sqrt(md2) - sqrt(md1);
+      return smoothstep(0.18, 0.0, edge);
+    }
+
     void main() {
       vec2 uv = vUv;
       vec3 rgb;
@@ -141,13 +171,13 @@ const RTXGradingShader = {
 
       // Underwater wave refraction + subtle chromatic edge dispersion
       if (isUnderwater > 0.5) {
-        float waveX = sin(uv.y * 26.0 + time * 3.1) * 0.0038;
-        float waveY = cos(uv.x * 24.0 + time * 2.7) * 0.0038;
+        float waveX = sin(uv.y * 26.0 + time * 3.1) * 0.0036;
+        float waveY = cos(uv.x * 24.0 + time * 2.7) * 0.0036;
         vec2 refractedUv = clamp(uv + vec2(waveX, waveY), 0.001, 0.999);
 
         vec2 radial = uv - 0.5;
         float edgeDist = dot(radial, radial);
-        vec2 chromaShift = radial * (0.003 + edgeDist * 0.014);
+        vec2 chromaShift = radial * (0.0028 + edgeDist * 0.012);
 
         float r = texture2D(tDiffuse, clamp(refractedUv + chromaShift, 0.001, 0.999)).r;
         vec4 gSample = texture2D(tDiffuse, refractedUv);
@@ -178,17 +208,14 @@ const RTXGradingShader = {
       float vig = 1.0 - dot(coord, coord) * vignetteStrength;
       rgb *= clamp(vig, 0.0, 1.0);
 
-      // Underwater azure absorption and animated caustics projection
+      // Underwater azure absorption and dual-octave Voronoi cellular caustics
       if (isUnderwater > 0.5) {
-        rgb = mix(rgb, vec3(0.04, 0.28, 0.50), 0.28);
-
-        vec2 cUv = uv * 6.5 + vec2(time * 0.20, time * 0.15);
-        vec2 cp1 = cUv * 1.5 + vec2(sin(time * 0.7), cos(time * 0.6));
-        vec2 cp2 = cUv * 2.1 - vec2(cos(time * 0.8), sin(time * 0.5));
-        float cw1 = sin(cp1.x + sin(cp1.y * 1.3 + time * 0.9)) * cos(cp1.y + cos(cp1.x * 1.2 - time * 0.8));
-        float cw2 = sin(cp2.x - cos(cp2.y * 1.4 - time * 0.85)) * cos(cp2.y + sin(cp2.x * 1.5 + time * 0.95));
-        float submergedCaustics = pow(clamp((cw1 + cw2) * 0.5 + 0.5, 0.0, 1.0), 2.8);
-        rgb += vec3(0.24, 0.66, 0.98) * submergedCaustics * 0.34;
+        rgb = mix(rgb, vec3(0.04, 0.28, 0.50), 0.24);
+        vec2 cUv = uv * 5.2 + vec2(time * 0.14, time * 0.10);
+        float c1 = rtxVoronoi(cUv, time * 1.15);
+        float c2 = rtxVoronoi(cUv * 1.55 + vec2(3.7, -2.4), time * 0.95);
+        float submergedCaustics = clamp(c1 * 0.65 + c2 * 0.55, 0.0, 1.0);
+        rgb += vec3(0.26, 0.72, 1.0) * submergedCaustics * 0.26;
       }
 
       // Encode linear output to sRGB once at final output
