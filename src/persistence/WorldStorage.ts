@@ -1,0 +1,214 @@
+export interface SerializedModifiedChunk {
+  cx: number;
+  cz: number;
+  rle: number[];
+}
+
+export interface SerializedWorldState {
+  version: number;
+  savedAt: number;
+  seed: number;
+  worldType: 'default' | 'flat' | 'amplified';
+  dimension: 'overworld' | 'nether' | 'end';
+  time: number;
+  dayCount: number;
+  weather: 'clear' | 'rain' | 'thunder';
+  player: {
+    pos: [number, number, number];
+    yaw: number;
+    pitch: number;
+    health: number;
+    hunger: number;
+    saturation: number;
+    air: number;
+    xp: number;
+    level: number;
+    gameMode: 'survival' | 'creative';
+    isFlying: boolean;
+    respawnPoint: [number, number, number] | null;
+  };
+  inventory: {
+    slots: any[];
+    armorSlots: any[];
+    selectedHotbarIndex: number;
+  };
+  modifiedChunks: {
+    overworld: { cx: number; cz: number; rle: number[] }[];
+    nether: { cx: number; cz: number; rle: number[] }[];
+    end: { cx: number; cz: number; rle: number[] }[];
+  };
+  chests: any;
+  furnaces: any;
+  redstoneLevers: [string, boolean][];
+  advancements: string[];
+}
+
+/**
+ * Pure RLE encoder using [countHigh, countLow, value] 3-byte tuples.
+ * Supports run lengths up to 65535 per tuple (e.g. an entire 32768-byte chunk in 3 bytes).
+ */
+export function rleEncode(data: Uint8Array): Uint8Array {
+  if (!data || data.length === 0) {
+    return new Uint8Array(0);
+  }
+
+  const out: number[] = [];
+  let i = 0;
+  const len = data.length;
+
+  while (i < len) {
+    const value = data[i];
+    let run = 1;
+    while (i + run < len && data[i + run] === value && run < 65535) {
+      run++;
+    }
+    out.push((run >> 8) & 0xff, run & 0xff, value);
+    i += run;
+  }
+
+  return new Uint8Array(out);
+}
+
+/**
+ * Pure RLE decoder for [countHigh, countLow, value] 3-byte tuples.
+ */
+export function rleDecode(encoded: Uint8Array, expectedLen: number): Uint8Array {
+  const targetLen = Math.max(0, Math.floor(expectedLen));
+  const out = new Uint8Array(targetLen);
+  if (!encoded || encoded.length < 3 || targetLen === 0) {
+    return out;
+  }
+
+  let offset = 0;
+  for (let i = 0; i + 2 < encoded.length && offset < targetLen; i += 3) {
+    const run = (encoded[i] << 8) | encoded[i + 1];
+    const value = encoded[i + 2];
+    if (run <= 0) continue;
+    const end = Math.min(targetLen, offset + run);
+    out.fill(value, offset, end);
+    offset = end;
+  }
+
+  return out;
+}
+
+const DB_NAME = 'minecraft_horizon_db';
+const DB_VERSION = 1;
+const STORE_NAME = 'worlds';
+const OPTIONS_STORAGE_KEY = 'minecraft_horizon_options';
+
+export class WorldStorage {
+  private static memoryWorlds: Map<string, SerializedWorldState> = new Map();
+  private static memoryOptions: Record<string, any> | null = null;
+
+  private static openDatabase(): Promise<IDBDatabase> {
+    return new Promise((resolve, reject) => {
+      try {
+        const req = indexedDB.open(DB_NAME, DB_VERSION);
+        req.onupgradeneeded = () => {
+          const db = req.result;
+          if (!db.objectStoreNames.contains(STORE_NAME)) {
+            db.createObjectStore(STORE_NAME);
+          }
+        };
+        req.onsuccess = () => resolve(req.result);
+        req.onerror = () => reject(req.error || new Error('Failed to open IndexedDB'));
+      } catch (err) {
+        reject(err);
+      }
+    });
+  }
+
+  public static async saveWorld(worldId: string, state: SerializedWorldState): Promise<void> {
+    if (typeof indexedDB === 'undefined') {
+      this.memoryWorlds.set(worldId, JSON.parse(JSON.stringify(state)));
+      return;
+    }
+
+    const db = await this.openDatabase();
+    try {
+      await new Promise<void>((resolve, reject) => {
+        const tx = db.transaction(STORE_NAME, 'readwrite');
+        const store = tx.objectStore(STORE_NAME);
+        store.put(state, worldId);
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => reject(tx.error || new Error('Failed to save world'));
+        tx.onabort = () => reject(tx.error || new Error('Save transaction aborted'));
+      });
+    } finally {
+      db.close();
+    }
+  }
+
+  public static async loadWorld(worldId: string): Promise<SerializedWorldState | null> {
+    if (typeof indexedDB === 'undefined') {
+      const saved = this.memoryWorlds.get(worldId);
+      return saved ? JSON.parse(JSON.stringify(saved)) : null;
+    }
+
+    const db = await this.openDatabase();
+    try {
+      return await new Promise<SerializedWorldState | null>((resolve, reject) => {
+        const tx = db.transaction(STORE_NAME, 'readonly');
+        const store = tx.objectStore(STORE_NAME);
+        const req = store.get(worldId);
+        req.onsuccess = () => {
+          resolve((req.result as SerializedWorldState | undefined) ?? null);
+        };
+        req.onerror = () => reject(req.error || new Error('Failed to load world'));
+      });
+    } finally {
+      db.close();
+    }
+  }
+
+  public static async deleteWorld(worldId: string): Promise<void> {
+    if (typeof indexedDB === 'undefined') {
+      this.memoryWorlds.delete(worldId);
+      return;
+    }
+
+    const db = await this.openDatabase();
+    try {
+      await new Promise<void>((resolve, reject) => {
+        const tx = db.transaction(STORE_NAME, 'readwrite');
+        const store = tx.objectStore(STORE_NAME);
+        store.delete(worldId);
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => reject(tx.error || new Error('Failed to delete world'));
+        tx.onabort = () => reject(tx.error || new Error('Delete transaction aborted'));
+      });
+    } finally {
+      db.close();
+    }
+  }
+
+  public static saveOptions(opts: Record<string, any>): void {
+    if (typeof localStorage === 'undefined') {
+      this.memoryOptions = JSON.parse(JSON.stringify(opts));
+      return;
+    }
+
+    try {
+      const serialized = JSON.stringify(opts);
+      localStorage[OPTIONS_STORAGE_KEY] = serialized;
+    } catch {
+      this.memoryOptions = JSON.parse(JSON.stringify(opts));
+    }
+  }
+
+  public static loadOptions(): Record<string, any> | null {
+    if (typeof localStorage === 'undefined') {
+      return this.memoryOptions ? JSON.parse(JSON.stringify(this.memoryOptions)) : null;
+    }
+
+    try {
+      const raw = localStorage[OPTIONS_STORAGE_KEY];
+      if (!raw || typeof raw !== 'string') return null;
+      const parsed = JSON.parse(raw);
+      return parsed && typeof parsed === 'object' ? parsed : null;
+    } catch {
+      return this.memoryOptions ? JSON.parse(JSON.stringify(this.memoryOptions)) : null;
+    }
+  }
+}

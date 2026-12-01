@@ -26,15 +26,20 @@ export const SMELT_RECIPES: SmeltRecipe[] = [
   { input: Block.SAND, output: Block.GLASS, xp: 0.1 },
   { input: Block.COBBLESTONE, output: Block.STONE, xp: 0.1 },
   { input: Block.OAK_LOG, output: ItemId.COAL, xp: 0.15 },
-  { input: Block.BIRCH_LOG, output: ItemId.COAL, xp: 0.15 }
+  { input: Block.BIRCH_LOG, output: ItemId.COAL, xp: 0.15 },
+  { input: Block.COPPER_ORE, output: Block.COPPER_BLOCK, xp: 0.7 }
 ];
 
 export const FUEL_DURATIONS: Record<number, number> = {
   [ItemId.COAL]: 80, // 8 items
   [Block.OAK_PLANKS]: 15, // 1.5 items
   [Block.BIRCH_PLANKS]: 15,
+  [Block.CHERRY_PLANKS]: 15,
+  [Block.SPRUCE_PLANKS]: 15,
   [Block.OAK_LOG]: 15,
   [Block.BIRCH_LOG]: 15,
+  [Block.CHERRY_LOG]: 15,
+  [Block.SPRUCE_LOG]: 15,
   [ItemId.STICK]: 5, // 0.5 items
   [ItemId.LAVA_BUCKET]: 1000 // 100 items (1000s)
 };
@@ -149,6 +154,53 @@ export class FurnaceManager {
       if (changed && this.onFurnaceUpdate) {
         this.onFurnaceUpdate(key, data);
       }
+    }
+  }
+
+  public removeFurnace(x: number, y: number, z: number) {
+    this.furnaces.delete(this.getKey(x, y, z));
+  }
+
+  public serialize(): Record<string, FurnaceData> {
+    const out: Record<string, FurnaceData> = {};
+    for (const [key, data] of this.furnaces.entries()) {
+      out[key] = {
+        input: data.input ? { ...data.input } : null,
+        fuel: data.fuel ? { ...data.fuel } : null,
+        output: data.output ? { ...data.output } : null,
+        fuelTimeLeft: data.fuelTimeLeft,
+        maxFuelTime: data.maxFuelTime,
+        cookProgress: data.cookProgress
+      };
+    }
+    return out;
+  }
+
+  public deserialize(raw: Record<string, FurnaceData> | string | null | undefined) {
+    this.furnaces.clear();
+    if (!raw) return;
+    let parsed: Record<string, any>;
+    if (typeof raw === 'string') {
+      try {
+        parsed = JSON.parse(raw);
+      } catch {
+        return;
+      }
+    } else {
+      parsed = raw;
+    }
+    if (!parsed || typeof parsed !== 'object') return;
+
+    for (const [key, val] of Object.entries(parsed)) {
+      if (!val || typeof val !== 'object') continue;
+      this.furnaces.set(key, {
+        input: val.input ? { ...val.input } : null,
+        fuel: val.fuel ? { ...val.fuel } : null,
+        output: val.output ? { ...val.output } : null,
+        fuelTimeLeft: typeof val.fuelTimeLeft === 'number' ? val.fuelTimeLeft : 0,
+        maxFuelTime: typeof val.maxFuelTime === 'number' ? val.maxFuelTime : 0,
+        cookProgress: typeof val.cookProgress === 'number' ? val.cookProgress : 0
+      });
     }
   }
 }

@@ -3,6 +3,7 @@ import { World } from '../world/World';
 import { Player } from '../player/Player';
 import { Block, BLOCK_DEFS } from '../world/BlockTypes';
 import { SoundManager } from '../audio/SoundManager';
+import { TerrainGenerator } from '../world/TerrainGenerator';
 
 export class ExperienceOrb {
   public value: number;
@@ -42,6 +43,11 @@ export class ExperienceOrb {
 
     this.age += dt;
 
+    if (this.position.y < -16 || this.position.y > TerrainGenerator.CHUNK_HEIGHT + 32) {
+      this.dispose();
+      return;
+    }
+
     // Gravity
     this.velocity.y -= 10.0 * dt;
 
@@ -50,18 +56,21 @@ export class ExperienceOrb {
     this.position.y += this.velocity.y * dt;
     this.position.z += this.velocity.z * dt;
 
-    // Ground bounce & collision
-    const blockBelow = world.getBlock(
-      Math.floor(this.position.x),
-      Math.floor(this.position.y),
-      Math.floor(this.position.z)
-    );
+    // Ground bounce & collision within CHUNK_HEIGHT = 128
+    const gy = Math.floor(this.position.y);
+    if (gy >= 0 && gy < TerrainGenerator.CHUNK_HEIGHT) {
+      const blockBelow = world.getBlock(
+        Math.floor(this.position.x),
+        gy,
+        Math.floor(this.position.z)
+      );
 
-    if (blockBelow !== Block.AIR && blockBelow !== Block.WATER && BLOCK_DEFS[blockBelow]?.solid) {
-      this.position.y = Math.floor(this.position.y) + 1;
-      this.velocity.y = Math.abs(this.velocity.y) * 0.4;
-      this.velocity.x *= 0.85;
-      this.velocity.z *= 0.85;
+      if (blockBelow !== Block.AIR && blockBelow !== Block.WATER && BLOCK_DEFS[blockBelow]?.solid) {
+        this.position.y = gy + 1;
+        this.velocity.y = Math.abs(this.velocity.y) * 0.4;
+        this.velocity.x *= 0.85;
+        this.velocity.z *= 0.85;
+      }
     }
 
     // Pulsating color shifting between green (#76ff03) and bright gold (#ffd600)
@@ -77,7 +86,7 @@ export class ExperienceOrb {
     this.mesh.rotation.x += dt * 3.5;
     this.mesh.rotation.y += dt * 4.2;
 
-    // Magnetic pull towards player if closer than 6.0 blocks
+    // Magnetic pull towards player if closer than 6.5 blocks
     const playerCenter = player.position.clone().add(new THREE.Vector3(0, 0.9, 0));
     const distToPlayer = this.position.distanceTo(playerCenter);
 
@@ -102,6 +111,7 @@ export class ExperienceOrb {
   }
 
   public dispose() {
+    if (!this.isAlive && !this.mesh.parent) return;
     this.isAlive = false;
     this.scene.remove(this.mesh);
     this.mesh.geometry.dispose();

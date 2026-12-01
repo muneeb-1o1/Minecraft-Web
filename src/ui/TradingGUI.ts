@@ -1,9 +1,10 @@
 import { Player } from '../player/Player';
-import { Inventory } from '../gameplay/Inventory';
+import { Inventory, ItemStack } from '../gameplay/Inventory';
 import { TextureAtlas } from '../textures/TextureAtlas';
 import { SoundManager } from '../audio/SoundManager';
 import { ItemId, getItemName } from '../world/BlockTypes';
 import { AdvancementManager } from '../gameplay/Advancements';
+import { DragDropManager } from './DragDropManager';
 
 export interface VillagerTrade {
   inputId: number;
@@ -17,6 +18,7 @@ export class TradingGUI {
   public inventory: Inventory;
   public atlas: TextureAtlas;
   public sounds: SoundManager;
+  public dragDrop: DragDropManager;
   public advancements?: AdvancementManager;
 
   public isOpen: boolean = false;
@@ -33,11 +35,18 @@ export class TradingGUI {
     { inputId: ItemId.EMERALD, inputCount: 5, outputId: ItemId.DIAMOND, outputCount: 1 }
   ];
 
-  constructor(player: Player, inventory: Inventory, atlas: TextureAtlas, sounds: SoundManager) {
+  constructor(
+    player: Player,
+    inventory: Inventory,
+    atlas: TextureAtlas,
+    sounds: SoundManager,
+    dragDrop?: DragDropManager
+  ) {
     this.player = player;
     this.inventory = inventory;
     this.atlas = atlas;
     this.sounds = sounds;
+    this.dragDrop = dragDrop ?? new DragDropManager(atlas, sounds);
 
     this.screenModal = document.getElementById('trading-screen')!;
     this.tradeListEl = document.getElementById('trading-list')!;
@@ -57,18 +66,11 @@ export class TradingGUI {
         this.close();
       }
     });
-
-    // Esc / E key handling
-    window.addEventListener('keydown', (e) => {
-      if (this.isOpen && (e.code === 'Escape' || e.code === 'KeyE')) {
-        e.stopPropagation();
-        this.close();
-      }
-    });
   }
 
   public open() {
     this.isOpen = true;
+    this.dragDrop.setContainerOpen(true);
     this.screenModal.classList.remove('hidden');
     this.player.controls.unlockPointer();
     this.sounds.playVillager();
@@ -78,18 +80,46 @@ export class TradingGUI {
   public close() {
     if (!this.isOpen) return;
     this.isOpen = false;
+    this.dragDrop.setContainerOpen(false);
     this.screenModal.classList.add('hidden');
+    this.dragDrop.hideTooltip();
     this.player.controls.lockPointer();
   }
 
   public render() {
     if (!this.isOpen) return;
 
-    // Display player's current emerald and wheat count
+    // Display player's current emerald and wheat count with crisp atlas icons
     const emeralds = this.inventory.countItem(ItemId.EMERALD);
     const wheat = this.inventory.countItem(ItemId.WHEAT);
     if (this.emeraldCountEl) {
-      this.emeraldCountEl.innerHTML = `Your Emeralds: <strong>${emeralds}</strong> | Wheat: <strong>${wheat}</strong>`;
+      this.emeraldCountEl.innerHTML = '';
+
+      const makeStatusBadge = (itemId: number, label: string, count: number) => {
+        const wrap = document.createElement('span');
+        wrap.className = 'trading-currency-badge';
+        const icon = document.createElement('img');
+        icon.className = 'slot-icon';
+        icon.style.width = '18px';
+        icon.style.height = '18px';
+        icon.style.verticalAlign = 'middle';
+        icon.style.marginRight = '4px';
+        icon.src = this.atlas.getItemIconDataUrl(itemId);
+        icon.alt = label;
+        const text = document.createElement('span');
+        text.innerHTML = `${label}: <strong>${count}</strong>`;
+        wrap.appendChild(icon);
+        wrap.appendChild(text);
+        return wrap;
+      };
+
+      const divider = document.createElement('span');
+      divider.textContent = ' | ';
+      divider.style.margin = '0 8px';
+
+      this.emeraldCountEl.appendChild(makeStatusBadge(ItemId.EMERALD, 'Emeralds', emeralds));
+      this.emeraldCountEl.appendChild(divider);
+      this.emeraldCountEl.appendChild(makeStatusBadge(ItemId.WHEAT, 'Wheat', wheat));
     }
 
     this.tradeListEl.innerHTML = '';
@@ -105,12 +135,16 @@ export class TradingGUI {
       inputSlot.className = 'trade-item-box';
       const inputIcon = document.createElement('img');
       inputIcon.className = 'slot-icon';
-      inputIcon.src = this.atlas.getPixelIcon(trade.inputId);
+      inputIcon.src = this.atlas.getItemIconDataUrl(trade.inputId);
+      inputIcon.alt = getItemName(trade.inputId);
       const inputLabel = document.createElement('div');
       inputLabel.className = 'trade-item-label';
       inputLabel.innerText = `${trade.inputCount}x ${getItemName(trade.inputId)}`;
       inputSlot.appendChild(inputIcon);
       inputSlot.appendChild(inputLabel);
+
+      const inputStack: ItemStack = { id: trade.inputId, count: trade.inputCount };
+      this.dragDrop.bindTooltip(inputSlot, () => inputStack);
 
       // Arrow
       const arrow = document.createElement('div');
@@ -122,12 +156,16 @@ export class TradingGUI {
       outputSlot.className = 'trade-item-box';
       const outputIcon = document.createElement('img');
       outputIcon.className = 'slot-icon';
-      outputIcon.src = this.atlas.getPixelIcon(trade.outputId);
+      outputIcon.src = this.atlas.getItemIconDataUrl(trade.outputId);
+      outputIcon.alt = getItemName(trade.outputId);
       const outputLabel = document.createElement('div');
       outputLabel.className = 'trade-item-label';
       outputLabel.innerText = `${trade.outputCount}x ${getItemName(trade.outputId)}`;
       outputSlot.appendChild(outputIcon);
       outputSlot.appendChild(outputLabel);
+
+      const outputStack: ItemStack = { id: trade.outputId, count: trade.outputCount };
+      this.dragDrop.bindTooltip(outputSlot, () => outputStack);
 
       // Trade action button
       const tradeBtn = document.createElement('button');

@@ -15,6 +15,15 @@ export class SoundManager {
   private isMusicPlaying: boolean = false;
   private musicTimer: number | null = null;
 
+  // Pre-generated noise buffers (zero per-sound buffer allocations!)
+  private noiseBuffer1s: AudioBuffer | null = null;
+  private noiseBuffer3s: AudioBuffer | null = null;
+  private pinkNoiseBuffer3s: AudioBuffer | null = null;
+
+  // Ambient music stereo reverb & delay bus
+  private musicReverbInput: GainNode | null = null;
+  private musicPhraseStep: number = 0;
+
   constructor() {
     // AudioContext will be initialized on first user interaction
     if (typeof window !== 'undefined') {
@@ -50,6 +59,9 @@ export class SoundManager {
       this.ambienceGain = this.ctx.createGain();
       this.ambienceGain.gain.setValueAtTime(this.ambienceVolume, this.ctx.currentTime);
       this.ambienceGain.connect(this.masterGain);
+
+      this.initCachedNoiseBuffers(this.ctx);
+      this.initMusicReverbBus(this.ctx);
     }
 
     if (this.ctx.state === 'suspended') {
@@ -57,6 +69,124 @@ export class SoundManager {
     }
 
     return this.ctx;
+  }
+
+  private initCachedNoiseBuffers(ctx: AudioContext) {
+    const rate = ctx.sampleRate;
+
+    // 1-second white noise buffer
+    const len1 = Math.max(1, Math.floor(rate * 1.0));
+    this.noiseBuffer1s = ctx.createBuffer(1, len1, rate);
+    const out1 = this.noiseBuffer1s.getChannelData(0);
+    for (let i = 0; i < len1; i++) {
+      out1[i] = Math.random() * 2 - 1;
+    }
+
+    // 3-second white noise buffer
+    const len3 = Math.max(1, Math.floor(rate * 3.0));
+    this.noiseBuffer3s = ctx.createBuffer(1, len3, rate);
+    const out3 = this.noiseBuffer3s.getChannelData(0);
+    for (let i = 0; i < len3; i++) {
+      out3[i] = Math.random() * 2 - 1;
+    }
+
+    // 3-second warm pink noise buffer (Voss-McCartney style 3-pole filter)
+    this.pinkNoiseBuffer3s = ctx.createBuffer(1, len3, rate);
+    const pinkOut = this.pinkNoiseBuffer3s.getChannelData(0);
+    let b0 = 0, b1 = 0, b2 = 0, b3 = 0, b4 = 0, b5 = 0, b6 = 0;
+    for (let i = 0; i < len3; i++) {
+      const white = Math.random() * 2 - 1;
+      b0 = 0.99886 * b0 + white * 0.0555179;
+      b1 = 0.99332 * b1 + white * 0.0750759;
+      b2 = 0.96900 * b2 + white * 0.1538520;
+      b3 = 0.86650 * b3 + white * 0.3104856;
+      b4 = 0.55000 * b4 + white * 0.5329522;
+      b5 = -0.7616 * b5 - white * 0.0168980;
+      const sample = (b0 + b1 + b2 + b3 + b4 + b5 + b6 + white * 0.5362) * 0.11;
+      b6 = white * 0.115926;
+      pinkOut[i] = Math.max(-1, Math.min(1, sample));
+    }
+  }
+
+  private initMusicReverbBus(ctx: AudioContext) {
+    if (!this.musicGain) return;
+    this.musicReverbInput = ctx.createGain();
+    this.musicReverbInput.gain.setValueAtTime(1.0, ctx.currentTime);
+
+    // Algorithmic stereo impulse response + feedback delay tail for lush C418 spatial depth
+    const convolver = ctx.createConvolver();
+    const irSeconds = 2.6;
+    const irLength = Math.floor(ctx.sampleRate * irSeconds);
+    const irBuffer = ctx.createBuffer(2, irLength, ctx.sampleRate);
+    for (let ch = 0; ch < 2; ch++) {
+      const chData = irBuffer.getChannelData(ch);
+      let lp = 0;
+      for (let i = 0; i < irLength; i++) {
+        const decay = Math.pow(1 - i / irLength, 2.4);
+        const white = (Math.random() * 2 - 1) * decay;
+        lp = lp * 0.72 + white * 0.28;
+        chData[i] = lp * 0.45;
+      }
+    }
+    convolver.buffer = irBuffer;
+
+    const wetGain = ctx.createGain();
+    wetGain.gain.setValueAtTime(0.42, ctx.currentTime);
+
+    // Cross-delayed warm echo tail
+    const delayL = ctx.createDelay(1.0);
+    const delayR = ctx.createDelay(1.0);
+    delayL.delayTime.setValueAtTime(0.36, ctx.currentTime);
+    delayR.delayTime.setValueAtTime(0.51, ctx.currentTime);
+
+    const fbL = ctx.createGain();
+    const fbR = ctx.createGain();
+    fbL.gain.setValueAtTime(0.28, ctx.currentTime);
+    fbR.gain.setValueAtTime(0.26, ctx.currentTime);
+
+    const delayFilter = ctx.createBiquadFilter();
+    delayFilter.type = 'lowpass';
+    delayFilter.frequency.setValueAtTime(1600, ctx.currentTime);
+
+    const delayOutGain = ctx.createGain();
+    delayOutGain.gain.setValueAtTime(0.22, ctx.currentTime);
+
+    this.musicReverbInput.connect(convolver);
+    convolver.connect(wetGain);
+    wetGain.connect(this.musicGain);
+
+    this.musicReverbInput.connect(delayL);
+    delayL.connect(fbL);
+    fbL.connect(delayR);
+    delayR.connect(fbR);
+    fbR.connect(delayFilter);
+    delayFilter.connect(delayL);
+
+    delayL.connect(delayOutGain);
+    delayR.connect(delayOutGain);
+    delayOutGain.connect(this.musicGain);
+  }
+
+  private getNoiseBuffer(duration: number, pink: boolean = false): AudioBuffer {
+    this.ensureContext();
+    if (pink && this.pinkNoiseBuffer3s) return this.pinkNoiseBuffer3s;
+    if (duration <= 1.0 && this.noiseBuffer1s) return this.noiseBuffer1s;
+    return this.noiseBuffer3s || this.noiseBuffer1s!;
+  }
+
+  private createNoiseSource(duration: number, startTime: number, pink: boolean = false): AudioBufferSourceNode {
+    const ctx = this.ensureContext();
+    const buffer = this.getNoiseBuffer(duration, pink);
+    const source = ctx.createBufferSource();
+    source.buffer = buffer;
+    if (duration > buffer.duration) {
+      source.loop = true;
+    }
+    const maxOffset = Math.max(0, buffer.duration - Math.min(duration, buffer.duration));
+    const offset = maxOffset > 0.01 ? Math.random() * maxOffset : 0;
+    source.start(startTime, offset);
+    source.stop(startTime + duration);
+    return source;
   }
 
   public setVolume(val: number) {
@@ -96,26 +226,13 @@ export class SoundManager {
     }
   }
 
-  // Generate buffer with noise
-  private createNoiseBuffer(duration: number): AudioBuffer {
-    const ctx = this.ensureContext();
-    const bufferSize = ctx.sampleRate * duration;
-    const buffer = ctx.createBuffer(1, bufferSize, ctx.sampleRate);
-    const output = buffer.getChannelData(0);
-    for (let i = 0; i < bufferSize; i++) {
-      output[i] = Math.random() * 2 - 1;
-    }
-    return buffer;
-  }
-
   // Play footstep sound
   public playFootstep(group: SoundGroup = 'grass') {
     const ctx = this.ensureContext();
     const now = ctx.currentTime;
 
     if (group === 'grass' || group === 'gravel' || group === 'sand') {
-      const noise = ctx.createBufferSource();
-      noise.buffer = this.createNoiseBuffer(0.12);
+      const noise = this.createNoiseSource(0.12, now, group === 'grass');
 
       const filter = ctx.createBiquadFilter();
       filter.type = group === 'grass' ? 'lowpass' : 'bandpass';
@@ -128,9 +245,6 @@ export class SoundManager {
       noise.connect(filter);
       filter.connect(gain);
       gain.connect(this.sfxGain!);
-
-      noise.start(now);
-      noise.stop(now + 0.12);
     } else if (group === 'wood') {
       const osc = ctx.createOscillator();
       const gain = ctx.createGain();
@@ -147,7 +261,7 @@ export class SoundManager {
       osc.start(now);
       osc.stop(now + 0.08);
     } else {
-      // stone
+      // stone / glass
       const osc = ctx.createOscillator();
       const gain = ctx.createGain();
       osc.type = 'square';
@@ -170,8 +284,7 @@ export class SoundManager {
     const ctx = this.ensureContext();
     const now = ctx.currentTime;
 
-    const noise = ctx.createBufferSource();
-    noise.buffer = this.createNoiseBuffer(0.08);
+    const noise = this.createNoiseSource(0.08, now, group === 'grass');
 
     const filter = ctx.createBiquadFilter();
     filter.type = 'bandpass';
@@ -184,9 +297,6 @@ export class SoundManager {
     noise.connect(filter);
     filter.connect(gain);
     gain.connect(this.sfxGain!);
-
-    noise.start(now);
-    noise.stop(now + 0.08);
   }
 
   // Block break sound (crunchy burst)
@@ -194,9 +304,7 @@ export class SoundManager {
     const ctx = this.ensureContext();
     const now = ctx.currentTime;
 
-    // Noise burst
-    const noise = ctx.createBufferSource();
-    noise.buffer = this.createNoiseBuffer(0.2);
+    const noise = this.createNoiseSource(0.2, now, false);
 
     const filter = ctx.createBiquadFilter();
     filter.type = 'bandpass';
@@ -224,8 +332,6 @@ export class SoundManager {
     osc.connect(oscGain);
     oscGain.connect(this.sfxGain!);
 
-    noise.start(now);
-    noise.stop(now + 0.2);
     osc.start(now);
     osc.stop(now + 0.15);
   }
@@ -259,7 +365,6 @@ export class SoundManager {
     const osc = ctx.createOscillator();
     const gain = ctx.createGain();
     osc.type = 'sine';
-    // Frequency sweeps up
     osc.frequency.setValueAtTime(440, now);
     osc.frequency.exponentialRampToValueAtTime(880, now + 0.06);
 
@@ -299,8 +404,7 @@ export class SoundManager {
     const ctx = this.ensureContext();
     const now = ctx.currentTime;
 
-    const noise = ctx.createBufferSource();
-    noise.buffer = this.createNoiseBuffer(0.35);
+    const noise = this.createNoiseSource(0.35, now, true);
 
     const filter = ctx.createBiquadFilter();
     filter.type = 'lowpass';
@@ -314,13 +418,11 @@ export class SoundManager {
     noise.connect(filter);
     filter.connect(gain);
     gain.connect(this.sfxGain!);
-
-    noise.start(now);
-    noise.stop(now + 0.35);
   }
 
   // UI Button click
   public playClick() {
+    if (typeof window === 'undefined') return;
     const ctx = this.ensureContext();
     const now = ctx.currentTime;
 
@@ -343,9 +445,7 @@ export class SoundManager {
     const ctx = this.ensureContext();
     const now = ctx.currentTime;
 
-    // Transient crack noise
-    const noise = ctx.createBufferSource();
-    noise.buffer = this.createNoiseBuffer(0.18);
+    const noise = this.createNoiseSource(0.18, now, false);
     const filter = ctx.createBiquadFilter();
     filter.type = 'bandpass';
     filter.frequency.setValueAtTime(2200, now);
@@ -360,7 +460,6 @@ export class SoundManager {
     filter.connect(gain);
     gain.connect(this.sfxGain!);
 
-    // Downward snap tone
     const osc = ctx.createOscillator();
     const oscGain = ctx.createGain();
     osc.type = 'triangle';
@@ -373,8 +472,6 @@ export class SoundManager {
     osc.connect(oscGain);
     oscGain.connect(this.sfxGain!);
 
-    noise.start(now);
-    noise.stop(now + 0.18);
     osc.start(now);
     osc.stop(now + 0.14);
   }
@@ -410,24 +507,29 @@ export class SoundManager {
     osc2.stop(now + 0.15);
   }
 
-  // Level up fanfare (3 ascending bright chimes)
+  public playXpOrb(pitchMultiplier: number = 1.0) {
+    this.playExpOrb(pitchMultiplier);
+  }
+
+  // Level up fanfare (sample-accurate WebAudio scheduled ascending chimes)
   public playLevelUp() {
+    if (typeof window === 'undefined') return;
+    const ctx = this.ensureContext();
+    const now = ctx.currentTime;
     const notes = [659.25, 830.61, 987.77, 1318.51]; // E5, G#5, B5, E6
     notes.forEach((freq, idx) => {
-      setTimeout(() => {
-        const ctx = this.ensureContext();
-        const now = ctx.currentTime;
-        const osc = ctx.createOscillator();
-        const gain = ctx.createGain();
-        osc.type = 'triangle';
-        osc.frequency.setValueAtTime(freq, now);
-        gain.gain.setValueAtTime(0.28, now);
-        gain.gain.exponentialRampToValueAtTime(0.01, now + 0.22);
-        osc.connect(gain);
-        gain.connect(this.sfxGain!);
-        osc.start(now);
-        osc.stop(now + 0.22);
-      }, idx * 110);
+      const t = now + idx * 0.11;
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(freq, t);
+      gain.gain.setValueAtTime(0.001, t);
+      gain.gain.linearRampToValueAtTime(0.28, t + 0.015);
+      gain.gain.exponentialRampToValueAtTime(0.008, t + 0.24);
+      osc.connect(gain);
+      gain.connect(this.sfxGain!);
+      osc.start(t);
+      osc.stop(t + 0.25);
     });
   }
 
@@ -436,8 +538,7 @@ export class SoundManager {
     const ctx = this.ensureContext();
     const now = ctx.currentTime;
 
-    const noise = ctx.createBufferSource();
-    noise.buffer = this.createNoiseBuffer(0.2);
+    const noise = this.createNoiseSource(0.2, now, true);
 
     const filter = ctx.createBiquadFilter();
     filter.type = 'bandpass';
@@ -451,9 +552,6 @@ export class SoundManager {
     noise.connect(filter);
     filter.connect(gain);
     gain.connect(this.sfxGain!);
-
-    noise.start(now);
-    noise.stop(now + 0.2);
   }
 
   // Drowning damage gasp / impact
@@ -577,6 +675,10 @@ export class SoundManager {
     osc.stop(now + 0.04);
   }
 
+  public playLever() {
+    this.playLeverClick();
+  }
+
   // Experience orb pickup chime with ascending harmonic pitch
   public playExpOrb(pitchMultiplier: number = 1.0) {
     const ctx = this.ensureContext();
@@ -607,21 +709,22 @@ export class SoundManager {
 
     const chords = [523.25, 659.25, 783.99, 1046.50]; // C Major arpeggio
     chords.forEach((freq, idx) => {
+      const t = now + idx * 0.08;
       const osc = ctx.createOscillator();
       const gain = ctx.createGain();
 
       osc.type = 'triangle';
-      osc.frequency.setValueAtTime(freq, now + idx * 0.08);
+      osc.frequency.setValueAtTime(freq, t);
 
-      gain.gain.setValueAtTime(0, now + idx * 0.08);
-      gain.gain.linearRampToValueAtTime(0.2, now + idx * 0.08 + 0.03);
-      gain.gain.exponentialRampToValueAtTime(0.005, now + idx * 0.08 + 0.4);
+      gain.gain.setValueAtTime(0, t);
+      gain.gain.linearRampToValueAtTime(0.2, t + 0.03);
+      gain.gain.exponentialRampToValueAtTime(0.005, t + 0.4);
 
       osc.connect(gain);
       gain.connect(this.sfxGain!);
 
-      osc.start(now + idx * 0.08);
-      osc.stop(now + idx * 0.08 + 0.45);
+      osc.start(t);
+      osc.stop(t + 0.45);
     });
   }
 
@@ -632,8 +735,7 @@ export class SoundManager {
 
     for (let i = 0; i < 2; i++) {
       const offset = i * 0.1;
-      const noise = ctx.createBufferSource();
-      noise.buffer = this.createNoiseBuffer(0.08);
+      const noise = this.createNoiseSource(0.08, now + offset, false);
 
       const filter = ctx.createBiquadFilter();
       filter.type = 'bandpass';
@@ -646,9 +748,6 @@ export class SoundManager {
       noise.connect(filter);
       filter.connect(gain);
       gain.connect(this.sfxGain!);
-
-      noise.start(now + offset);
-      noise.stop(now + offset + 0.08);
     }
   }
 
@@ -718,11 +817,11 @@ export class SoundManager {
     osc.type = 'sawtooth';
     osc.frequency.setValueAtTime(175, now);
 
-    // LFO vibrato
     lfo.type = 'sine';
     lfo.frequency.setValueAtTime(7, now);
     lfoGain.gain.setValueAtTime(18, now);
-    lfo.connect(osc.frequency);
+    lfo.connect(lfoGain);
+    lfoGain.connect(osc.frequency);
 
     filter.type = 'bandpass';
     filter.frequency.setValueAtTime(650, now);
@@ -825,8 +924,7 @@ export class SoundManager {
     const ctx = this.ensureContext();
     const now = ctx.currentTime;
 
-    const noise = ctx.createBufferSource();
-    noise.buffer = this.createNoiseBuffer(1.4);
+    const noise = this.createNoiseSource(1.4, now, false);
 
     const filter = ctx.createBiquadFilter();
     filter.type = 'bandpass';
@@ -841,9 +939,6 @@ export class SoundManager {
     noise.connect(filter);
     filter.connect(gain);
     gain.connect(this.sfxGain!);
-
-    noise.start(now);
-    noise.stop(now + 1.4);
   }
 
   // Steam Hiss (Water extinguishing lava)
@@ -851,8 +946,7 @@ export class SoundManager {
     const ctx = this.ensureContext();
     const now = ctx.currentTime;
 
-    const noise = ctx.createBufferSource();
-    noise.buffer = this.createNoiseBuffer(0.8);
+    const noise = this.createNoiseSource(0.8, now, false);
 
     const filter = ctx.createBiquadFilter();
     filter.type = 'highpass';
@@ -865,9 +959,6 @@ export class SoundManager {
     noise.connect(filter);
     filter.connect(gain);
     gain.connect(this.sfxGain!);
-
-    noise.start(now);
-    noise.stop(now + 0.8);
   }
 
   // Explosion Boom (Creeper / TNT)
@@ -875,7 +966,6 @@ export class SoundManager {
     const ctx = this.ensureContext();
     const now = ctx.currentTime;
 
-    // Sub-bass thump
     const osc = ctx.createOscillator();
     const oscGain = ctx.createGain();
     osc.type = 'sine';
@@ -885,9 +975,7 @@ export class SoundManager {
     oscGain.gain.setValueAtTime(0.6, now);
     oscGain.gain.exponentialRampToValueAtTime(0.01, now + 0.6);
 
-    // Noise blast
-    const noise = ctx.createBufferSource();
-    noise.buffer = this.createNoiseBuffer(0.9);
+    const noise = this.createNoiseSource(0.9, now, true);
 
     const filter = ctx.createBiquadFilter();
     filter.type = 'lowpass';
@@ -907,8 +995,6 @@ export class SoundManager {
 
     osc.start(now);
     osc.stop(now + 0.6);
-    noise.start(now);
-    noise.stop(now + 0.9);
   }
 
   // Mob Hurt / Strike
@@ -933,49 +1019,172 @@ export class SoundManager {
     osc.stop(now + 0.1);
   }
 
-  // C418-inspired peaceful ambient music loop
+  // C418-inspired emotional generative ambient soundtrack (Rhodes harmonic tones + lush pad + stereo reverb/delay)
   public startAmbientMusic() {
     if (this.isMusicPlaying) return;
     this.isMusicPlaying = true;
+    this.musicPhraseStep = 0;
     this.scheduleNextMusicNote();
   }
 
   private scheduleNextMusicNote() {
     if (!this.isMusicPlaying) return;
 
-    // Peaceful pentatonic notes: F#3, G#3, A#3, C#4, D#4, F#4, G#4, A#4
-    const notes = [185.0, 207.65, 233.08, 277.18, 311.13, 369.99, 415.3, 466.16];
-    const note = notes[Math.floor(Math.random() * notes.length)];
-
-    this.playPianoTone(note, 2.5);
-
-    // Schedule next note between 2.5 and 6 seconds
-    const delay = (2.5 + Math.random() * 3.5) * 1000;
-    this.musicTimer = window.setTimeout(() => {
-      this.scheduleNextMusicNote();
-    }, delay);
-  }
-
-  private playPianoTone(freq: number, duration: number) {
     const ctx = this.ensureContext();
     const now = ctx.currentTime;
 
-    const osc = ctx.createOscillator();
+    // Warm F# Major / D# Minor pentatonic & Lydian-inspired C418 chord voicings
+    const progressions: { pad: number[]; melody: number[] }[] = [
+      // F#maj9 ("Sweden" / "Subwoofer Lullaby" warmth)
+      { pad: [92.5, 138.59, 185.0, 233.08, 277.18], melody: [369.99, 415.3, 466.16, 554.37, 622.25] },
+      // D#m9
+      { pad: [77.78, 116.54, 155.56, 233.08, 277.18], melody: [311.13, 369.99, 415.3, 466.16, 554.37] },
+      // Bmaj7
+      { pad: [123.47, 185.0, 233.08, 246.94, 311.13], melody: [369.99, 466.16, 493.88, 622.25, 739.99] },
+      // C#add9
+      { pad: [69.3, 138.59, 207.65, 277.18, 311.13], melody: [415.3, 466.16, 554.37, 622.25, 830.61] }
+    ];
+
+    const chord = progressions[this.musicPhraseStep % progressions.length];
+    this.musicPhraseStep++;
+
+    // Swell a soft low-passed pad chord on every other phrase
+    if (this.musicPhraseStep % 2 === 1) {
+      const padNotes = chord.pad.slice(0, 3);
+      padNotes.forEach((freq, idx) => {
+        this.playPadVoice(freq, now + idx * 0.25, 7.5, (idx - 1) * 0.35);
+      });
+    }
+
+    // Play a 2 to 4 note expressive electric-piano / Rhodes motif scheduled cleanly via ctx.currentTime
+    const motifLength = 2 + Math.floor(Math.random() * 3);
+    let cursor = 0.05;
+    for (let i = 0; i < motifLength; i++) {
+      const freq = chord.melody[Math.floor(Math.random() * chord.melody.length)];
+      const pan = (Math.random() * 2 - 1) * 0.55;
+      const duration = 2.8 + Math.random() * 1.6;
+      this.playRhodesTone(freq, now + cursor, duration, pan);
+      cursor += 0.65 + Math.random() * 1.1;
+    }
+
+    // Peaceful breathing space between phrases (5.5 to 9.5 seconds)
+    const nextMs = (cursor + 3.2 + Math.random() * 4.2) * 1000;
+    this.musicTimer = window.setTimeout(() => {
+      this.scheduleNextMusicNote();
+    }, nextMs);
+  }
+
+  private playRhodesTone(freq: number, startTime: number, duration: number, pan: number = 0) {
+    const ctx = this.ensureContext();
+    if (!this.musicGain) return;
+
+    // Fundamental + bell tine overtone + warm 2nd harmonic
+    const fund = ctx.createOscillator();
+    const harm2 = ctx.createOscillator();
+    const tine = ctx.createOscillator();
+
+    fund.type = 'sine';
+    fund.frequency.setValueAtTime(freq, startTime);
+
+    harm2.type = 'triangle';
+    harm2.frequency.setValueAtTime(freq * 2, startTime);
+
+    tine.type = 'sine';
+    tine.frequency.setValueAtTime(freq * 4, startTime);
+
+    const fundGain = ctx.createGain();
+    fundGain.gain.setValueAtTime(0.0001, startTime);
+    fundGain.gain.linearRampToValueAtTime(0.16, startTime + 0.035);
+    fundGain.gain.exponentialRampToValueAtTime(0.0008, startTime + duration);
+
+    const harm2Gain = ctx.createGain();
+    harm2Gain.gain.setValueAtTime(0.0001, startTime);
+    harm2Gain.gain.linearRampToValueAtTime(0.045, startTime + 0.02);
+    harm2Gain.gain.exponentialRampToValueAtTime(0.0005, startTime + duration * 0.55);
+
+    const tineGain = ctx.createGain();
+    tineGain.gain.setValueAtTime(0.0001, startTime);
+    tineGain.gain.linearRampToValueAtTime(0.035, startTime + 0.008);
+    tineGain.gain.exponentialRampToValueAtTime(0.0005, startTime + 0.25);
+
+    const lp = ctx.createBiquadFilter();
+    lp.type = 'lowpass';
+    lp.frequency.setValueAtTime(2400, startTime);
+    lp.frequency.exponentialRampToValueAtTime(750, startTime + duration);
+
+    const panner = ctx.createStereoPanner ? ctx.createStereoPanner() : null;
+    if (panner) {
+      panner.pan.setValueAtTime(pan, startTime);
+      fund.connect(fundGain);
+      harm2.connect(harm2Gain);
+      tine.connect(tineGain);
+      fundGain.connect(lp);
+      harm2Gain.connect(lp);
+      tineGain.connect(lp);
+      lp.connect(panner);
+      panner.connect(this.musicGain);
+      if (this.musicReverbInput) panner.connect(this.musicReverbInput);
+    } else {
+      fund.connect(fundGain);
+      harm2.connect(harm2Gain);
+      tine.connect(tineGain);
+      fundGain.connect(lp);
+      harm2Gain.connect(lp);
+      tineGain.connect(lp);
+      lp.connect(this.musicGain);
+      if (this.musicReverbInput) lp.connect(this.musicReverbInput);
+    }
+
+    fund.start(startTime);
+    harm2.start(startTime);
+    tine.start(startTime);
+    fund.stop(startTime + duration + 0.05);
+    harm2.stop(startTime + duration + 0.05);
+    tine.stop(startTime + 0.3);
+  }
+
+  private playPadVoice(freq: number, startTime: number, duration: number, pan: number = 0) {
+    const ctx = this.ensureContext();
+    if (!this.musicGain) return;
+
+    const oscA = ctx.createOscillator();
+    const oscB = ctx.createOscillator();
+    oscA.type = 'sawtooth';
+    oscB.type = 'triangle';
+    oscA.frequency.setValueAtTime(freq, startTime);
+    oscB.frequency.setValueAtTime(freq * 1.003, startTime); // Gentle chorus detune
+
+    const lp = ctx.createBiquadFilter();
+    lp.type = 'lowpass';
+    lp.frequency.setValueAtTime(380, startTime);
+    lp.frequency.linearRampToValueAtTime(640, startTime + duration * 0.45);
+    lp.frequency.exponentialRampToValueAtTime(280, startTime + duration);
+    lp.Q.setValueAtTime(0.7, startTime);
+
     const gain = ctx.createGain();
+    gain.gain.setValueAtTime(0.0001, startTime);
+    gain.gain.linearRampToValueAtTime(0.055, startTime + 1.8);
+    gain.gain.exponentialRampToValueAtTime(0.0005, startTime + duration);
 
-    osc.type = 'sine';
-    osc.frequency.setValueAtTime(freq, now);
+    oscA.connect(lp);
+    oscB.connect(lp);
+    lp.connect(gain);
 
-    // Soft warm envelope
-    gain.gain.setValueAtTime(0, now);
-    gain.gain.linearRampToValueAtTime(0.18, now + 0.08);
-    gain.gain.exponentialRampToValueAtTime(0.001, now + duration);
+    if (ctx.createStereoPanner) {
+      const panner = ctx.createStereoPanner();
+      panner.pan.setValueAtTime(pan, startTime);
+      gain.connect(panner);
+      panner.connect(this.musicGain);
+      if (this.musicReverbInput) panner.connect(this.musicReverbInput);
+    } else {
+      gain.connect(this.musicGain);
+      if (this.musicReverbInput) gain.connect(this.musicReverbInput);
+    }
 
-    osc.connect(gain);
-    gain.connect(this.musicGain!);
-
-    osc.start(now);
-    osc.stop(now + duration);
+    oscA.start(startTime);
+    oscB.start(startTime);
+    oscA.stop(startTime + duration + 0.05);
+    oscB.stop(startTime + duration + 0.05);
   }
 
   public stopAmbientMusic() {
@@ -999,9 +1208,8 @@ export class SoundManager {
     const ctx = this.ensureContext();
     this.isRainPlaying = true;
 
-    // Continuous looping rain white noise through warm lowpass filter
     const noise = ctx.createBufferSource();
-    noise.buffer = this.createNoiseBuffer(4.0);
+    noise.buffer = this.getNoiseBuffer(3.0, true);
     noise.loop = true;
 
     const filter = ctx.createBiquadFilter();
@@ -1046,9 +1254,7 @@ export class SoundManager {
     const ctx = this.ensureContext();
     const now = ctx.currentTime;
 
-    // 1. Initial sharp lightning crackle snap
-    const crack = ctx.createBufferSource();
-    crack.buffer = this.createNoiseBuffer(0.25);
+    const crack = this.createNoiseSource(0.25, now, false);
     const crackFilter = ctx.createBiquadFilter();
     crackFilter.type = 'bandpass';
     crackFilter.frequency.setValueAtTime(2400, now);
@@ -1062,7 +1268,6 @@ export class SoundManager {
     crackFilter.connect(crackGain);
     crackGain.connect(this.sfxGain!);
 
-    // 2. Sub-bass ground-shaking thump
     const osc = ctx.createOscillator();
     const oscGain = ctx.createGain();
     osc.type = 'triangle';
@@ -1075,9 +1280,7 @@ export class SoundManager {
     osc.connect(oscGain);
     oscGain.connect(this.sfxGain!);
 
-    // 3. Reverb low noise rumble rolling through the distance
-    const noise = ctx.createBufferSource();
-    noise.buffer = this.createNoiseBuffer(2.6);
+    const noise = this.createNoiseSource(2.6, now, true);
     const filter = ctx.createBiquadFilter();
     filter.type = 'lowpass';
     filter.frequency.setValueAtTime(480, now);
@@ -1091,12 +1294,8 @@ export class SoundManager {
     filter.connect(noiseGain);
     noiseGain.connect(this.sfxGain!);
 
-    crack.start(now);
-    crack.stop(now + 0.25);
     osc.start(now);
     osc.stop(now + 1.8);
-    noise.start(now);
-    noise.stop(now + 2.6);
   }
 
   // Critical hit impact sparks sound
@@ -1504,8 +1703,7 @@ export class SoundManager {
     const ctx = this.ensureContext();
     const now = ctx.currentTime;
 
-    const noise = ctx.createBufferSource();
-    noise.buffer = this.createNoiseBuffer(0.35);
+    const noise = this.createNoiseSource(0.35, now, false);
 
     const filter = ctx.createBiquadFilter();
     filter.type = 'bandpass';
@@ -1519,9 +1717,6 @@ export class SoundManager {
     noise.connect(filter);
     filter.connect(gain);
     gain.connect(this.sfxGain!);
-
-    noise.start(now);
-    noise.stop(now + 0.35);
   }
 
   // Potion drinking rhythmic glug-glug sound
@@ -1549,6 +1744,10 @@ export class SoundManager {
     }
   }
 
+  public playPotionDrink() {
+    this.playDrinkPotion();
+  }
+
   // Potion magic effect activation chime
   public playPotionEffectChime() {
     const ctx = this.ensureContext();
@@ -1572,6 +1771,10 @@ export class SoundManager {
       osc.start(now + offset);
       osc.stop(now + offset + 0.3);
     });
+  }
+
+  public playPotionChime() {
+    this.playPotionEffectChime();
   }
 
   // Blaze fireball shoot
@@ -1630,8 +1833,7 @@ export class SoundManager {
     gain.gain.setValueAtTime(0.5, now);
     gain.gain.exponentialRampToValueAtTime(0.01, now + 0.25);
 
-    const noise = ctx.createBufferSource();
-    noise.buffer = this.createNoiseBuffer(0.18);
+    const noise = this.createNoiseSource(0.18, now, false);
     const filter = ctx.createBiquadFilter();
     filter.type = 'lowpass';
     filter.frequency.setValueAtTime(1600, now);
@@ -1648,8 +1850,6 @@ export class SoundManager {
 
     osc.start(now);
     osc.stop(now + 0.25);
-    noise.start(now);
-    noise.stop(now + 0.18);
   }
 
   public playIronGolemHit() {
@@ -1737,8 +1937,7 @@ export class SoundManager {
     const now = ctx.currentTime;
     const duration = 4.8;
 
-    const noise = ctx.createBufferSource();
-    noise.buffer = this.createNoiseBuffer(duration);
+    const noise = this.createNoiseSource(duration, now, true);
 
     const filter = ctx.createBiquadFilter();
     filter.type = 'bandpass';
@@ -1766,9 +1965,7 @@ export class SoundManager {
     gain.connect(this.ambienceGain || this.masterGain!);
 
     lfo.start(now);
-    noise.start(now);
     lfo.stop(now + duration);
-    noise.stop(now + duration);
   }
 
   // --- Ocean Coast & Water Lapping Ambience ---
@@ -1779,8 +1976,7 @@ export class SoundManager {
     const duration = 3.6;
 
     // Gentle wave swell noise
-    const noise = ctx.createBufferSource();
-    noise.buffer = this.createNoiseBuffer(duration);
+    const noise = this.createNoiseSource(duration, now, true);
 
     const filter = ctx.createBiquadFilter();
     filter.type = 'lowpass';
@@ -1797,9 +1993,6 @@ export class SoundManager {
     noise.connect(filter);
     filter.connect(gain);
     gain.connect(this.ambienceGain || this.masterGain!);
-
-    noise.start(now);
-    noise.stop(now + duration);
 
     // Subtle gentle ripple harmonic resonance
     const osc = ctx.createOscillator();
@@ -1825,8 +2018,7 @@ export class SoundManager {
     const duration = 4.2;
 
     // Rustling foliage noise
-    const noise = ctx.createBufferSource();
-    noise.buffer = this.createNoiseBuffer(duration);
+    const noise = this.createNoiseSource(duration, now, true);
 
     const filter = ctx.createBiquadFilter();
     filter.type = 'bandpass';
@@ -1844,9 +2036,6 @@ export class SoundManager {
     noise.connect(filter);
     filter.connect(gain);
     gain.connect(this.ambienceGain || this.masterGain!);
-
-    noise.start(now);
-    noise.stop(now + duration);
 
     // Delicate synthetic bird chirps
     const playChirp = (delay: number, startFreq: number, peakFreq: number, endFreq: number) => {

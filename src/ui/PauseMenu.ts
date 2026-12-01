@@ -8,8 +8,11 @@ export class PauseMenu {
 
   private pauseMenuEl: HTMLElement;
   private gamemodeBtn: HTMLElement;
+  private saveProgressBtn: HTMLButtonElement | null;
+  private saveQuitBtn: HTMLButtonElement | null;
 
   public onResume?: () => void;
+  public onSaveWorld?: () => Promise<void> | void;
   public onQuitToTitle?: () => void;
 
   constructor(player: Player, sounds: SoundManager) {
@@ -18,6 +21,8 @@ export class PauseMenu {
 
     this.pauseMenuEl = document.getElementById('pause-menu')!;
     this.gamemodeBtn = document.getElementById('switch-gamemode-btn')!;
+    this.saveProgressBtn = document.getElementById('save-progress-btn') as HTMLButtonElement | null;
+    this.saveQuitBtn = document.getElementById('save-quit-btn') as HTMLButtonElement | null;
 
     this.initButtons();
   }
@@ -62,18 +67,46 @@ export class PauseMenu {
       }
     });
 
-    // Save and Quit
-    document.getElementById('save-quit-btn')?.addEventListener('click', () => {
+    // Save Progress (in-session save without quitting)
+    this.saveProgressBtn?.addEventListener('click', async () => {
       this.sounds.playClick();
-      this.close();
-      this.onQuitToTitle?.();
+      if (!this.saveProgressBtn) return;
+      const originalText = this.saveProgressBtn.textContent || 'Save Progress';
+      this.saveProgressBtn.disabled = true;
+      this.saveProgressBtn.textContent = 'Saving...';
+      try {
+        await this.onSaveWorld?.();
+        this.saveProgressBtn.textContent = 'Saved!';
+        setTimeout(() => {
+          if (this.saveProgressBtn) {
+            this.saveProgressBtn.textContent = originalText;
+            this.saveProgressBtn.disabled = false;
+          }
+        }, 900);
+      } catch {
+        this.saveProgressBtn.textContent = originalText;
+        this.saveProgressBtn.disabled = false;
+      }
+    });
+
+    // Save and Quit
+    this.saveQuitBtn?.addEventListener('click', async () => {
+      this.sounds.playClick();
+      if (this.saveQuitBtn) this.saveQuitBtn.disabled = true;
+      try {
+        await this.onSaveWorld?.();
+      } finally {
+        if (this.saveQuitBtn) this.saveQuitBtn.disabled = false;
+        this.close();
+        this.onQuitToTitle?.();
+      }
     });
   }
 
   public open() {
     this.isPaused = true;
     this.player.controls.unlockPointer();
-    this.gamemodeBtn.textContent = `Gamemode: ${this.player.gameMode.toUpperCase()}`;
+    this.gamemodeBtn.textContent = `Gamemode: ${this.player.gameMode === 'creative' ? 'Creative' : 'Survival'}`;
     this.pauseMenuEl.classList.remove('hidden');
   }
 

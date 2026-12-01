@@ -27,6 +27,7 @@ export class BedManager {
   }
 
   private initOverlay() {
+    if (typeof document === 'undefined') return;
     let overlay = document.getElementById('sleep-overlay');
     if (!overlay) {
       overlay = document.createElement('div');
@@ -65,13 +66,16 @@ export class BedManager {
     this.sleepTimer = 0;
     this.bedPosition = pos.clone();
 
-    // Set player spawn to bed
-    this.player.setPosition(pos.x + 0.5, pos.y + 1.0, pos.z + 0.5);
+    // Set player respawn point to bed & place player at bed
+    const respawnPos = new THREE.Vector3(pos.x + 0.5, pos.y + 1.0, pos.z + 0.5);
+    this.player.setRespawnPoint(respawnPos);
+    this.player.setPosition(respawnPos.x, respawnPos.y, respawnPos.z);
 
     if (this.sleepOverlay) {
       this.sleepOverlay.style.opacity = '1';
     }
 
+    this.chat?.addMessage('§fRespawn point set', true);
     this.chat?.addMessage('§eEntering bed... Good night!');
     return true;
   }

@@ -3,11 +3,13 @@ import { World } from '../world/World';
 import { AABB } from './AABB';
 import { Controls } from './Controls';
 import { SoundManager } from '../audio/SoundManager';
-import { Block, SoundGroup, BLOCK_DEFS, ItemId } from '../world/BlockTypes';
+import { Block, SoundGroup, BLOCK_DEFS, ItemId, ITEM_DEFS } from '../world/BlockTypes';
 import { TextureAtlas } from '../textures/TextureAtlas';
 import { FACES } from '../world/Chunk';
-import { Inventory } from '../gameplay/Inventory';
+import { Inventory, ItemStack } from '../gameplay/Inventory';
 import { PlayerModel } from './PlayerModel';
+import type { BoatEntity } from '../entities/BoatEntity';
+import type { MinecartEntity } from '../entities/MinecartEntity';
 
 export enum CameraPerspective {
   FIRST_PERSON = 0,
@@ -15,6 +17,11 @@ export enum CameraPerspective {
   THIRD_PERSON_FRONT = 2,
   THIRD_PERSON_ISOMETRIC = 3
 }
+
+export type MountedVehicle = BoatEntity | MinecartEntity;
+
+export const WORLD_SEA_LEVEL = 48;
+export const WORLD_CHUNK_HEIGHT = 128;
 
 export class Player {
   public camera: THREE.PerspectiveCamera;
@@ -25,7 +32,7 @@ export class Player {
   public perspective: CameraPerspective = CameraPerspective.FIRST_PERSON;
   public playerModel: PlayerModel;
 
-  public position: THREE.Vector3 = new THREE.Vector3(0, 40, 0);
+  public position: THREE.Vector3 = new THREE.Vector3(0, 64, 0);
   public velocity: THREE.Vector3 = new THREE.Vector3(0, 0, 0);
   public yaw: number = 0;
   public pitch: number = 0;
@@ -54,7 +61,14 @@ export class Player {
   public isFlying: boolean = false;
   public isInWater: boolean = false;
   public isHeadUnderwater: boolean = false;
+  public autoStep: boolean = true;
   public gameMode: 'survival' | 'creative' = 'survival';
+
+  // Smooth auto-step visual offset for camera
+  private stepVisualOffset: number = 0;
+
+  // Respawn point set by beds (falls back to safe spawn near 0,0)
+  public respawnPoint: THREE.Vector3 | null = null;
 
   // Death state and callback
   public isDead: boolean = false;
@@ -95,19 +109,26 @@ export class Player {
   private fallDistance: number = 0;
   private highestFallY: number = 0;
 
-  // Bobbing & animation
+  // Bobbing, look-inertia sway, equip pop & swing animation
   private bobTimer: number = 0;
   public swingProgress: number = 0;
   public isSwinging: boolean = false;
+  private swayX: number = 0;
+  private swayY: number = 0;
+  private equipPopProgress: number = 1.0;
 
   // First-person held item 3D mesh
   public handContainer: THREE.Group;
   public heldItemMesh: THREE.Object3D | null = null;
   public handTorchLight: THREE.PointLight;
   public currentHeldItemId: number = 0;
+  private currentHeldEnchanted: boolean = false;
+  private heldExtrudedMat: THREE.MeshStandardMaterial;
+  private heldEnchantedMat: THREE.MeshStandardMaterial;
+  private enchantShimmerTime: number = 0;
 
   // Vehicle mounting (boat, minecart)
-  public mountedVehicle: any = null;
+  public mountedVehicle: MountedVehicle | null = null;
 
   private lavaTimer: number = 0;
 
@@ -128,6 +149,17 @@ export class Player {
     maxAge: number;
     initialScale: number;
   }[] = [];
+
+  // Reusable scratch vectors to avoid per-frame allocations
+  private readonly _moveDir = new THREE.Vector3();
+  private readonly _camForward = new THREE.Vector3();
+  private readonly _camRight = new THREE.Vector3();
+  private readonly _proposedMove = new THREE.Vector3();
+  private readonly _eyeBase = new THREE.Vector3();
+  private readonly _camPos = new THREE.Vector3();
+  private readonly _lookTarget = new THREE.Vector3();
+  private readonly _camDir = new THREE.Vector3();
+  private readonly _camEuler = new THREE.Euler(0, 0, 0, 'YXZ');
 
   constructor(
     camera: THREE.PerspectiveCamera,
@@ -151,6 +183,20 @@ export class Player {
       this.targetFov = this.camera.fov;
     }
 
+    // Shared materials for 1st-person extruded held items
+    this.heldExtrudedMat = new THREE.MeshStandardMaterial({
+      vertexColors: true,
+      roughness: 0.4,
+      metalness: 0.15
+    });
+    this.heldEnchantedMat = new THREE.MeshStandardMaterial({
+      vertexColors: true,
+      roughness: 0.3,
+      metalness: 0.25,
+      emissive: new THREE.Color(0x9b4dff),
+      emissiveIntensity: 0.35
+    });
+
     // Sprint cloud particle group added to scene
     this.sprintParticleGroup = new THREE.Group();
     if (this.world?.scene) {
@@ -172,12 +218,12 @@ export class Player {
     this.playerModel.group.visible = false;
     this.world.scene.add(this.playerModel.group);
 
-    // Register F5 perspective toggling
+    // Register F5 / C perspective toggling
     this.controls.onTogglePerspective = () => {
       this.togglePerspective();
     };
 
-    // Register camera zoom (mouse wheel or -/= keys in isometric mode, or Shift+wheel)
+    // Register camera zoom (mouse wheel or -/= keys in isometric mode)
     this.controls.onZoom = (delta: number) => {
       if (this.perspective === CameraPerspective.THIRD_PERSON_ISOMETRIC) {
         this.targetIsoDistance = THREE.MathUtils.clamp(this.targetIsoDistance + delta * 0.85, 2.5, 16.0);
@@ -204,6 +250,7 @@ export class Player {
   }
 
   public showToast(msg: string) {
+    if (typeof document === 'undefined') return;
     let el = document.getElementById('camera-toast');
     if (!el) {
       el = document.createElement('div');
@@ -219,11 +266,17 @@ export class Player {
     }, 1400);
   }
 
+  public setRespawnPoint(pos: THREE.Vector3) {
+    this.respawnPoint = pos.clone();
+  }
+
   public setPosition(x: number, y: number, z: number) {
     this.position.set(x, y, z);
     this.velocity.set(0, 0, 0);
+    this.stepVisualOffset = 0;
     this.updateAABB();
     this.highestFallY = y;
+    this.fallDistance = 0;
   }
 
   public updateAABB() {
@@ -247,33 +300,33 @@ export class Player {
       return;
     }
 
-    // 1. Mouse rotation (processed immediately at rendering framerate for zero latency)
+    // 1. Mouse rotation & look-inertia sway
     const { dx, dy } = this.controls.consumeMouseLook();
     const sensitivity = 0.0022;
 
+    if (rawDt > 0) {
+      this.swayX = THREE.MathUtils.clamp(this.swayX - dx * 0.00045, -0.04, 0.04);
+      this.swayY = THREE.MathUtils.clamp(this.swayY + dy * 0.00045, -0.04, 0.04);
+    }
+
     if (this.perspective === CameraPerspective.THIRD_PERSON_ISOMETRIC) {
-      // Full 360° Horizontal Orbit around character
       this.isoOrbitYaw -= dx * sensitivity;
-      // Vertical Elevation Tilt: mouse moving up tilts camera up (and looking down), mouse moving down lowers camera towards ground
       this.isoOrbitPitch += dy * sensitivity;
-      // Clamp between -0.35 rad (camera looking up at character from ground) and 1.46 rad (tactical top-down)
       this.isoOrbitPitch = THREE.MathUtils.clamp(this.isoOrbitPitch, -0.35, 1.46);
     } else {
       this.yaw -= dx * sensitivity;
       this.pitch -= dy * sensitivity;
-      // Clamp pitch between -89.5 and +89.5 degrees to avoid gimbal flip
       const maxPitch = (Math.PI / 2) - 0.01;
       this.pitch = Math.max(-maxPitch, Math.min(maxPitch, this.pitch));
 
-      // Enforce YXZ Euler rotation order: yaw (Y) then pitch (X) with 0 roll (Z)
       this.camera.rotation.order = 'YXZ';
       this.camera.rotation.set(this.pitch, this.yaw, 0, 'YXZ');
     }
 
-    // 2. Fixed-timestep physics sub-stepping loop (60 Hz = ~0.0166s per sub-step)
+    // 2. Fixed-timestep physics sub-stepping loop (60 Hz)
     const FIXED_DT = 1 / 60;
     let accumulator = rawDt;
-    let lastMoveDir = new THREE.Vector3();
+    let lastMoveDir = this._moveDir;
     while (accumulator >= FIXED_DT) {
       lastMoveDir = this.physicsStep(FIXED_DT);
       accumulator -= FIXED_DT;
@@ -282,7 +335,7 @@ export class Player {
       lastMoveDir = this.physicsStep(accumulator);
     }
 
-    // 3. Camera Bobbing, Perspectives, and 3D Player Model Rendering
+    // 3. Camera Bobbing, Step Smoothness, Perspectives, and 3D Player Model
     this.updateCamera(rawDt, lastMoveDir);
 
     const dt = rawDt;
@@ -311,7 +364,6 @@ export class Player {
         this.addExhaustion(0.12 * dt);
       }
 
-      // Natural Regeneration: if hunger >= 18 and health < 20, heal 1 HP every 4s
       if (this.hunger >= 18 && this.health < 20) {
         this.regenTimer += dt;
         if (this.regenTimer >= 4.0) {
@@ -323,7 +375,6 @@ export class Player {
         this.regenTimer = 0;
       }
 
-      // Starvation damage: if hunger === 0, damage 1 HP every 4s
       if (this.hunger <= 0) {
         this.starveTimer += dt;
         if (this.starveTimer >= 4.0) {
@@ -335,7 +386,7 @@ export class Player {
       }
     }
 
-    // 5. Update held item animation (swinging)
+    // 5. Update held item animation (swinging, sway, equip pop, enchant shimmer)
     this.updateHeldItem(dt);
 
     // 6. Update active sprint dust cloud particles
@@ -343,7 +394,50 @@ export class Player {
   }
 
   private physicsStep(dt: number): THREE.Vector3 {
-    // 1. Check water state
+    // Handle mounted vehicle state (Boat / Minecart)
+    if (this.mountedVehicle) {
+      if (!this.mountedVehicle.isAlive) {
+        this.mountedVehicle = null;
+      } else {
+        const wantsDismount = this.controls.isKeyDown('ShiftLeft') || this.controls.isKeyDown('ShiftRight');
+        if (wantsDismount) {
+          this.mountedVehicle.dismount();
+          this.isSneaking = false;
+          this.isSprinting = false;
+          this._moveDir.set(0, 0, 0);
+          return this._moveDir;
+        }
+
+        this.mountedVehicle.handleInput(dt, this.controls);
+        this.mountedVehicle.update(dt, this.world);
+
+        if (this.mountedVehicle) {
+          const pPos = this.mountedVehicle.passengerPosition;
+          this.position.copy(pPos);
+          this.velocity.copy(this.mountedVehicle.velocity);
+          this.updateAABB();
+          this.onGround = true;
+          this.isFlying = false;
+          this.isSprinting = false;
+          this.isSneaking = false;
+          this.highestFallY = this.position.y;
+          this.fallDistance = 0;
+        }
+
+        const blockAtEyes = this.world.getBlock(
+          Math.floor(this.position.x),
+          Math.floor(this.position.y + Player.EYE_HEIGHT),
+          Math.floor(this.position.z)
+        );
+        this.isInWater = !!(this.mountedVehicle && 'inWater' in this.mountedVehicle && this.mountedVehicle.inWater);
+        this.isHeadUnderwater = blockAtEyes === Block.WATER;
+
+        this._moveDir.set(0, 0, 0);
+        return this._moveDir;
+      }
+    }
+
+    // 1. Check water & lava state
     const blockAtFeet = this.world.getBlock(
       Math.floor(this.position.x),
       Math.floor(this.position.y + 0.2),
@@ -363,28 +457,33 @@ export class Player {
     this.isHeadUnderwater = blockAtEyes === Block.WATER;
 
     // Underwater visual effect toggle
-    const waterOverlay = document.getElementById('water-overlay');
-    if (waterOverlay) {
-      if (this.isHeadUnderwater) waterOverlay.classList.remove('hidden');
-      else waterOverlay.classList.add('hidden');
+    if (typeof document !== 'undefined') {
+      const waterOverlay = document.getElementById('water-overlay');
+      if (waterOverlay) {
+        if (this.isHeadUnderwater) waterOverlay.classList.remove('hidden');
+        else waterOverlay.classList.add('hidden');
+      }
     }
 
-    // 2. Movement input & speed
-    this.isSprinting = this.controls.isKeyDown('ControlLeft') || (this.controls.isKeyDown('KeyW') && this.isSprinting);
+    // 2. Movement input & sprinting (requires forward input or active horizontal velocity > 0.1)
+    const movingForward = this.controls.isKeyDown('KeyW');
+    const horizSpeedSq = this.velocity.x * this.velocity.x + this.velocity.z * this.velocity.z;
     this.isSneaking = this.controls.isKeyDown('ShiftLeft') || this.controls.isKeyDown('ShiftRight');
+
+    const wantsSprint = this.controls.isKeyDown('ControlLeft') || this.controls.isKeyDown('ControlRight') || this.isSprinting;
+    this.isSprinting = !this.isSneaking && wantsSprint && (movingForward && (this.controls.isKeyDown('ControlLeft') || this.controls.isKeyDown('ControlRight') || horizSpeedSq > 0.01));
 
     let baseSpeed = 4.3; // Walk speed
     if (this.isSprinting) baseSpeed = 5.6;
     if (this.isSneaking) baseSpeed = 1.3;
-    if (this.isInWater) baseSpeed = this.isSprinting ? 3.8 : 2.2; // Fast swim strokes when sprinting in water
+    if (this.isInWater) baseSpeed = this.isSprinting ? 3.8 : 2.2;
     if (this.isFlying) baseSpeed = 11.0;
 
-    // Apply speed potion multiplier
     if (this.potionSpeedMultiplier !== 1.0) {
       baseSpeed *= this.potionSpeedMultiplier;
     }
 
-    // Soul sand sludge slowing
+    // Soul sand & cobweb slowing
     const blockBelowFeet = this.world.getBlock(
       Math.floor(this.position.x),
       Math.floor(this.position.y - 0.1),
@@ -393,27 +492,28 @@ export class Player {
     if (blockBelowFeet === Block.SOUL_SAND && !this.isFlying) {
       baseSpeed *= 0.45;
     }
+    if ((blockAtFeet === Block.COBWEB || blockAtTorso === Block.COBWEB) && !this.isFlying) {
+      baseSpeed *= 0.25;
+    }
 
     // Molten Lava burning damage (immune if Fire Resistance potion active)
-    const inLava = blockAtFeet === Block.LAVA || blockAtEyes === Block.LAVA;
+    const inLava = blockAtFeet === Block.LAVA || blockAtTorso === Block.LAVA || blockAtEyes === Block.LAVA;
     if (inLava && this.gameMode === 'survival' && !this.hasFireResistance) {
       this.lavaTimer += dt;
       if (this.lavaTimer >= 0.5) {
         this.lavaTimer = 0;
-        this.takeDamage(4); // 2 hearts burning
+        this.takeDamage(4);
       }
     } else {
       this.lavaTimer = 0;
     }
 
-    // Movement direction vectors
-    const moveDir = new THREE.Vector3();
+    // Movement direction vectors (allocation-free)
+    const moveDir = this._moveDir.set(0, 0, 0);
 
     if (this.perspective === CameraPerspective.THIRD_PERSON_ISOMETRIC) {
-      // True 360° Camera-Relative Directional Movement
-      // Forward/Right vectors on the horizontal ground plane relative to camera orbital view
-      const camForward = new THREE.Vector3(-Math.sin(this.isoOrbitYaw), 0, -Math.cos(this.isoOrbitYaw)).normalize();
-      const camRight = new THREE.Vector3(Math.cos(this.isoOrbitYaw), 0, -Math.sin(this.isoOrbitYaw)).normalize();
+      const camForward = this._camForward.set(-Math.sin(this.isoOrbitYaw), 0, -Math.cos(this.isoOrbitYaw)).normalize();
+      const camRight = this._camRight.set(Math.cos(this.isoOrbitYaw), 0, -Math.sin(this.isoOrbitYaw)).normalize();
 
       if (this.controls.isKeyDown('KeyW')) moveDir.add(camForward);
       if (this.controls.isKeyDown('KeyS')) moveDir.sub(camForward);
@@ -422,7 +522,6 @@ export class Player {
 
       if (moveDir.lengthSq() > 0) {
         moveDir.normalize();
-        // Steve smoothly faces the exact 360° direction of movement
         const targetFacing = Math.atan2(-moveDir.x, -moveDir.z);
         let diff = targetFacing - this.modelFacingYaw;
         while (diff < -Math.PI) diff += Math.PI * 2;
@@ -431,9 +530,8 @@ export class Player {
         this.yaw = this.modelFacingYaw;
       }
     } else {
-      // First Person & Standard 3rd Person: Forward is based on player yaw
-      const forward = new THREE.Vector3(-Math.sin(this.yaw), 0, -Math.cos(this.yaw)).normalize();
-      const right = new THREE.Vector3(Math.cos(this.yaw), 0, -Math.sin(this.yaw)).normalize();
+      const forward = this._camForward.set(-Math.sin(this.yaw), 0, -Math.cos(this.yaw)).normalize();
+      const right = this._camRight.set(Math.cos(this.yaw), 0, -Math.sin(this.yaw)).normalize();
 
       if (this.controls.isKeyDown('KeyW')) moveDir.add(forward);
       if (this.controls.isKeyDown('KeyS')) moveDir.sub(forward);
@@ -456,22 +554,20 @@ export class Player {
       if (this.isSneaking) this.velocity.y = -baseSpeed * 0.8;
 
       this.position.x += this.velocity.x * dt;
-      this.position.y += this.velocity.y * dt;
+      this.position.y = Math.max(-2, Math.min(WORLD_CHUNK_HEIGHT + 32, this.position.y + this.velocity.y * dt));
       this.position.z += this.velocity.z * dt;
       this.updateAABB();
       this.highestFallY = this.position.y;
+      this.fallDistance = 0;
     } else {
-      // Standard physics: acceleration & friction
       const accel = this.onGround ? 12.0 : 3.0;
       this.velocity.x = THREE.MathUtils.lerp(this.velocity.x, moveDir.x * baseSpeed, accel * dt);
       this.velocity.z = THREE.MathUtils.lerp(this.velocity.z, moveDir.z * baseSpeed, accel * dt);
 
-      // Swimming or Gravity
       if (this.isInWater) {
-        // Cushion fall immediately upon entering water - cancels fall damage!
         this.highestFallY = this.position.y;
+        this.fallDistance = 0;
 
-        // Fluid current flow push from water streams and waterfalls
         if (this.world.fluidSimulator) {
           const flow = this.world.fluidSimulator.getFlowVector(
             this.position.x,
@@ -488,23 +584,20 @@ export class Player {
           }
         }
 
-        // Water vertical swimming & buoyancy
         if (this.controls.isKeyDown('Space')) {
-          this.velocity.y = 3.4; // Swim up
+          this.velocity.y = 3.4;
         } else if (this.isSneaking) {
-          this.velocity.y = -3.2; // Dive down
+          this.velocity.y = -3.2;
         } else {
-          // Gentle neutral settling in water (doesn't plummet like a stone)
           this.velocity.y = Math.max(-1.5, this.velocity.y - 4.5 * dt);
         }
 
-        // Viscous horizontal water drag
         this.velocity.x = THREE.MathUtils.lerp(this.velocity.x, moveDir.x * baseSpeed, 6.0 * dt);
         this.velocity.z = THREE.MathUtils.lerp(this.velocity.z, moveDir.z * baseSpeed, 6.0 * dt);
       } else if (inLava) {
         this.highestFallY = this.position.y;
+        this.fallDistance = 0;
 
-        // Fluid current flow push in molten lava (viscous, slower)
         if (this.world.fluidSimulator) {
           const flow = this.world.fluidSimulator.getFlowVector(
             this.position.x,
@@ -532,79 +625,44 @@ export class Player {
         this.velocity.x = THREE.MathUtils.lerp(this.velocity.x, moveDir.x * baseSpeed * 0.4, 8.0 * dt);
         this.velocity.z = THREE.MathUtils.lerp(this.velocity.z, moveDir.z * baseSpeed * 0.4, 8.0 * dt);
       } else {
-        // Normal Gravity
         this.velocity.y -= 28.0 * dt;
 
-        // Jump
         if (this.onGround && this.controls.isKeyDown('Space')) {
           this.velocity.y = 8.6;
           this.onGround = false;
         }
       }
 
-      // Track fall distance
       if (this.velocity.y < 0 && !this.isInWater && !inLava) {
         if (this.position.y > this.highestFallY) {
           this.highestFallY = this.position.y;
         }
+        this.fallDistance = Math.max(0, this.highestFallY - this.position.y);
       }
 
-      // Resolve AABB Collisions
-      const proposedMove = this.velocity.clone().multiplyScalar(dt);
-
-      // Ledge-sneaking fall protection: clamp proposed horizontal movement to prevent falling off ledges into 1+ block drops
-      if (this.isSneaking && this.onGround && !this.isFlying && !this.isInWater && !inLava) {
-        const step = 0.01;
-        // Check X movement
-        while (proposedMove.x !== 0 && !AABB.hasBlockBelow(this.aabb, proposedMove.x, 0, this.world)) {
-          if (proposedMove.x < step && proposedMove.x >= -step) {
-            proposedMove.x = 0;
-            this.velocity.x = 0;
-          } else if (proposedMove.x > 0) {
-            proposedMove.x -= step;
-          } else {
-            proposedMove.x += step;
-          }
-        }
-        // Check Z movement
-        while (proposedMove.z !== 0 && !AABB.hasBlockBelow(this.aabb, 0, proposedMove.z, this.world)) {
-          if (proposedMove.z < step && proposedMove.z >= -step) {
-            proposedMove.z = 0;
-            this.velocity.z = 0;
-          } else if (proposedMove.z > 0) {
-            proposedMove.z -= step;
-          } else {
-            proposedMove.z += step;
-          }
-        }
-        // Check diagonal movement
-        while (proposedMove.x !== 0 && proposedMove.z !== 0 && !AABB.hasBlockBelow(this.aabb, proposedMove.x, proposedMove.z, this.world)) {
-          if (proposedMove.x < step && proposedMove.x >= -step) {
-            proposedMove.x = 0;
-            this.velocity.x = 0;
-          } else if (proposedMove.x > 0) {
-            proposedMove.x -= step;
-          } else {
-            proposedMove.x += step;
-          }
-          if (proposedMove.z < step && proposedMove.z >= -step) {
-            proposedMove.z = 0;
-            this.velocity.z = 0;
-          } else if (proposedMove.z > 0) {
-            proposedMove.z -= step;
-          } else {
-            proposedMove.z += step;
-          }
-        }
-      }
+      // Resolve AABB Collisions (with single-pass sneak clamping & optional smooth auto-step)
+      this._proposedMove.copy(this.velocity).multiplyScalar(dt);
+      const canSneakClamp = this.isSneaking && this.onGround && !this.isInWater && !inLava;
+      const stepHeight = this.autoStep && !this.isInWater && !inLava ? 1.05 : 0;
 
       const col = AABB.moveAndCollide(
         this.aabb,
-        proposedMove,
+        this._proposedMove,
         this.world,
-        this.isSneaking,
-        this.onGround
+        canSneakClamp,
+        this.onGround,
+        stepHeight
       );
+
+      // Zero horizontal velocity if clamped by sneaking ledge or wall
+      if (canSneakClamp) {
+        if (this._proposedMove.x !== 0 && col.resolvedVel.x === 0) this.velocity.x = 0;
+        if (this._proposedMove.z !== 0 && col.resolvedVel.z === 0) this.velocity.z = 0;
+      }
+
+      if (col.steppedUp && col.stepDeltaY > 0) {
+        this.stepVisualOffset -= col.stepDeltaY;
+      }
 
       // Apply resolved position
       this.position.set(
@@ -627,6 +685,7 @@ export class Player {
           }
         }
         this.highestFallY = this.position.y;
+        this.fallDistance = 0;
         this.velocity.y = 0;
       }
 
@@ -645,7 +704,7 @@ export class Player {
 
       // Footstep sound triggering
       if (this.onGround && moveDir.lengthSq() > 0) {
-        const distMoved = Math.sqrt(proposedMove.x * proposedMove.x + proposedMove.z * proposedMove.z);
+        const distMoved = Math.sqrt(col.resolvedVel.x * col.resolvedVel.x + col.resolvedVel.z * col.resolvedVel.z);
         this.stepDistance += distMoved;
         const stepInterval = this.isSprinting ? 1.8 : 2.4;
         if (this.stepDistance > stepInterval) {
@@ -655,7 +714,7 @@ export class Player {
             Math.floor(this.position.y - 0.5),
             Math.floor(this.position.z)
           );
-          const soundType: SoundGroup = BLOCK_DEFS[blockUnder]?.soundType || 'grass';
+          const soundType: SoundGroup = BLOCK_DEFS[blockUnder]?.soundType ?? 'grass';
           this.sounds.playFootstep(soundType);
         }
       }
@@ -665,8 +724,16 @@ export class Player {
   }
 
   private updateCamera(dt: number, moveDir: THREE.Vector3) {
-    // Smoothly lerp camera FOV (+8 degrees) while sprinting
-    this.targetFov = (this.isSprinting && (moveDir.lengthSq() > 0.01 || this.controls.isKeyDown('KeyW')))
+    // Smoothly decay auto-step visual offset back to 0 so climbing 1-block hills feels silky-smooth
+    if (Math.abs(this.stepVisualOffset) > 0.001) {
+      this.stepVisualOffset = THREE.MathUtils.lerp(this.stepVisualOffset, 0, Math.min(1.0, 18.0 * dt));
+    } else {
+      this.stepVisualOffset = 0;
+    }
+
+    // Smoothly lerp camera FOV (+8 degrees) while sprinting forward
+    const activeForward = moveDir.lengthSq() > 0.01 || this.controls.isKeyDown('KeyW');
+    this.targetFov = (this.isSprinting && activeForward)
       ? this.baseFov + 8
       : this.baseFov;
 
@@ -679,9 +746,9 @@ export class Player {
     let bobY = 0;
     let bobLateral = 0;
 
-    const right = new THREE.Vector3(Math.cos(this.yaw), 0, -Math.sin(this.yaw)).normalize();
+    const right = this._camRight.set(Math.cos(this.yaw), 0, -Math.sin(this.yaw)).normalize();
 
-    if (this.onGround && moveDir.lengthSq() > 0 && !this.isFlying) {
+    if (this.onGround && moveDir.lengthSq() > 0 && !this.isFlying && !this.mountedVehicle) {
       const bobFreq = this.isSprinting ? 14 : 10;
       this.bobTimer += dt * bobFreq;
       bobY = Math.sin(this.bobTimer) * 0.04;
@@ -690,14 +757,14 @@ export class Player {
       this.bobTimer = 0;
     }
 
-    const eyeBase = this.position.clone();
-    eyeBase.y += eyeOffset;
+    const eyeBase = this._eyeBase.copy(this.position);
+    eyeBase.y += eyeOffset + this.stepVisualOffset;
 
     if (this.perspective === CameraPerspective.FIRST_PERSON) {
       this.handContainer.visible = true;
       this.playerModel.group.visible = false;
 
-      const camPos = eyeBase.clone();
+      const camPos = this._camPos.copy(eyeBase);
       camPos.y += bobY;
       camPos.addScaledVector(right, bobLateral);
       this.camera.position.copy(camPos);
@@ -707,31 +774,29 @@ export class Player {
       this.handContainer.visible = false;
       this.playerModel.group.visible = true;
 
-      // Authentic trailing camera along pitch and yaw
-      const backDir = new THREE.Vector3(0, 0, 1).applyEuler(new THREE.Euler(this.pitch, this.yaw, 0, 'YXZ'));
+      this._camEuler.set(this.pitch, this.yaw, 0, 'YXZ');
+      const backDir = this._camDir.set(0, 0, 1).applyEuler(this._camEuler);
       const targetDist = 3.5;
 
-      // Smooth camera occlusion raycast
       let desiredDist = targetDist;
       const hit = this.world.raycast(eyeBase, backDir, targetDist + 0.3);
       if (hit.hit) {
         desiredDist = Math.max(0.6, hit.distance - 0.25);
       }
 
-      // Spring-arm distance damping: fast pull-in on collision, smooth push-out
       const lerpSpeed = desiredDist < this.currentBackCamDist ? 22.0 : 8.0;
       this.currentBackCamDist = THREE.MathUtils.lerp(this.currentBackCamDist, desiredDist, Math.min(1.0, lerpSpeed * dt));
 
-      const camPos = eyeBase.clone().addScaledVector(backDir, this.currentBackCamDist);
+      const camPos = this._camPos.copy(eyeBase).addScaledVector(backDir, this.currentBackCamDist);
       this.camera.position.copy(camPos);
       this.camera.rotation.order = 'YXZ';
       this.camera.rotation.set(this.pitch, this.yaw, 0, 'YXZ');
     } else if (this.perspective === CameraPerspective.THIRD_PERSON_FRONT) {
-      // THIRD_PERSON_FRONT: Selfie camera in front facing player
       this.handContainer.visible = false;
       this.playerModel.group.visible = true;
 
-      const frontDir = new THREE.Vector3(0, 0, -1).applyEuler(new THREE.Euler(-this.pitch, this.yaw, 0, 'YXZ'));
+      this._camEuler.set(-this.pitch, this.yaw, 0, 'YXZ');
+      const frontDir = this._camDir.set(0, 0, -1).applyEuler(this._camEuler);
       const targetDist = 3.0;
 
       let desiredDist = targetDist;
@@ -743,25 +808,23 @@ export class Player {
       const lerpSpeed = desiredDist < this.currentFrontCamDist ? 22.0 : 8.0;
       this.currentFrontCamDist = THREE.MathUtils.lerp(this.currentFrontCamDist, desiredDist, Math.min(1.0, lerpSpeed * dt));
 
-      const camPos = eyeBase.clone().addScaledVector(frontDir, this.currentFrontCamDist);
+      const camPos = this._camPos.copy(eyeBase).addScaledVector(frontDir, this.currentFrontCamDist);
       this.camera.position.copy(camPos);
-      this.camera.lookAt(eyeBase.clone().add(new THREE.Vector3(0, -0.1, 0)));
+      this._lookTarget.copy(eyeBase);
+      this._lookTarget.y -= 0.1;
+      this.camera.lookAt(this._lookTarget);
     } else {
-      // THIRD_PERSON_ISOMETRIC: True 360° 3D Orbital & Vertical Camera Control
       this.handContainer.visible = false;
       this.playerModel.group.visible = true;
 
-      // Smooth zoom distance lerp toward targetIsoDistance
       this.isoDistance = THREE.MathUtils.lerp(this.isoDistance, this.targetIsoDistance, Math.min(1.0, 10.0 * dt));
 
-      // Full 360° horizontal (yaw) and vertical (pitch) orbital spherical coordinates
       const cosP = Math.cos(this.isoOrbitPitch);
       const sinP = Math.sin(this.isoOrbitPitch);
       const sinY = Math.sin(this.isoOrbitYaw);
       const cosY = Math.cos(this.isoOrbitYaw);
 
-      // Spherical direction vector pointing from player to camera position
-      const orbitDir = new THREE.Vector3(
+      const orbitDir = this._camDir.set(
         sinY * cosP,
         sinP,
         cosY * cosP
@@ -769,16 +832,16 @@ export class Player {
 
       let targetDist = this.isoDistance;
 
-      // Smooth collision detection raycast so camera avoids clipping into terrain / blocks
       const hit = this.world.raycast(eyeBase, orbitDir, targetDist + 0.3);
       if (hit.hit) {
         targetDist = Math.max(1.5, hit.distance - 0.3);
       }
 
-      const camPos = eyeBase.clone().addScaledVector(orbitDir, targetDist);
+      const camPos = this._camPos.copy(eyeBase).addScaledVector(orbitDir, targetDist);
       this.camera.position.copy(camPos);
-      // Focus target at chest height for balanced isometric framing
-      this.camera.lookAt(eyeBase.clone().add(new THREE.Vector3(0, -0.2, 0)));
+      this._lookTarget.copy(eyeBase);
+      this._lookTarget.y -= 0.2;
+      this.camera.lookAt(this._lookTarget);
     }
 
     // Update 3D player model when in third-person
@@ -786,20 +849,13 @@ export class Player {
       this.playerModel.group.position.copy(this.position);
       this.playerModel.group.rotation.y = this.modelFacingYaw;
 
-      // Calculate relative head yaw (angle between player's look target and body orientation)
       let headYaw = 0;
       if (this.perspective === CameraPerspective.THIRD_PERSON_BACK) {
         headYaw = this.yaw - this.modelFacingYaw;
-      } else if (this.perspective === CameraPerspective.THIRD_PERSON_FRONT) {
-        headYaw = 0;
-      } else {
-        // In isometric mode, Steve looks in his forward movement direction or toward camera
-        headYaw = 0;
       }
 
-      // In isometric view, Steve can look up and down according to the camera orbital pitch
-      const headPitch = this.perspective === CameraPerspective.THIRD_PERSON_ISOMETRIC 
-        ? -this.isoOrbitPitch * 0.75 
+      const headPitch = this.perspective === CameraPerspective.THIRD_PERSON_ISOMETRIC
+        ? -this.isoOrbitPitch * 0.75
         : this.pitch;
 
       this.playerModel.update(
@@ -862,23 +918,89 @@ export class Player {
     return false;
   }
 
-  // Damage handling & visual hurt flash with armor damage reduction
+  // Check if an ItemStack has enchantments (supports both array format and legacy flags)
+  private isStackEnchanted(stack: ItemStack | null | undefined): boolean {
+    if (!stack) return false;
+    const s = stack as ItemStack & { enchantments?: { type: string; level: number }[]; enchanted?: boolean; enchantment?: string };
+    return Boolean((s.enchantments && s.enchantments.length > 0) || s.enchanted || s.enchantment);
+  }
+
+  // Read total protection enchantment level across equipped armor
+  private getArmorProtectionLevel(): number {
+    if (!this.inventory) return 0;
+    let totalProt = 0;
+    for (let i = 0; i < 4; i++) {
+      const piece = this.inventory.getArmorSlot(i) as (ItemStack & { enchantments?: { type: string; level: number }[]; enchantment?: string }) | null;
+      if (!piece) continue;
+      if (piece.enchantments) {
+        for (const ench of piece.enchantments) {
+          if (ench.type === 'protection') totalProt += ench.level;
+        }
+      } else if (piece.enchantment && piece.enchantment.startsWith('Protection')) {
+        if (piece.enchantment.includes('III')) totalProt += 3;
+        else if (piece.enchantment.includes('II')) totalProt += 2;
+        else totalProt += 1;
+      }
+    }
+    return totalProt;
+  }
+
+  // Check whether armor piece survives durability damage via Unbreaking enchantment
+  private damageArmorWithUnbreaking() {
+    if (!this.inventory) return;
+    let changed = false;
+    for (let i = 0; i < 4; i++) {
+      const piece = this.inventory.getArmorSlot(i) as (ItemStack & { enchantments?: { type: string; level: number }[]; enchantment?: string }) | null;
+      if (!piece || piece.durability === undefined) continue;
+
+      let unbreakingLvl = 0;
+      if (piece.enchantments) {
+        for (const ench of piece.enchantments) {
+          if (ench.type === 'unbreaking') unbreakingLvl = Math.max(unbreakingLvl, ench.level);
+        }
+      } else if (piece.enchantment && piece.enchantment.startsWith('Unbreaking')) {
+        if (piece.enchantment.includes('III')) unbreakingLvl = 3;
+        else if (piece.enchantment.includes('II')) unbreakingLvl = 2;
+        else unbreakingLvl = 1;
+      }
+
+      // Vanilla armor Unbreaking formula: (60 + 40 / (level + 1))% chance to consume durability
+      const consumeChance = unbreakingLvl > 0 ? (0.6 + 0.4 / (unbreakingLvl + 1)) : 1.0;
+      if (Math.random() <= consumeChance) {
+        piece.durability -= 1;
+        changed = true;
+        if (piece.durability <= 0) {
+          this.inventory.setArmorSlot(i, null);
+        }
+      }
+    }
+    if (changed) {
+      this.inventory.onChange?.();
+    }
+  }
+
+  // Damage handling & visual hurt flash with armor + Protection enchantment reduction
   public takeDamage(amount: number) {
     if (this.gameMode === 'creative') return;
 
     const defense = this.inventory?.getArmorDefense() || 0;
-    // Vanilla Minecraft armor absorption: 4% per defense point
-    const reduction = Math.min(20, defense) * 0.04;
-    const finalDamage = Math.max(0.5, amount * (1 - reduction));
+    const armorReduction = Math.min(20, defense) * 0.04;
+    const protLevel = this.getArmorProtectionLevel();
+    const protReduction = Math.min(0.64, protLevel * 0.04);
+
+    let finalDamage = amount * (1 - armorReduction) * (1 - protReduction);
+    finalDamage = Math.max(0.5, finalDamage);
 
     this.health = Math.max(0, this.health - finalDamage);
-    this.inventory?.damageArmor(1);
+    this.damageArmorWithUnbreaking();
     this.sounds.playHurt();
 
-    const hurtOverlay = document.getElementById('hurt-overlay');
-    if (hurtOverlay) {
-      hurtOverlay.classList.add('flash');
-      setTimeout(() => hurtOverlay.classList.remove('flash'), 180);
+    if (typeof document !== 'undefined') {
+      const hurtOverlay = document.getElementById('hurt-overlay');
+      if (hurtOverlay) {
+        hurtOverlay.classList.add('flash');
+        setTimeout(() => hurtOverlay.classList.remove('flash'), 180);
+      }
     }
 
     if (this.health <= 0) {
@@ -905,15 +1027,30 @@ export class Player {
     }
   }
 
-  // Respawn safely
+  // Respawn safely at Bed respawnPoint if valid, otherwise safe world spawn near (0, 0)
   public respawn() {
     this.isDead = false;
     this.deathRoll = 0;
     this.health = this.maxHealth;
     this.hunger = 20;
+    this.saturation = 5.0;
+    this.exhaustion = 0;
     this.air = this.maxAir;
     this.camera.rotation.order = 'YXZ';
     this.camera.rotation.set(this.pitch, this.yaw, 0, 'YXZ');
+
+    if (this.respawnPoint) {
+      const rx = Math.floor(this.respawnPoint.x);
+      const ry = Math.floor(this.respawnPoint.y);
+      const rz = Math.floor(this.respawnPoint.z);
+      const bedBlock = this.world.getBlock(rx, ry, rz);
+      const bedBelow = this.world.getBlock(rx, ry - 1, rz);
+      if (bedBlock === Block.BED || bedBelow === Block.BED || BLOCK_DEFS[bedBelow]?.solid) {
+        this.setPosition(this.respawnPoint.x, this.respawnPoint.y, this.respawnPoint.z);
+        return;
+      }
+    }
+
     const safeLoc = this.world.getSafeSpawnLocation(0, 0);
     this.setPosition(safeLoc.x + 0.5, safeLoc.y + 1, safeLoc.z + 0.5);
   }
@@ -978,96 +1115,54 @@ export class Player {
     return geo;
   }
 
-  // Helper to create detailed 3D tools (Swords, Pickaxes, Axes, Shovels)
-  private createHeldToolObject(itemId: number): THREE.Object3D {
-    const group = new THREE.Group();
-
-    // Material colors
-    let matColor = 0x866043;
-    let isDiamond = false;
-    let isIron = false;
-
-    if (itemId === ItemId.DIAMOND_SWORD || itemId === ItemId.DIAMOND_PICKAXE || itemId === ItemId.DIAMOND_AXE || itemId === ItemId.DIAMOND_SHOVEL) {
-      matColor = 0x38f5f8;
-      isDiamond = true;
-    } else if (itemId === ItemId.IRON_SWORD || itemId === ItemId.IRON_PICKAXE || itemId === ItemId.IRON_AXE || itemId === ItemId.IRON_SHOVEL) {
-      matColor = 0xe8e8e8;
-      isIron = true;
-    } else if (itemId === ItemId.STONE_SWORD || itemId === ItemId.STONE_PICKAXE || itemId === ItemId.STONE_AXE || itemId === ItemId.STONE_SHOVEL) {
-      matColor = 0x7a7a7a;
-    }
-
-    // 1. Stick Handle
-    const handleGeo = new THREE.BoxGeometry(0.024, 0.32, 0.024);
-    const handleMat = new THREE.MeshLambertMaterial({ color: 0x5c4028 });
-    const handle = new THREE.Mesh(handleGeo, handleMat);
-    handle.position.y = -0.04;
-    group.add(handle);
-
-    const headMat = new THREE.MeshStandardMaterial({
-      color: matColor,
-      emissive: isDiamond ? 0x0a3c3c : 0x000000,
-      emissiveIntensity: isDiamond ? 0.6 : 0,
-      roughness: isIron ? 0.25 : 0.6,
-      metalness: isIron ? 0.75 : 0.1
+  private disposeHeldMesh() {
+    if (!this.heldItemMesh) return;
+    this.handContainer.remove(this.heldItemMesh);
+    const sharedMats = new Set<THREE.Material>([
+      this.world.terrainMaterial,
+      this.heldExtrudedMat,
+      this.heldEnchantedMat
+    ]);
+    this.heldItemMesh.traverse((child) => {
+      if ((child as THREE.Mesh).isMesh) {
+        const mesh = child as THREE.Mesh;
+        mesh.geometry?.dispose();
+        if (Array.isArray(mesh.material)) {
+          for (const m of mesh.material) {
+            if (!sharedMats.has(m)) m.dispose();
+          }
+        } else if (mesh.material && !sharedMats.has(mesh.material)) {
+          mesh.material.dispose();
+        }
+      }
     });
-
-    // 2. Head based on tool category
-    if (itemId === ItemId.WOODEN_SWORD || itemId === ItemId.STONE_SWORD || itemId === ItemId.IRON_SWORD || itemId === ItemId.DIAMOND_SWORD) {
-      // Sword crossguard
-      const guardGeo = new THREE.BoxGeometry(0.13, 0.024, 0.035);
-      const guardMat = new THREE.MeshLambertMaterial({ color: 0x3a3a3a });
-      const guard = new THREE.Mesh(guardGeo, guardMat);
-      guard.position.y = 0.03;
-      group.add(guard);
-
-      // Sword blade
-      const bladeGeo = new THREE.BoxGeometry(0.045, 0.34, 0.016);
-      const blade = new THREE.Mesh(bladeGeo, headMat);
-      blade.position.y = 0.21;
-      group.add(blade);
-    } else if (itemId === ItemId.WOODEN_PICKAXE || itemId === ItemId.STONE_PICKAXE || itemId === ItemId.IRON_PICKAXE || itemId === ItemId.DIAMOND_PICKAXE) {
-      // Pickaxe arched cross head
-      const pickHeadGeo = new THREE.BoxGeometry(0.20, 0.038, 0.032);
-      const pickHead = new THREE.Mesh(pickHeadGeo, headMat);
-      pickHead.position.y = 0.13;
-      group.add(pickHead);
-    } else if (itemId === ItemId.WOODEN_AXE || itemId === ItemId.STONE_AXE || itemId === ItemId.IRON_AXE || itemId === ItemId.DIAMOND_AXE) {
-      // Axe wedge blade
-      const axeHeadGeo = new THREE.BoxGeometry(0.09, 0.12, 0.032);
-      const axeHead = new THREE.Mesh(axeHeadGeo, headMat);
-      axeHead.position.set(0.045, 0.10, 0);
-      group.add(axeHead);
-    } else if (itemId === ItemId.WOODEN_SHOVEL || itemId === ItemId.STONE_SHOVEL || itemId === ItemId.IRON_SHOVEL || itemId === ItemId.DIAMOND_SHOVEL) {
-      // Shovel blade
-      const shovelHeadGeo = new THREE.BoxGeometry(0.075, 0.10, 0.02);
-      const shovelHead = new THREE.Mesh(shovelHeadGeo, headMat);
-      shovelHead.position.y = 0.14;
-      group.add(shovelHead);
-    }
-
-    group.position.set(0.04, 0.02, 0.04);
-    group.rotation.set(Math.PI / 4, 0, -Math.PI / 8);
-    return group;
+    this.heldItemMesh = null;
   }
 
   // Set the currently held item (changes the 3D model in hand)
-  public setHeldItem(itemId: number) {
-    if (this.currentHeldItemId === itemId && this.heldItemMesh) return;
-    this.currentHeldItemId = itemId;
+  public setHeldItem(itemId: number, heldStack?: ItemStack | null) {
+    const stack = heldStack !== undefined ? heldStack : this.inventory?.getSelectedItem();
+    const isEnchanted = this.isStackEnchanted(stack);
 
-    // Remove old mesh
-    if (this.heldItemMesh) {
-      this.handContainer.remove(this.heldItemMesh);
-      if (this.heldItemMesh instanceof THREE.Mesh) {
-        this.heldItemMesh.geometry.dispose();
-      }
-      this.heldItemMesh = null;
+    if (this.currentHeldItemId === itemId && this.currentHeldEnchanted === isEnchanted && this.heldItemMesh) {
+      return;
     }
 
-    // Toggle dynamic hand-held lighting (Torch, Glowstone, Sea Lantern, Lava Bucket)
+    const itemChanged = this.currentHeldItemId !== itemId;
+    this.currentHeldItemId = itemId;
+    this.currentHeldEnchanted = isEnchanted;
+
+    // Trigger crisp equip-pop animation when switching items
+    if (itemChanged) {
+      this.equipPopProgress = 0;
+    }
+
+    // Properly dispose old mesh geometries & non-shared materials
+    this.disposeHeldMesh();
+
+    // Toggle dynamic hand-held lighting (Torch, Glowstone, Sea Lantern, Lava, Campfire, Lantern)
     if (this.handTorchLight) {
-      if (itemId === Block.TORCH) {
+      if (itemId === Block.TORCH || itemId === Block.LANTERN || itemId === Block.CAMPFIRE) {
         this.handTorchLight.color.setHex(0xffaa44);
         this.handTorchLight.intensity = 1.8;
         this.handTorchLight.distance = 18;
@@ -1082,7 +1177,7 @@ export class Player {
         this.handTorchLight.intensity = 2.0;
         this.handTorchLight.distance = 20;
         this.handTorchLight.visible = true;
-      } else if (itemId === Block.LAVA) {
+      } else if (itemId === Block.LAVA || itemId === ItemId.LAVA_BUCKET) {
         this.handTorchLight.color.setHex(0xff5511);
         this.handTorchLight.intensity = 2.2;
         this.handTorchLight.distance = 18;
@@ -1140,102 +1235,28 @@ export class Player {
       return;
     }
 
-    // Tools & weapons
-    const isTool = (itemId >= ItemId.WOODEN_PICKAXE && itemId <= ItemId.DIAMOND_SHOVEL) || itemId === ItemId.STICK;
-    if (isTool) {
-      this.heldItemMesh = this.createHeldToolObject(itemId);
-      this.handContainer.add(this.heldItemMesh);
-      return;
-    }
+    // 3D Pixel-Extruded Non-Block Items (Tools, Swords, Bows, Potions, Buckets, Food, Gems, Armor, Boats, Minecarts)
+    const extrudedGeo = this.atlas.buildExtrudedItemGeometry(itemId);
+    if (extrudedGeo) {
+      const mat = isEnchanted ? this.heldEnchantedMat : this.heldExtrudedMat;
+      const mesh = new THREE.Mesh(extrudedGeo, mat);
+      const def = ITEM_DEFS[itemId];
 
-    // Food & Gem items
-    if (itemId === ItemId.APPLE) {
-      const appleGroup = new THREE.Group();
-      const fruit = new THREE.Mesh(new THREE.BoxGeometry(0.13, 0.13, 0.13), new THREE.MeshLambertMaterial({ color: 0xdc143c }));
-      const stem = new THREE.Mesh(new THREE.BoxGeometry(0.02, 0.05, 0.02), new THREE.MeshLambertMaterial({ color: 0x448822 }));
-      stem.position.y = 0.08;
-      appleGroup.add(fruit);
-      appleGroup.add(stem);
-      appleGroup.rotation.set(Math.PI / 6, Math.PI / 4, 0);
-      this.heldItemMesh = appleGroup;
-      this.handContainer.add(this.heldItemMesh);
-      return;
-    }
+      if (itemId === ItemId.BOW) {
+        mesh.scale.setScalar(0.46);
+        mesh.position.set(-0.02, 0.03, 0.0);
+        mesh.rotation.set(-0.15, -Math.PI / 5.0, 0.12);
+      } else if (def?.toolType) {
+        mesh.scale.setScalar(0.46);
+        mesh.position.set(0.01, 0.05, 0.02);
+        mesh.rotation.set(-0.22, -Math.PI / 5.5, 0.14);
+      } else {
+        mesh.scale.setScalar(0.36);
+        mesh.position.set(0.0, 0.03, 0.02);
+        mesh.rotation.set(-0.12, -Math.PI / 6.0, 0.08);
+      }
 
-    if (itemId === ItemId.BREAD) {
-      const bread = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.09, 0.11), new THREE.MeshLambertMaterial({ color: 0xc4823f }));
-      bread.rotation.set(Math.PI / 6, Math.PI / 4, 0);
-      this.heldItemMesh = bread;
-      this.handContainer.add(this.heldItemMesh);
-      return;
-    }
-
-    if (itemId === ItemId.DIAMOND || itemId === ItemId.EMERALD) {
-      const gemCol = itemId === ItemId.DIAMOND ? 0x44f0f0 : 0x22ee66;
-      const gem = new THREE.Mesh(
-        new THREE.BoxGeometry(0.12, 0.14, 0.12),
-        new THREE.MeshStandardMaterial({
-          color: gemCol,
-          emissive: gemCol,
-          emissiveIntensity: 0.35,
-          roughness: 0.15,
-          metalness: 0.4
-        })
-      );
-      gem.rotation.set(Math.PI / 6, Math.PI / 4, 0);
-      this.heldItemMesh = gem;
-      this.handContainer.add(this.heldItemMesh);
-      return;
-    }
-
-    if (itemId === ItemId.IRON_INGOT || itemId === ItemId.GOLD_INGOT) {
-      const ingotCol = itemId === ItemId.IRON_INGOT ? 0xdcdcdc : 0xffdd44;
-      const ingot = new THREE.Mesh(
-        new THREE.BoxGeometry(0.16, 0.06, 0.08),
-        new THREE.MeshStandardMaterial({
-          color: ingotCol,
-          roughness: 0.25,
-          metalness: 0.8
-        })
-      );
-      ingot.rotation.set(Math.PI / 6, Math.PI / 4, 0);
-      this.heldItemMesh = ingot;
-      this.handContainer.add(this.heldItemMesh);
-      return;
-    }
-
-    // 3D Bow Weapon
-    if (itemId === ItemId.BOW) {
-      const bowGroup = new THREE.Group();
-      const woodMat = new THREE.MeshStandardMaterial({ color: 0x6e4f30, roughness: 0.7 });
-      const stringMat = new THREE.MeshBasicMaterial({ color: 0xf1f2f6 });
-
-      const limb1 = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.22, 0.04), woodMat);
-      limb1.position.set(0, 0.12, -0.06);
-      limb1.rotation.x = -0.3;
-      bowGroup.add(limb1);
-
-      const limb2 = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.22, 0.04), woodMat);
-      limb2.position.set(0, -0.12, -0.06);
-      limb2.rotation.x = 0.3;
-      bowGroup.add(limb2);
-
-      const tip1 = new THREE.Mesh(new THREE.BoxGeometry(0.03, 0.14, 0.03), woodMat);
-      tip1.position.set(0, 0.24, -0.14);
-      tip1.rotation.x = -0.7;
-      bowGroup.add(tip1);
-
-      const tip2 = new THREE.Mesh(new THREE.BoxGeometry(0.03, 0.14, 0.03), woodMat);
-      tip2.position.set(0, -0.24, -0.14);
-      tip2.rotation.x = 0.7;
-      bowGroup.add(tip2);
-
-      const str = new THREE.Mesh(new THREE.CylinderGeometry(0.005, 0.005, 0.58), stringMat);
-      str.position.set(0, 0, -0.18);
-      bowGroup.add(str);
-
-      bowGroup.rotation.set(0.2, -0.4, 0.2);
-      this.heldItemMesh = bowGroup;
+      this.heldItemMesh = mesh;
       this.handContainer.add(this.heldItemMesh);
       return;
     }
@@ -1244,7 +1265,18 @@ export class Player {
     const blockDef = BLOCK_DEFS[itemId];
     if (blockDef) {
       const blockGeo = this.createVoxelBlockGeometry(itemId);
-      this.heldItemMesh = new THREE.Mesh(blockGeo, this.world.terrainMaterial);
+      let mat: THREE.Material = this.world.terrainMaterial;
+      if (isEnchanted) {
+        mat = new THREE.MeshStandardMaterial({
+          map: this.atlas.texture,
+          vertexColors: true,
+          roughness: 0.7,
+          metalness: 0.2,
+          emissive: new THREE.Color(0x9b4dff),
+          emissiveIntensity: 0.35
+        });
+      }
+      this.heldItemMesh = new THREE.Mesh(blockGeo, mat);
       this.heldItemMesh.position.set(0, 0, 0);
       this.heldItemMesh.rotation.set(0.35, 0.75, -0.15);
       this.handContainer.add(this.heldItemMesh);
@@ -1259,6 +1291,13 @@ export class Player {
   }
 
   private updateHeldItem(dt: number) {
+    // Check if held item's enchantment state changed dynamically (e.g. enchanted on table)
+    const selected = this.inventory?.getSelectedItem();
+    const isEnch = this.isStackEnchanted(selected);
+    if (selected && selected.id === this.currentHeldItemId && isEnch !== this.currentHeldEnchanted) {
+      this.setHeldItem(selected.id, selected);
+    }
+
     if (this.isSwinging) {
       this.swingProgress += dt * 7.5;
       if (this.swingProgress >= 1.0) {
@@ -1267,23 +1306,54 @@ export class Player {
       }
     }
 
+    // Decay look-inertia sway smoothly back to center
+    const swayDecay = Math.min(1.0, dt * 12.0);
+    this.swayX = THREE.MathUtils.lerp(this.swayX, 0, swayDecay);
+    this.swayY = THREE.MathUtils.lerp(this.swayY, 0, swayDecay);
+
+    // Advance equip-pop animation
+    if (this.equipPopProgress < 1.0) {
+      this.equipPopProgress = Math.min(1.0, this.equipPopProgress + dt * 5.5);
+    }
+    const popEase = 1 - Math.pow(1 - this.equipPopProgress, 3);
+    const equipDropY = (1 - popEase) * -0.22;
+
+    // Animate enchanted purple-magenta shimmer
+    if (this.currentHeldEnchanted) {
+      this.enchantShimmerTime += dt * 4.2;
+      const pulse = 0.5 + 0.5 * Math.sin(this.enchantShimmerTime);
+      this.heldEnchantedMat.emissive.setRGB(
+        0.55 + pulse * 0.35,
+        0.12 + pulse * 0.12,
+        0.85 + pulse * 0.15
+      );
+      this.heldEnchantedMat.emissiveIntensity = 0.25 + pulse * 0.35;
+    }
+
     // Calculate dynamic swing arc (punch / tool slice)
     const swingAngle = Math.sin(this.swingProgress * Math.PI);
-    this.handContainer.rotation.x = -swingAngle * 0.85;
-    this.handContainer.rotation.y = swingAngle * 0.55;
+    this.handContainer.rotation.x = -swingAngle * 0.85 + this.swayY * 0.8;
+    this.handContainer.rotation.y = swingAngle * 0.55 + this.swayX * 0.8;
     this.handContainer.rotation.z = -swingAngle * 0.35;
 
     if (this.isChargingBow) {
       this.bowCharge = Math.min(1.0, this.bowCharge + dt * 1.5);
       const chargePull = this.bowCharge * 0.15;
-      this.handContainer.position.set(0.22 - chargePull * 0.08, -0.26 + chargePull * 0.04, -0.45 + chargePull);
+      this.handContainer.position.set(
+        0.22 - chargePull * 0.08 + this.swayX,
+        -0.26 + chargePull * 0.04 + this.swayY + equipDropY,
+        -0.45 + chargePull
+      );
       this.handContainer.rotation.set(-0.15, -0.45, 0.25);
     } else {
       this.bowCharge = 0;
-      // View bobbing offset on hand container
       const bobX = Math.cos(this.bobTimer * 0.5) * 0.022;
       const bobY = Math.abs(Math.sin(this.bobTimer)) * 0.025;
-      this.handContainer.position.set(0.35 + bobX, -0.35 + bobY, -0.55);
+      this.handContainer.position.set(
+        0.35 + bobX + this.swayX,
+        -0.35 + bobY + this.swayY + equipDropY,
+        -0.55
+      );
     }
   }
 
@@ -1304,7 +1374,6 @@ export class Player {
       });
       const pMesh = new THREE.Mesh(pGeo, pMat);
 
-      // Foot position offset
       const px = this.position.x + (Math.random() - 0.5) * 0.35;
       const py = this.position.y + 0.04 + Math.random() * 0.05;
       const pz = this.position.z + (Math.random() - 0.5) * 0.35;
@@ -1312,7 +1381,6 @@ export class Player {
 
       this.sprintParticleGroup.add(pMesh);
 
-      // Ejected backward and upward
       const vx = -moveDir.x * 0.7 + (Math.random() - 0.5) * 0.4;
       const vy = 0.35 + Math.random() * 0.45;
       const vz = -moveDir.z * 0.7 + (Math.random() - 0.5) * 0.4;
@@ -1364,5 +1432,14 @@ export class Player {
         mat.opacity = 0.75 * lifeRatio;
       }
     }
+  }
+
+  public dispose() {
+    this.disposeHeldMesh();
+    this.heldExtrudedMat.dispose();
+    this.heldEnchantedMat.dispose();
+    this.playerModel.dispose();
+    this.world.scene.remove(this.playerModel.group);
+    this.world.scene.remove(this.sprintParticleGroup);
   }
 }

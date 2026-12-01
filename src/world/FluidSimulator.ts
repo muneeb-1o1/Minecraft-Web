@@ -1,7 +1,8 @@
 import * as THREE from 'three';
-import { Block, ItemId, BLOCK_DEFS } from './BlockTypes';
+import { Block, ItemId } from './BlockTypes';
 import { World } from './World';
 import { Chunk } from './Chunk';
+import { TerrainGenerator } from './TerrainGenerator';
 
 export interface FluidCell {
   type: Block.WATER | Block.LAVA;
@@ -34,6 +35,43 @@ export class FluidSimulator {
     return `${Math.floor(x)},${Math.floor(y)},${Math.floor(z)}`;
   }
 
+  public clear() {
+    this.updateQueue = [];
+    this.queuedKeys.clear();
+    this.flowMap.clear();
+    this.waterTimer = 0;
+    this.lavaTimer = 0;
+  }
+
+  public pruneChunk(cx: number, cz: number) {
+    const minX = cx * TerrainGenerator.CHUNK_WIDTH;
+    const maxX = minX + TerrainGenerator.CHUNK_WIDTH;
+    const minZ = cz * TerrainGenerator.CHUNK_DEPTH;
+    const maxZ = minZ + TerrainGenerator.CHUNK_DEPTH;
+
+    for (const key of this.flowMap.keys()) {
+      const firstComma = key.indexOf(',');
+      const secondComma = key.indexOf(',', firstComma + 1);
+      const x = parseInt(key.slice(0, firstComma), 10);
+      const z = parseInt(key.slice(secondComma + 1), 10);
+      if (x >= minX && x < maxX && z >= minZ && z < maxZ) {
+        this.flowMap.delete(key);
+      }
+    }
+
+    if (this.updateQueue.length > 0) {
+      const remaining: { x: number; y: number; z: number }[] = [];
+      for (const cell of this.updateQueue) {
+        if (cell.x >= minX && cell.x < maxX && cell.z >= minZ && cell.z < maxZ) {
+          this.queuedKeys.delete(this.getKey(cell.x, cell.y, cell.z));
+        } else {
+          remaining.push(cell);
+        }
+      }
+      this.updateQueue = remaining;
+    }
+  }
+
   public isFragile(block: Block): boolean {
     return (
       block === Block.TORCH ||
@@ -42,9 +80,16 @@ export class FluidSimulator {
       block === Block.LEVER ||
       block === Block.DANDELION ||
       block === Block.POPPY ||
+      block === Block.BLUE_ORCHID ||
+      block === Block.PINK_BLOSSOM ||
+      block === Block.TALL_GRASS ||
       block === Block.SEAGRASS ||
       block === Block.KELP ||
-      block === Block.WHEAT_CROP
+      block === Block.WHEAT_CROP ||
+      block === Block.SUGAR_CANE ||
+      block === Block.RED_MUSHROOM ||
+      block === Block.BROWN_MUSHROOM ||
+      block === Block.LILY_PAD
     );
   }
 
@@ -56,19 +101,29 @@ export class FluidSimulator {
       case Block.LEVER: return Block.LEVER;
       case Block.DANDELION: return Block.DANDELION;
       case Block.POPPY: return Block.POPPY;
+      case Block.BLUE_ORCHID: return Block.BLUE_ORCHID;
+      case Block.PINK_BLOSSOM: return Block.PINK_BLOSSOM;
+      case Block.SUGAR_CANE: return Block.SUGAR_CANE;
+      case Block.RED_MUSHROOM: return Block.RED_MUSHROOM;
+      case Block.BROWN_MUSHROOM: return Block.BROWN_MUSHROOM;
+      case Block.LILY_PAD: return Block.LILY_PAD;
       case Block.WHEAT_CROP: return ItemId.WHEAT_SEEDS;
       default: return null;
     }
   }
 
   public registerSource(x: number, y: number, z: number, type: Block.WATER | Block.LAVA) {
-    const key = this.getKey(x, y, z);
+    const by = Math.floor(y);
+    if (by < 0 || by >= TerrainGenerator.CHUNK_HEIGHT) return;
+    const key = this.getKey(x, by, z);
     this.flowMap.set(key, { type, dist: 0, isSource: true });
-    this.queueUpdate(x, y, z);
+    this.queueUpdate(x, by, z);
   }
 
   public onBlockChanged(x: number, y: number, z: number, newBlock: Block) {
-    const key = this.getKey(x, y, z);
+    const by = Math.floor(y);
+    if (by < 0 || by >= TerrainGenerator.CHUNK_HEIGHT) return;
+    const key = this.getKey(x, by, z);
 
     if (newBlock === Block.WATER || newBlock === Block.LAVA) {
       if (!this.flowMap.has(key)) {
@@ -78,21 +133,24 @@ export class FluidSimulator {
       this.flowMap.delete(key);
     }
 
-    // Queue this block and all 6 surrounding neighbors for fluid evaluation
-    this.queueUpdate(x, y, z);
-    this.queueUpdate(x + 1, y, z);
-    this.queueUpdate(x - 1, y, z);
-    this.queueUpdate(x, y + 1, z);
-    this.queueUpdate(x, y - 1, z);
-    this.queueUpdate(x, y, z + 1);
-    this.queueUpdate(x, y, z - 1);
+    this.queueUpdate(x, by, z);
+    this.queueUpdate(x + 1, by, z);
+    this.queueUpdate(x - 1, by, z);
+    if (by + 1 < TerrainGenerator.CHUNK_HEIGHT) this.queueUpdate(x, by + 1, z);
+    if (by - 1 >= 0) this.queueUpdate(x, by - 1, z);
+    this.queueUpdate(x, by, z + 1);
+    this.queueUpdate(x, by, z - 1);
   }
 
   public queueUpdate(x: number, y: number, z: number) {
-    const key = this.getKey(x, y, z);
+    const by = Math.floor(y);
+    if (by < 0 || by >= TerrainGenerator.CHUNK_HEIGHT) return;
+    const bx = Math.floor(x);
+    const bz = Math.floor(z);
+    const key = this.getKey(bx, by, bz);
     if (!this.queuedKeys.has(key)) {
       this.queuedKeys.add(key);
-      this.updateQueue.push({ x: Math.floor(x), y: Math.floor(y), z: Math.floor(z) });
+      this.updateQueue.push({ x: bx, y: by, z: bz });
     }
   }
 
@@ -109,7 +167,6 @@ export class FluidSimulator {
 
     if (this.updateQueue.length === 0) return;
 
-    // Track dirty chunks to rebuild once per tick rather than once per block
     const dirtyChunks = new Set<Chunk>();
     const processBudget = Math.min(this.updateQueue.length, 36);
 
@@ -119,28 +176,30 @@ export class FluidSimulator {
       const key = this.getKey(coord.x, coord.y, coord.z);
       this.queuedKeys.delete(key);
 
+      if (coord.y < 0 || coord.y >= TerrainGenerator.CHUNK_HEIGHT) continue;
       this.processFluidAt(coord.x, coord.y, coord.z, dirtyChunks);
     }
 
-    // Rebuild all modified chunks
     for (const chunk of dirtyChunks) {
       this.world.rebuildChunkMesh(chunk);
     }
   }
 
   private processFluidAt(x: number, y: number, z: number, dirtyChunks: Set<Chunk>) {
+    if (y < 0 || y >= TerrainGenerator.CHUNK_HEIGHT) return;
     const block = this.world.getBlock(x, y, z);
     const key = this.getKey(x, y, z);
 
-    // If block is air, check if neighboring fluid wants to flow into it
+    // If block is air/fragile, check if neighboring fluid wants to flow into it
     if (block === Block.AIR || this.isFragile(block)) {
-      // Find highest potential fluid neighbor (smallest distance)
       let bestFluid: { type: Block.WATER | Block.LAVA; dist: number } | null = null;
 
       // 1. Check above (waterfall flowing directly down)
-      const aboveBlock = this.world.getBlock(x, y + 1, z);
-      if (aboveBlock === Block.WATER || aboveBlock === Block.LAVA) {
-        bestFluid = { type: aboveBlock, dist: 1 };
+      if (y + 1 < TerrainGenerator.CHUNK_HEIGHT) {
+        const aboveBlock = this.world.getBlock(x, y + 1, z);
+        if (aboveBlock === Block.WATER || aboveBlock === Block.LAVA) {
+          bestFluid = { type: aboveBlock, dist: 1 };
+        }
       }
 
       // 2. Check 4 horizontal neighbors if no vertical flow from directly above
@@ -159,7 +218,7 @@ export class FluidSimulator {
             const maxDist = nb === Block.WATER ? FluidSimulator.MAX_WATER_DIST : FluidSimulator.MAX_LAVA_DIST;
 
             if (nDist < maxDist) {
-              if (!bestFluid || (nDist + 1 < bestFluid.dist)) {
+              if (!bestFluid || nDist + 1 < bestFluid.dist) {
                 bestFluid = { type: nb, dist: nDist + 1 };
               }
             }
@@ -168,7 +227,6 @@ export class FluidSimulator {
       }
 
       if (bestFluid) {
-        // Wash fragile block
         if (this.isFragile(block)) {
           const drop = this.getFragileDrop(block);
           if (drop) {
@@ -176,12 +234,10 @@ export class FluidSimulator {
           }
         }
 
-        // Set fluid block
         this.flowMap.set(key, { type: bestFluid.type, dist: bestFluid.dist, isSource: false });
         this.setBlockSilently(x, y, z, bestFluid.type, dirtyChunks);
 
-        // Queue neighbors to continue the flow
-        this.queueUpdate(x, y - 1, z);
+        if (y - 1 >= 0) this.queueUpdate(x, y - 1, z);
         this.queueUpdate(x + 1, y, z);
         this.queueUpdate(x - 1, y, z);
         this.queueUpdate(x, y, z + 1);
@@ -202,12 +258,10 @@ export class FluidSimulator {
       if (!cell.isSource && cell.dist > 0) {
         let hasSourceSupply = false;
 
-        // Above feeding?
-        const above = this.world.getBlock(x, y + 1, z);
+        const above = y + 1 < TerrainGenerator.CHUNK_HEIGHT ? this.world.getBlock(x, y + 1, z) : Block.AIR;
         if (above === cell.type) {
           hasSourceSupply = true;
         } else {
-          // Horizontal upstream neighbor with lower dist?
           const cardinals = [[1, 0], [-1, 0], [0, 1], [0, -1]];
           for (const [dx, dz] of cardinals) {
             const nb = this.world.getBlock(x + dx, y, z + dz);
@@ -222,10 +276,9 @@ export class FluidSimulator {
         }
 
         if (!hasSourceSupply) {
-          // Fluid drains back into air!
           this.flowMap.delete(key);
           this.setBlockSilently(x, y, z, Block.AIR, dirtyChunks);
-          this.queueUpdate(x, y - 1, z);
+          if (y - 1 >= 0) this.queueUpdate(x, y - 1, z);
           this.queueUpdate(x + 1, y, z);
           this.queueUpdate(x - 1, y, z);
           this.queueUpdate(x, y, z + 1);
@@ -239,10 +292,9 @@ export class FluidSimulator {
         const below = this.world.getBlock(x, y - 1, z);
         if (below === Block.AIR || this.isFragile(below)) {
           this.queueUpdate(x, y - 1, z);
-          return; // Waterfall flows down before spreading horizontally
+          return;
         }
 
-        // Water meeting lava below
         if (cell.type === Block.WATER && below === Block.LAVA) {
           const belowKey = this.getKey(x, y - 1, z);
           const belowCell = this.flowMap.get(belowKey);
@@ -264,7 +316,6 @@ export class FluidSimulator {
           const nz = z + dz;
           const nb = this.world.getBlock(nx, y, nz);
 
-          // Water touching lava horizontally
           if (cell.type === Block.WATER && nb === Block.LAVA) {
             const nKey = this.getKey(nx, y, nz);
             this.flowMap.delete(nKey);
@@ -273,7 +324,6 @@ export class FluidSimulator {
             continue;
           }
 
-          // Lava touching water horizontally
           if (cell.type === Block.LAVA && nb === Block.WATER) {
             const nKey = this.getKey(nx, y, nz);
             this.flowMap.delete(nKey);
@@ -291,12 +341,12 @@ export class FluidSimulator {
   }
 
   private setBlockSilently(x: number, y: number, z: number, block: Block, dirtyChunks: Set<Chunk>) {
+    if (y < 0 || y >= TerrainGenerator.CHUNK_HEIGHT) return;
     const { cx, cz, lx, lz } = this.world.worldToChunkCoords(x, z);
     const chunk = this.world.getOrCreateChunk(cx, cz);
     chunk.setBlock(lx, y, lz, block);
     dirtyChunks.add(chunk);
 
-    // If on boundary, mark neighbor chunk dirty as well
     if (lx === 0) {
       const nb = this.world.getChunk(cx - 1, cz);
       if (nb) dirtyChunks.add(nb);
@@ -315,15 +365,13 @@ export class FluidSimulator {
     }
   }
 
-  /**
-   * Calculates the 3D fluid flow current vector at the given world coordinates.
-   * Uses fluid simulation flowMap distances and neighbor gradients to compute
-   * authentic directional current vectors for players, mobs, and dropped items.
-   */
   public getFlowVector(x: number, y: number, z: number): THREE.Vector3 {
     const bx = Math.floor(x);
     const by = Math.floor(y);
     const bz = Math.floor(z);
+    if (by < 0 || by >= TerrainGenerator.CHUNK_HEIGHT) {
+      return new THREE.Vector3(0, 0, 0);
+    }
 
     const currentBlock = this.world.getBlock(bx, by, bz);
     if (currentBlock !== Block.WATER && currentBlock !== Block.LAVA) {
@@ -335,7 +383,6 @@ export class FluidSimulator {
     const cell = this.flowMap.get(key);
     const currentDist = cell ? cell.dist : 0;
 
-    // 1. Horizontal gradient across 4 cardinal neighbors
     const cardinals = [
       [1, 0], [-1, 0], [0, 1], [0, -1]
     ];
@@ -344,41 +391,35 @@ export class FluidSimulator {
       const nx = bx + dx;
       const nz = bz + dz;
       const nb = this.world.getBlock(nx, by, nz);
-      const nbBelow = this.world.getBlock(nx, by - 1, nz);
+      const nbBelow = by > 0 ? this.world.getBlock(nx, by - 1, nz) : Block.BEDROCK;
 
-      // If neighbor drops into air/void below, strong current towards that drop
       if (nbBelow === Block.AIR || this.isFragile(nbBelow)) {
         flow.x += dx * 3.0;
         flow.z += dz * 3.0;
       } else if (nb === Block.AIR || this.isFragile(nb)) {
-        // Open air horizontal spread direction
         flow.x += dx * 2.0;
         flow.z += dz * 2.0;
       } else if (nb === currentBlock) {
         const nCell = this.flowMap.get(this.getKey(nx, by, nz));
         const nDist = nCell ? nCell.dist : 0;
-        // Fluid flows from upstream (lower dist) to downstream (higher dist)
         const diff = nDist - currentDist;
         flow.x += dx * diff;
         flow.z += dz * diff;
       }
     }
 
-    // 2. Vertical waterfall current
-    const above = this.world.getBlock(bx, by + 1, bz);
-    const below = this.world.getBlock(bx, by - 1, bz);
+    const above = by + 1 < TerrainGenerator.CHUNK_HEIGHT ? this.world.getBlock(bx, by + 1, bz) : Block.AIR;
+    const below = by > 0 ? this.world.getBlock(bx, by - 1, bz) : Block.BEDROCK;
     if (above === currentBlock || below === Block.AIR || below === currentBlock) {
       flow.y -= 1.0;
     }
 
-    // Normalize horizontal current direction while retaining proportional strength
     const horizLen = Math.sqrt(flow.x * flow.x + flow.z * flow.z);
     if (horizLen > 0.001) {
       flow.x /= horizLen;
       flow.z /= horizLen;
     }
 
-    // Viscosity dampening for lava currents
     if (currentBlock === Block.LAVA) {
       flow.multiplyScalar(0.4);
     }

@@ -27,10 +27,11 @@ export class MainMenu {
 
   private selectedWorldId: string | null = null;
   public onStartWorld?: (meta: WorldSaveMetadata) => void;
+  public onDeleteWorld?: (id: string) => void;
 
   private splashes = [
     '100% Pure WebGL!',
-    'Also try Terraria!',
+    'Horizon Edition!',
     'Don\'t dig straight down!',
     'Creeper? Aw man!',
     'Voxel paradise!',
@@ -125,8 +126,10 @@ export class MainMenu {
         const worlds = this.loadWorldsFromStorage();
         const world = worlds.find(w => w.id === this.selectedWorldId);
         if (world) {
+          const updated: WorldSaveMetadata = { ...world, lastPlayed: Date.now() };
+          this.saveWorldToStorage(updated);
           this.worldSelectScreenEl.classList.add('hidden');
-          this.launchWorld(world);
+          this.launchWorld(updated);
         }
       }
     });
@@ -182,7 +185,6 @@ export class MainMenu {
         const parsed = parseInt(seedInput.value.trim(), 10);
         if (!isNaN(parsed)) seed = parsed;
         else {
-          // Hash string to number
           let h = 0;
           for (let i = 0; i < seedInput.value.length; i++) {
             h = (h << 5) - h + seedInput.value.charCodeAt(i);
@@ -213,11 +215,11 @@ export class MainMenu {
     this.renderWorldList();
   }
 
-  private renderWorldList() {
+  public renderWorldList() {
     const worlds = this.loadWorldsFromStorage();
     this.worldListEl.innerHTML = '';
 
-    const playBtn = document.getElementById('play-selected-world-btn') as HTMLButtonElement;
+    const playBtn = document.getElementById('play-selected-world-btn') as HTMLButtonElement | null;
     if (playBtn) playBtn.disabled = true;
     this.selectedWorldId = null;
 
@@ -229,13 +231,45 @@ export class MainMenu {
     worlds.forEach(w => {
       const item = document.createElement('div');
       item.className = 'world-item';
-      item.innerHTML = `
-        <div>
-          <div style="font-weight: bold; color: #fff;">${w.name}</div>
-          <div style="font-size: 10px; color: #aaa;">${w.gameMode.toUpperCase()} &bull; Seed: ${w.seed}</div>
-        </div>
-        <div style="font-size: 10px; color: #888;">${new Date(w.lastPlayed).toLocaleDateString()}</div>
-      `;
+
+      const infoEl = document.createElement('div');
+      const nameEl = document.createElement('div');
+      nameEl.style.fontWeight = 'bold';
+      nameEl.style.color = '#fff';
+      nameEl.textContent = w.name;
+
+      const subEl = document.createElement('div');
+      subEl.style.fontSize = '10px';
+      subEl.style.color = '#aaa';
+      subEl.textContent = `${w.gameMode.toUpperCase()} • ${w.worldType.toUpperCase()} • Seed: ${w.seed}`;
+
+      infoEl.appendChild(nameEl);
+      infoEl.appendChild(subEl);
+
+      const metaRight = document.createElement('div');
+      metaRight.className = 'world-item-meta';
+
+      const dateEl = document.createElement('div');
+      dateEl.style.fontSize = '10px';
+      dateEl.style.color = '#888';
+      dateEl.textContent = new Date(w.lastPlayed).toLocaleDateString();
+
+      const deleteBtn = document.createElement('button');
+      deleteBtn.type = 'button';
+      deleteBtn.className = 'mc-btn world-delete-btn';
+      deleteBtn.textContent = 'Delete';
+      deleteBtn.title = `Delete ${w.name}`;
+      deleteBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        this.sounds.playClick();
+        this.deleteWorld(w.id);
+      });
+
+      metaRight.appendChild(dateEl);
+      metaRight.appendChild(deleteBtn);
+
+      item.appendChild(infoEl);
+      item.appendChild(metaRight);
 
       item.addEventListener('click', () => {
         this.sounds.playClick();
@@ -245,8 +279,23 @@ export class MainMenu {
         if (playBtn) playBtn.disabled = false;
       });
 
+      item.addEventListener('dblclick', () => {
+        this.sounds.playClick();
+        const updated: WorldSaveMetadata = { ...w, lastPlayed: Date.now() };
+        this.saveWorldToStorage(updated);
+        this.worldSelectScreenEl.classList.add('hidden');
+        this.launchWorld(updated);
+      });
+
       this.worldListEl.appendChild(item);
     });
+  }
+
+  private deleteWorld(id: string) {
+    const worlds = this.loadWorldsFromStorage().filter(w => w.id !== id);
+    localStorage.setItem('minecraft_worlds', JSON.stringify(worlds));
+    this.onDeleteWorld?.(id);
+    this.renderWorldList();
   }
 
   private loadWorldsFromStorage(): WorldSaveMetadata[] {
@@ -270,7 +319,6 @@ export class MainMenu {
   }
 
   public launchWorld(meta: WorldSaveMetadata) {
-    // Hide Title Screen
     this.titleScreenEl.classList.add('hidden');
     this.loadingScreenEl.classList.remove('hidden');
 
@@ -287,10 +335,11 @@ export class MainMenu {
 
         setTimeout(() => {
           this.loadingScreenEl.classList.add('hidden');
+          this.loadingBarFill.style.width = '0%';
           this.onStartWorld?.(meta);
-        }, 300);
-      }, 350);
-    }, 300);
+        }, 280);
+      }, 320);
+    }, 280);
   }
 
   public showTitleScreen() {

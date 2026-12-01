@@ -3,8 +3,16 @@ import { World, RaycastHit } from '../world/World';
 import { Player, CameraPerspective } from '../player/Player';
 import { Controls } from '../player/Controls';
 import { SoundManager } from '../audio/SoundManager';
-import { Inventory } from './Inventory';
-import { Block, BLOCK_DEFS, ItemId, ITEM_DEFS, SoundGroup, isBlockItem } from '../world/BlockTypes';
+import { Inventory, ItemStack } from './Inventory';
+import {
+  Block,
+  BLOCK_DEFS,
+  ItemId,
+  ITEM_DEFS,
+  ItemEnchantment,
+  EnchantmentType,
+  isBlockItem
+} from '../world/BlockTypes';
 import { ItemEntity } from './ItemEntity';
 import { ExperienceOrb } from './ExperienceOrb';
 import { TextureAtlas } from '../textures/TextureAtlas';
@@ -17,6 +25,16 @@ import { AdvancementManager } from './Advancements';
 import { RedstoneManager } from './RedstoneManager';
 import { SplashSystem } from './SplashSystem';
 import { ParticleEmitterSystem } from './ParticleEmitter';
+import { ChestManager } from './ChestManager';
+import { BoatEntity } from '../entities/BoatEntity';
+import { MinecartEntity } from '../entities/MinecartEntity';
+import { TerrainGenerator } from '../world/TerrainGenerator';
+
+type EnchantedItemStack = ItemStack & {
+  enchantments?: ItemEnchantment[];
+  enchanted?: boolean;
+  enchantment?: string;
+};
 
 export class BlockInteraction {
   public scene: THREE.Scene;
@@ -33,6 +51,7 @@ export class BlockInteraction {
   public enchantingManager: EnchantingManager;
   public redstoneManager?: RedstoneManager;
   public advancements?: AdvancementManager;
+  public chestManager?: ChestManager;
 
   // Real-time eating & drinking mechanics
   public isEating: boolean = false;
@@ -52,14 +71,18 @@ export class BlockInteraction {
   private creativeBreakTimer: number = 0;
   private miningSoundTimer: number = 0;
 
-  // Particle systems for broken blocks
+  // Legacy particle group kept for compatibility
   public particleGroup: THREE.Group;
 
-  // Dropped items, XP orbs, and flying arrows
+  // Dropped items, XP orbs, flying arrows, boats, and minecarts
   public itemEntities: ItemEntity[] = [];
   public experienceOrbs: ExperienceOrb[] = [];
   public arrows: ArrowEntity[] = [];
+  public boats: BoatEntity[] = [];
+  public minecarts: MinecartEntity[] = [];
+  private nextVehicleId: number = 1;
   private portalTimer: number = 0;
+  private endPortalTimer: number = 0;
 
   // Callbacks
   public onOpenCraftingTable?: () => void;
@@ -108,7 +131,7 @@ export class BlockInteraction {
     this.crackMesh.visible = false;
     this.scene.add(this.crackMesh);
 
-    // 3. Particle debris group
+    // 3. Legacy particle debris group
     this.particleGroup = new THREE.Group();
     this.scene.add(this.particleGroup);
 
@@ -124,6 +147,35 @@ export class BlockInteraction {
     };
 
     this.initControls();
+  }
+
+  private getEnchantmentLevel(stack: ItemStack | null | undefined, type: EnchantmentType): number {
+    if (!stack) return 0;
+    const s = stack as EnchantedItemStack;
+    let level = 0;
+
+    if (Array.isArray(s.enchantments)) {
+      for (const ench of s.enchantments) {
+        if (ench.type === type) {
+          level = Math.max(level, ench.level);
+        }
+      }
+    }
+
+    // Legacy string enchantment compatibility (e.g. 'Sharpness II', 'Efficiency III')
+    if (level === 0 && typeof s.enchantment === 'string') {
+      const lower = s.enchantment.toLowerCase();
+      const normalizedType = type.replace('_', ' ');
+      if (lower.includes(normalizedType)) {
+        if (lower.includes('iii') || lower.includes('3')) level = 3;
+        else if (lower.includes('ii') || lower.includes('2')) level = 2;
+        else if (lower.includes('iv') || lower.includes('4')) level = 4;
+        else if (lower.includes('v') || lower.includes('5')) level = 5;
+        else level = 1;
+      }
+    }
+
+    return level;
   }
 
   private getAttackDamage(): number {
@@ -145,11 +197,85 @@ export class BlockInteraction {
         case ItemId.WOODEN_PICKAXE: dmg = 2; break;
         default: dmg = 1; break;
       }
+
+      const sharpnessLevel = this.getEnchantmentLevel(held, 'sharpness');
+      if (sharpnessLevel > 0) {
+        dmg += 1 + sharpnessLevel * 1.25;
+      }
     }
     if (this.player.potionStrengthMultiplier > 1.0) {
       dmg *= this.player.potionStrengthMultiplier;
     }
     return dmg;
+  }
+
+  public dropHeldItem(): boolean {
+    const slotIdx = this.inventory.getSelectedSlot();
+    const stack = this.inventory.getSelectedItem() as EnchantedItemStack | null;
+    if (!stack) return false;
+
+    const dropDurability = stack.durability;
+    const dropMaxDurability = stack.maxDurability;
+    const dropEnchantments = stack.enchantments?.map((e) => ({ ...e }));
+
+    const removed = this.inventory.removeFromSlot(slotIdx, 1);
+    if (!removed) return false;
+
+    const lookDir = new THREE.Vector3(0, 0, -1).applyQuaternion(this.player.camera.quaternion).normalize();
+    const dropPos = this.player.position
+      .clone()
+      .add(new THREE.Vector3(0, 1.35, 0))
+      .addScaledVector(lookDir, 0.85);
+
+    const dropped = new ItemEntity(
+      this.scene,
+      this.world,
+      stack.id,
+      1,
+      dropPos,
+      dropDurability,
+      dropMaxDurability,
+      dropEnchantments
+    );
+    dropped.velocity.copy(lookDir).multiplyScalar(4.2);
+    dropped.velocity.y += 1.4;
+    dropped.onWaterSplash = (p) => this.spawnWaterSplashParticles(p, 8);
+    this.itemEntities.push(dropped);
+
+    this.player.triggerSwing();
+    this.sounds.playPop();
+    return true;
+  }
+
+  private addItemStackToInventory(
+    id: number,
+    count: number,
+    durability?: number,
+    maxDurability?: number,
+    enchantments?: ItemEnchantment[]
+  ): boolean {
+    const invAny = this.inventory as unknown as {
+      addItem: (
+        id: number,
+        count: number,
+        durability?: number,
+        maxDurability?: number,
+        enchantments?: ItemEnchantment[]
+      ) => boolean;
+      addItemStack?: (stack: EnchantedItemStack) => boolean;
+    };
+
+    if (typeof invAny.addItemStack === 'function' && (enchantments?.length || durability !== undefined)) {
+      return invAny.addItemStack({
+        id,
+        count,
+        ...(durability !== undefined ? { durability } : {}),
+        ...(maxDurability !== undefined ? { maxDurability } : {}),
+        ...(enchantments && enchantments.length > 0 ? { enchantments } : {})
+      });
+    }
+
+    return invAny.addItem(id, count, durability, maxDurability, enchantments);
   }
 
   private isFoodItem(id: number): boolean {
@@ -189,15 +315,60 @@ export class BlockInteraction {
     }
   }
 
+  private raycastVehicle(ray: THREE.Ray, maxDist: number = 4.5): {
+    vehicle: BoatEntity | MinecartEntity;
+    kind: 'boat' | 'minecart';
+    dist: number;
+  } | null {
+    let closest: { vehicle: BoatEntity | MinecartEntity; kind: 'boat' | 'minecart'; dist: number } | null = null;
+
+    for (const boat of this.boats) {
+      if (!boat.isAlive) continue;
+      const dist = boat.intersectsRay(ray, maxDist);
+      if (dist !== null && (!closest || dist < closest.dist)) {
+        closest = { vehicle: boat, kind: 'boat', dist };
+      }
+    }
+
+    for (const cart of this.minecarts) {
+      if (!cart.isAlive) continue;
+      const dist = cart.intersectsRay(ray, maxDist);
+      if (dist !== null && (!closest || dist < closest.dist)) {
+        closest = { vehicle: cart, kind: 'minecart', dist };
+      }
+    }
+
+    return closest;
+  }
+
   private initControls() {
     this.controls.onLeftClick = () => {
       this.player.triggerSwing();
 
+      const rayOrigin = this.player.camera.position.clone();
+      const rayDir = new THREE.Vector3(0, 0, -1).applyQuaternion(this.player.camera.quaternion).normalize();
+      const ray = new THREE.Ray(rayOrigin, rayDir);
+
+      // Check breaking a Boat / Minecart
+      const hitVehicle = this.raycastVehicle(ray, 4.5);
+      if (hitVehicle && this.player.mountedVehicle !== hitVehicle.vehicle) {
+        const dropId = hitVehicle.kind === 'boat' ? ItemId.BOAT : ItemId.MINECART;
+        const dropPos = hitVehicle.vehicle.position.clone().add(new THREE.Vector3(0, 0.3, 0));
+        hitVehicle.vehicle.dispose();
+        if (hitVehicle.kind === 'boat') {
+          this.boats = this.boats.filter((b) => b !== hitVehicle.vehicle);
+        } else {
+          this.minecarts = this.minecarts.filter((m) => m !== hitVehicle.vehicle);
+        }
+        this.sounds.playBreak('wood');
+        if (this.player.gameMode === 'survival') {
+          this.itemEntities.push(new ItemEntity(this.scene, this.world, dropId, 1, dropPos));
+        }
+        return;
+      }
+
       // Check if striking a mob first
       if (this.mobManager) {
-        const rayOrigin = this.player.camera.position.clone();
-        const rayDir = new THREE.Vector3(0, 0, -1).applyQuaternion(this.player.camera.quaternion).normalize();
-
         // Deflect incoming Ghast fireball on swing!
         if (this.mobManager.deflectFireball(this.player.position, rayDir)) {
           this.sounds.playCritHit();
@@ -209,6 +380,13 @@ export class BlockInteraction {
           const dmg = this.getAttackDamage();
           const knockback = rayDir.clone().setY(0.3).normalize();
           hitMob.takeDamage(dmg, knockback);
+
+          const held = this.inventory.getSelectedItem();
+          const fireAspectLevel = this.getEnchantmentLevel(held, 'fire_aspect');
+          if (fireAspectLevel > 0) {
+            hitMob.setOnFire(4 * fireAspectLevel);
+          }
+
           this.sounds.playCritHit();
           this.spawnCritParticles(hitMob.position);
           if (hitMob.type === MobType.ZOMBIE || hitMob.type === MobType.CREEPER) {
@@ -223,7 +401,7 @@ export class BlockInteraction {
         if (this.player.gameMode === 'creative') {
           const hitPos = this.currentHit.pos.clone();
           this.miningTarget = hitPos;
-          this.creativeBreakTimer = -0.15; // 0.25s delay before continuous breaking begins
+          this.creativeBreakTimer = -0.15; // delay before continuous breaking begins
           this.breakBlock(hitPos, this.currentHit.block);
         }
       }
@@ -232,6 +410,21 @@ export class BlockInteraction {
     this.controls.onRightClick = () => {
       const rayOrigin = this.player.camera.position.clone();
       const rayDir = new THREE.Vector3(0, 0, -1).applyQuaternion(this.player.camera.quaternion).normalize();
+      const ray = new THREE.Ray(rayOrigin, rayDir);
+
+      // 0. Right-click Boat / Minecart to mount or dismount
+      const hitVehicle = this.raycastVehicle(ray, 4.5);
+      if (hitVehicle) {
+        if (this.player.mountedVehicle === hitVehicle.vehicle) {
+          hitVehicle.vehicle.dismount();
+        } else if (!hitVehicle.vehicle.passenger) {
+          if (this.player.mountedVehicle) {
+            this.player.mountedVehicle.dismount();
+          }
+          hitVehicle.vehicle.mount(this.player);
+        }
+        return;
+      }
 
       // Check Mob right click interaction (Villager trading or Cow milking)
       if (this.mobManager) {
@@ -342,19 +535,46 @@ export class BlockInteraction {
         }
       }
 
+      // 5b. Boat Placement on water or ground
+      if (held && held.id === ItemId.BOAT) {
+        const isIso = this.player.perspective === CameraPerspective.THIRD_PERSON_ISOMETRIC;
+        const maxRayDist = isIso ? (this.player.isoDistance + 6.0) : 5.5;
+        const boatHit = this.world.raycast(rayOrigin, rayDir, maxRayDist, true);
+        if (boatHit.hit) {
+          const placePos = boatHit.block === Block.WATER
+            ? new THREE.Vector3(boatHit.pos.x + 0.5, boatHit.pos.y + 0.25, boatHit.pos.z + 0.5)
+            : new THREE.Vector3(
+                boatHit.pos.x + boatHit.normal.x + 0.5,
+                boatHit.pos.y + boatHit.normal.y + 0.1,
+                boatHit.pos.z + boatHit.normal.z + 0.5
+              );
+          const boat = new BoatEntity(this.nextVehicleId++, placePos, this.scene, this.sounds);
+          boat.rotationY = this.player.yaw;
+          this.boats.push(boat);
+          this.sounds.playPlace('wood');
+          this.player.triggerSwing();
+          if (this.player.gameMode === 'survival') {
+            this.inventory.removeFromSlot(this.inventory.getSelectedSlot(), 1);
+          }
+          return;
+        }
+      }
+
       // 6. Water Bucket & Lava Bucket Placement
       if (held && (held.id === ItemId.WATER_BUCKET || held.id === ItemId.LAVA_BUCKET)) {
         if (this.currentHit && this.currentHit.hit) {
           const placePos = this.currentHit.pos.clone().add(this.currentHit.normal);
-          const fluidBlock = held.id === ItemId.WATER_BUCKET ? Block.WATER : Block.LAVA;
-          this.world.setBlock(placePos.x, placePos.y, placePos.z, fluidBlock);
-          this.world.fluidSimulator.registerSource(placePos.x, placePos.y, placePos.z, fluidBlock);
-          this.sounds.playSplash();
-          this.player.triggerSwing();
-          if (this.player.gameMode === 'survival') {
-            this.inventory.setSlot(this.inventory.getSelectedSlot(), { id: ItemId.BUCKET, count: 1 });
+          if (placePos.y >= 0 && placePos.y < TerrainGenerator.CHUNK_HEIGHT) {
+            const fluidBlock = held.id === ItemId.WATER_BUCKET ? Block.WATER : Block.LAVA;
+            this.world.setBlock(placePos.x, placePos.y, placePos.z, fluidBlock);
+            this.world.fluidSimulator.registerSource(placePos.x, placePos.y, placePos.z, fluidBlock);
+            this.sounds.playSplash();
+            this.player.triggerSwing();
+            if (this.player.gameMode === 'survival') {
+              this.inventory.setSlot(this.inventory.getSelectedSlot(), { id: ItemId.BUCKET, count: 1 });
+            }
+            return;
           }
-          return;
         }
       }
 
@@ -377,7 +597,7 @@ export class BlockInteraction {
             if (this.player.gameMode === 'survival') {
               const broke = this.inventory.damageHeldItem(1);
               if (broke) {
-                this.sounds.playBreak('glass');
+                this.sounds.playItemBreak();
                 this.spawnToolBreakParticles();
               }
             }
@@ -410,7 +630,32 @@ export class BlockInteraction {
       const hitPos = this.currentHit.pos;
       const hitBlock = this.currentHit.block;
 
-      // 4. Obsidian Portal Frame Ignition
+      // Minecart Placement on Rail
+      if (held && held.id === ItemId.MINECART && hitBlock === Block.RAIL) {
+        const cartPos = new THREE.Vector3(hitPos.x + 0.5, hitPos.y + 0.08, hitPos.z + 0.5);
+        const cart = new MinecartEntity(this.nextVehicleId++, cartPos, this.scene, this.sounds);
+        this.minecarts.push(cart);
+        this.sounds.playPlace('stone');
+        this.player.triggerSwing();
+        if (this.player.gameMode === 'survival') {
+          this.inventory.removeFromSlot(this.inventory.getSelectedSlot(), 1);
+        }
+        return;
+      }
+
+      // Eye of Ender placed in End Portal Frame
+      if (held && held.id === ItemId.EYE_OF_ENDER && hitBlock === Block.END_PORTAL_FRAME) {
+        this.world.setBlock(hitPos.x, hitPos.y, hitPos.z, Block.END_PORTAL_FRAME_FILLED);
+        this.sounds.playEnchant();
+        this.player.triggerSwing();
+        if (this.player.gameMode === 'survival') {
+          this.inventory.removeFromSlot(this.inventory.getSelectedSlot(), 1);
+        }
+        this.tryActivateEndPortal(hitPos);
+        return;
+      }
+
+      // Obsidian Portal Frame Ignition
       if (hitBlock === Block.OBSIDIAN) {
         const ignited = this.tryIgnitePortal(hitPos);
         if (ignited) {
@@ -477,6 +722,7 @@ export class BlockInteraction {
       const blockToPlace = (held.id === ItemId.REDSTONE_DUST) ? Block.REDSTONE_WIRE : (isBlockItem(held.id) ? (held.id as Block) : null);
       if (blockToPlace !== null) {
         const placePos = hitPos.clone().add(this.currentHit.normal);
+        if (placePos.y < 0 || placePos.y >= TerrainGenerator.CHUNK_HEIGHT) return;
 
         // Verify that placing block does not collide with player's bounding box
         const blockAABB = new THREE.Box3(
@@ -499,6 +745,9 @@ export class BlockInteraction {
         if (success) {
           if (blockToPlace === Block.ENCHANTING_TABLE) {
             this.enchantingManager.registerTable(placePos.x, placePos.y, placePos.z);
+          }
+          if (blockToPlace === Block.CHEST) {
+            this.chestManager?.registerPlayerChest(placePos);
           }
           if (this.redstoneManager?.isRedstoneComponent(blockToPlace)) {
             this.redstoneManager.updateNetworkAround(placePos.x, placePos.y, placePos.z);
@@ -524,21 +773,89 @@ export class BlockInteraction {
         this.player.bowCharge = 0;
 
         if (charge >= 0.15) {
+          const held = this.inventory.getSelectedItem();
+          const powerLevel = this.getEnchantmentLevel(held, 'power');
+          const punchLevel = this.getEnchantmentLevel(held, 'punch' as EnchantmentType);
+          const hasFlame = this.getEnchantmentLevel(held, 'flame' as EnchantmentType) > 0 ||
+            this.getEnchantmentLevel(held, 'fire_aspect') > 0;
+
           const rayOrigin = this.player.camera.position.clone().add(
             new THREE.Vector3(0.1, -0.12, -0.4).applyQuaternion(this.player.camera.quaternion)
           );
           const rayDir = new THREE.Vector3(0, 0, -1).applyQuaternion(this.player.camera.quaternion).normalize();
-          const arrow = new ArrowEntity(this.scene, this.sounds, rayOrigin, rayDir, charge);
+          const arrow = new ArrowEntity(this.scene, this.sounds, rayOrigin, rayDir, charge, {
+            powerLevel,
+            punchLevel,
+            flame: hasFlame
+          });
           this.arrows.push(arrow);
           this.sounds.playBowShoot();
 
           if (this.player.gameMode === 'survival') {
             this.inventory.removeItem(ItemId.ARROW, 1);
-            this.inventory.damageHeldItem(1);
+            const broke = this.inventory.damageHeldItem(1);
+            if (broke) {
+              this.sounds.playItemBreak();
+              this.spawnToolBreakParticles();
+            }
           }
         }
       }
     };
+  }
+
+  private tryActivateEndPortal(centerPos: THREE.Vector3): boolean {
+    const fx = Math.floor(centerPos.x);
+    const fy = Math.floor(centerPos.y);
+    const fz = Math.floor(centerPos.z);
+
+    // Search for a 3x3 interior framed by END_PORTAL_FRAME_FILLED around the filled frame block
+    for (let ox = fx - 4; ox <= fx + 1; ox++) {
+      for (let oz = fz - 4; oz <= fz + 1; oz++) {
+        let allFilled = true;
+        for (let i = 0; i < 3 && allFilled; i++) {
+          if (this.world.getBlock(ox + i, fy, oz - 1) !== Block.END_PORTAL_FRAME_FILLED) allFilled = false;
+          if (this.world.getBlock(ox + i, fy, oz + 3) !== Block.END_PORTAL_FRAME_FILLED) allFilled = false;
+          if (this.world.getBlock(ox - 1, fy, oz + i) !== Block.END_PORTAL_FRAME_FILLED) allFilled = false;
+          if (this.world.getBlock(ox + 3, fy, oz + i) !== Block.END_PORTAL_FRAME_FILLED) allFilled = false;
+        }
+        if (allFilled) {
+          for (let dx = 0; dx < 3; dx++) {
+            for (let dz = 0; dz < 3; dz++) {
+              const cur = this.world.getBlock(ox + dx, fy, oz + dz);
+              if (cur === Block.AIR || cur === Block.END_PORTAL) {
+                this.world.setBlock(ox + dx, fy, oz + dz, Block.END_PORTAL);
+              }
+            }
+          }
+          this.sounds.playPortalWarp();
+          return true;
+        }
+      }
+    }
+
+    // Fallback: if 3+ filled frames exist nearby within 3 blocks, activate adjacent air cavity up to 3x3
+    let filledCount = 0;
+    for (let dx = -3; dx <= 3; dx++) {
+      for (let dz = -3; dz <= 3; dz++) {
+        if (this.world.getBlock(fx + dx, fy, fz + dz) === Block.END_PORTAL_FRAME_FILLED) {
+          filledCount++;
+        }
+      }
+    }
+    if (filledCount >= 12) {
+      for (let dx = -2; dx <= 2; dx++) {
+        for (let dz = -2; dz <= 2; dz++) {
+          if (this.world.getBlock(fx + dx, fy, fz + dz) === Block.AIR) {
+            this.world.setBlock(fx + dx, fy, fz + dz, Block.END_PORTAL);
+          }
+        }
+      }
+      this.sounds.playPortalWarp();
+      return true;
+    }
+
+    return false;
   }
 
   public update(dt: number) {
@@ -620,7 +937,6 @@ export class BlockInteraction {
       this.highlightBox.visible = true;
       const b = this.currentHit.block;
       if (b === Block.TORCH || b === Block.REDSTONE_TORCH) {
-        // Torch hitbox: centered 2x2 pixels, 10 pixels high
         this.highlightBox.scale.set(0.2, 0.65, 0.2);
         this.highlightBox.position.set(
           this.currentHit.pos.x + 0.5,
@@ -663,7 +979,6 @@ export class BlockInteraction {
         this.player.triggerSwing();
         this.breakBlock(hitPos, this.currentHit.block);
 
-        // Immediate re-raycast so continuous press chains into next block seamlessly
         const nextHit = this.world.raycast(rayOrigin, rayDir, maxRayDist);
         if (nextHit.hit) {
           this.currentHit = nextHit;
@@ -686,14 +1001,12 @@ export class BlockInteraction {
 
       const blockDef = BLOCK_DEFS[this.currentHit.block];
       if (blockDef && blockDef.hardness < Infinity) {
-        // Periodic block cracking sound feedback while continuously holding
         this.miningSoundTimer += dt;
         if (this.miningSoundTimer >= 0.24) {
           this.miningSoundTimer = 0;
           this.sounds.playDig(blockDef.soundType || 'stone');
         }
 
-        // Calculate tiered mining speed with authentic tool categories & tier requirements
         let speedMultiplier = 1.0;
         const held = this.inventory.getSelectedItem();
         const itemDef = held ? ITEM_DEFS[held.id] : undefined;
@@ -702,16 +1015,18 @@ export class BlockInteraction {
           Block.STONE, Block.COBBLESTONE, Block.COAL_ORE, Block.IRON_ORE,
           Block.GOLD_ORE, Block.DIAMOND_ORE, Block.REDSTONE_ORE, Block.BRICKS,
           Block.FURNACE, Block.SANDSTONE, Block.OBSIDIAN, Block.NETHERRACK,
-          Block.NETHER_BRICKS, Block.NETHER_QUARTZ_ORE, Block.ENCHANTING_TABLE
+          Block.NETHER_BRICKS, Block.NETHER_QUARTZ_ORE, Block.ENCHANTING_TABLE,
+          Block.DEEPSLATE, Block.COPPER_ORE, Block.COPPER_BLOCK, Block.BASALT, Block.END_STONE
         ].includes(this.currentHit.block);
 
         const isWoodCategory = [
-          Block.OAK_LOG, Block.BIRCH_LOG, Block.OAK_PLANKS, Block.BIRCH_PLANKS,
+          Block.OAK_LOG, Block.BIRCH_LOG, Block.CHERRY_LOG, Block.SPRUCE_LOG,
+          Block.OAK_PLANKS, Block.BIRCH_PLANKS, Block.CHERRY_PLANKS, Block.SPRUCE_PLANKS,
           Block.BOOKSHELF, Block.CRAFTING_TABLE, Block.CHEST, Block.BED
         ].includes(this.currentHit.block);
 
         const isDirtCategory = [
-          Block.DIRT, Block.GRASS, Block.SAND, Block.GRAVEL, Block.SNOW
+          Block.DIRT, Block.GRASS, Block.SAND, Block.RED_SAND, Block.GRAVEL, Block.SNOW, Block.FARMLAND
         ].includes(this.currentHit.block);
 
         if (isStoneCategory) {
@@ -719,11 +1034,11 @@ export class BlockInteraction {
             const tier = itemDef.toolTier || 1;
             const meetsTier = (this.currentHit.block === Block.OBSIDIAN && tier >= 4) ||
               ((this.currentHit.block === Block.DIAMOND_ORE || this.currentHit.block === Block.GOLD_ORE || this.currentHit.block === Block.REDSTONE_ORE) && tier >= 3) ||
-              (this.currentHit.block === Block.IRON_ORE && tier >= 2) ||
-              (![Block.OBSIDIAN, Block.DIAMOND_ORE, Block.GOLD_ORE, Block.REDSTONE_ORE, Block.IRON_ORE].includes(this.currentHit.block));
+              ((this.currentHit.block === Block.IRON_ORE || this.currentHit.block === Block.COPPER_ORE) && tier >= 2) ||
+              (![Block.OBSIDIAN, Block.DIAMOND_ORE, Block.GOLD_ORE, Block.REDSTONE_ORE, Block.IRON_ORE, Block.COPPER_ORE].includes(this.currentHit.block));
             speedMultiplier = meetsTier ? (itemDef.miningSpeedMultiplier || 2.0) : 1.0;
           } else {
-            speedMultiplier = 0.35; // Harsh penalty for mining stone with bare hand or wrong tool
+            speedMultiplier = 0.35;
           }
         } else if (isWoodCategory) {
           if (itemDef?.toolType === 'axe') {
@@ -739,16 +1054,19 @@ export class BlockInteraction {
           }
         }
 
+        // Apply Efficiency enchantment bonus
+        const efficiencyLevel = this.getEnchantmentLevel(held, 'efficiency');
+        if (efficiencyLevel > 0) {
+          speedMultiplier *= 1 + efficiencyLevel * 0.45;
+        }
+
         const breakDuration = Math.max(0.04, blockDef.hardness / speedMultiplier);
         this.miningProgress += dt / breakDuration;
 
-        // Show cracking overlay
         this.crackMesh.visible = true;
         this.crackMesh.position.copy(this.highlightBox.position);
 
-        // Update crack stage (0 to 9)
         const stage = Math.min(9, Math.floor(this.miningProgress * 10));
-        // Offset UV of crack texture
         this.atlas.crackTexture.offset.x = stage * 0.1;
         this.atlas.crackTexture.repeat.x = 0.1;
 
@@ -756,7 +1074,6 @@ export class BlockInteraction {
           const brokenBlock = this.currentHit.block;
           this.breakBlock(hitPos, brokenBlock);
 
-          // Continuous mining chaining: immediately re-raycast so continuous press mines the next block!
           const nextHit = this.world.raycast(rayOrigin, rayDir, maxRayDist);
           const nextDef = nextHit.hit ? BLOCK_DEFS[nextHit.block] : undefined;
           if (nextHit.hit && this.controls.mouseLeftDown && nextDef && nextDef.hardness < Infinity) {
@@ -781,7 +1098,6 @@ export class BlockInteraction {
           }
         }
       } else {
-        // Bedrock or unbreakable
         this.crackMesh.visible = false;
       }
     } else {
@@ -793,8 +1109,8 @@ export class BlockInteraction {
     // 3. Update dropped items
     for (let i = this.itemEntities.length - 1; i >= 0; i--) {
       const entity = this.itemEntities[i];
-      entity.update(dt, this.world, this.player, this.sounds, (id, count) => {
-        return this.inventory.addItem(id, count);
+      entity.update(dt, this.world, this.player, this.sounds, (id, count, dur, maxDur, ench) => {
+        return this.addItemStackToInventory(id, count, dur, maxDur, ench);
       });
       if (!entity.isAlive) {
         this.itemEntities.splice(i, 1);
@@ -818,15 +1134,40 @@ export class BlockInteraction {
       }
     }
 
-    // 6. Nether portal standing teleport check
+    // 5b. Update Boats & Minecarts (skip mounted vehicle since Player.physicsStep updates it)
+    for (let i = this.boats.length - 1; i >= 0; i--) {
+      const boat = this.boats[i];
+      if (!boat.isAlive) {
+        this.boats.splice(i, 1);
+        continue;
+      }
+      if (this.player.mountedVehicle !== boat) {
+        boat.update(dt, this.world);
+      }
+    }
+
+    for (let i = this.minecarts.length - 1; i >= 0; i--) {
+      const cart = this.minecarts[i];
+      if (!cart.isAlive) {
+        this.minecarts.splice(i, 1);
+        continue;
+      }
+      if (this.player.mountedVehicle !== cart) {
+        cart.update(dt, this.world);
+      }
+    }
+
+    // 6. Nether & End portal standing teleport check
     const px = Math.floor(this.player.position.x);
     const py = Math.floor(this.player.position.y);
     const pz = Math.floor(this.player.position.z);
-    if (this.world.getBlock(px, py, pz) === Block.PORTAL || this.world.getBlock(px, py + 1, pz) === Block.PORTAL) {
+    const blockFeet = this.world.getBlock(px, py, pz);
+    const blockBody = this.world.getBlock(px, py + 1, pz);
+
+    if (blockFeet === Block.PORTAL || blockBody === Block.PORTAL) {
       this.portalTimer += dt;
       if (this.portalTimer > 2.0) {
         this.portalTimer = 0;
-        // Interdimensional dimension travel
         const nextDim = this.world.currentDimension === 'overworld' ? 'nether' : 'overworld';
         this.world.switchDimension(nextDim);
         const spawn = this.world.getSafeSpawnLocation(0, 0);
@@ -837,11 +1178,22 @@ export class BlockInteraction {
       this.portalTimer = 0;
     }
 
+    if (blockFeet === Block.END_PORTAL || blockBody === Block.END_PORTAL) {
+      this.endPortalTimer += dt;
+      if (this.endPortalTimer > 0.6) {
+        this.endPortalTimer = 0;
+        const nextDim = this.world.currentDimension === 'end' ? 'overworld' : 'end';
+        this.world.switchDimension(nextDim);
+        const spawn = this.world.getSafeSpawnLocation(0, 0);
+        this.player.setPosition(spawn.x, spawn.y + 0.5, spawn.z);
+        this.sounds.playPortalWarp();
+      }
+    } else {
+      this.endPortalTimer = 0;
+    }
+
     // 7. Update redstone automation & TNT physics
     this.redstoneManager?.update(dt);
-
-    // 8. Update particles
-    this.updateParticles(dt);
   }
 
   // Check if an obsidian portal frame exists around clicked block and fill interior with portal blocks
@@ -850,20 +1202,15 @@ export class BlockInteraction {
     const y = Math.floor(pos.y);
     const z = Math.floor(pos.z);
 
-    // Check X-aligned frame: interior at (x, y+1) to (x+1, y+3)
     const checkFrameX = (ox: number, oy: number, oz: number) => {
-      // Check 2x3 air interior
       for (let dx = 0; dx < 2; dx++) {
         for (let dy = 1; dy <= 3; dy++) {
           const b = this.world.getBlock(ox + dx, oy + dy, oz);
           if (b !== Block.AIR && b !== Block.PORTAL) return false;
         }
       }
-      // Check bottom obsidian (2 blocks)
       if (this.world.getBlock(ox, oy, oz) !== Block.OBSIDIAN || this.world.getBlock(ox + 1, oy, oz) !== Block.OBSIDIAN) return false;
-      // Check top obsidian (2 blocks)
       if (this.world.getBlock(ox, oy + 4, oz) !== Block.OBSIDIAN || this.world.getBlock(ox + 1, oy + 4, oz) !== Block.OBSIDIAN) return false;
-      // Check left/right columns
       for (let dy = 1; dy <= 3; dy++) {
         if (this.world.getBlock(ox - 1, oy + dy, oz) !== Block.OBSIDIAN) return false;
         if (this.world.getBlock(ox + 2, oy + dy, oz) !== Block.OBSIDIAN) return false;
@@ -871,7 +1218,6 @@ export class BlockInteraction {
       return true;
     };
 
-    // Check Z-aligned frame
     const checkFrameZ = (ox: number, oy: number, oz: number) => {
       for (let dz = 0; dz < 2; dz++) {
         for (let dy = 1; dy <= 3; dy++) {
@@ -888,7 +1234,6 @@ export class BlockInteraction {
       return true;
     };
 
-    // Try relative offsets where pos could be part of the bottom/sides
     for (let testX = x - 2; testX <= x + 1; testX++) {
       for (let testY = y - 4; testY <= y; testY++) {
         if (checkFrameX(testX, testY, z)) {
@@ -934,6 +1279,9 @@ export class BlockInteraction {
       if (block === Block.ENCHANTING_TABLE) {
         this.enchantingManager.unregisterTable(pos.x, pos.y, pos.z);
       }
+      if (block === Block.CHEST) {
+        this.chestManager?.removeChest(pos);
+      }
       if (this.redstoneManager?.isRedstoneComponent(block)) {
         this.redstoneManager.updateNetworkAround(pos.x, pos.y, pos.z);
       }
@@ -942,33 +1290,38 @@ export class BlockInteraction {
       this.spawnBlockParticles(pos, block);
 
       // Advancement triggers
-      if (block === Block.OAK_LOG || block === Block.BIRCH_LOG) {
+      if (block === Block.OAK_LOG || block === Block.BIRCH_LOG || block === Block.CHERRY_LOG || block === Block.SPRUCE_LOG) {
         this.advancements?.award('getting_wood');
-      } else if (block === Block.COAL_ORE || block === Block.IRON_ORE || block === Block.DIAMOND_ORE || block === Block.GOLD_ORE) {
+      } else if (block === Block.COAL_ORE || block === Block.IRON_ORE || block === Block.DIAMOND_ORE || block === Block.GOLD_ORE || block === Block.COPPER_ORE) {
         this.advancements?.award('time_to_mine');
       }
 
+      // Check tool category and tier requirements BEFORE damaging tool so final hit still harvests
+      const held = this.inventory.getSelectedItem();
+      const itemDef = held ? ITEM_DEFS[held.id] : undefined;
+      const fortuneLevel = this.getEnchantmentLevel(held, 'fortune');
+
       // Damage held tool durability if survival mode
       if (this.player.gameMode === 'survival') {
-        const held = this.inventory.getSelectedItem();
         if (held && ITEM_DEFS[held.id]?.maxDurability) {
-          const broke = this.inventory.damageHeldItem(1);
-          if (broke) {
-            this.sounds.playBreak('glass');
-            this.spawnToolBreakParticles();
+          const unbreakingLevel = this.getEnchantmentLevel(held, 'unbreaking');
+          const consumeChance = unbreakingLevel > 0 ? 1 / (unbreakingLevel + 1) : 1.0;
+          if (Math.random() <= consumeChance) {
+            const broke = this.inventory.damageHeldItem(1);
+            if (broke) {
+              this.sounds.playItemBreak();
+              this.spawnToolBreakParticles();
+            }
           }
         }
       }
-
-      // Check tool category and tier requirements
-      const held = this.inventory.getSelectedItem();
-      const itemDef = held ? ITEM_DEFS[held.id] : undefined;
 
       const isStoneCategory = [
         Block.STONE, Block.COBBLESTONE, Block.COAL_ORE, Block.IRON_ORE,
         Block.GOLD_ORE, Block.DIAMOND_ORE, Block.REDSTONE_ORE, Block.BRICKS,
         Block.FURNACE, Block.SANDSTONE, Block.OBSIDIAN, Block.NETHERRACK,
-        Block.NETHER_BRICKS, Block.NETHER_QUARTZ_ORE, Block.ENCHANTING_TABLE
+        Block.NETHER_BRICKS, Block.NETHER_QUARTZ_ORE, Block.ENCHANTING_TABLE,
+        Block.DEEPSLATE, Block.COPPER_ORE, Block.COPPER_BLOCK, Block.BASALT, Block.END_STONE
       ].includes(block);
 
       let canHarvest = true;
@@ -981,7 +1334,7 @@ export class BlockInteraction {
             canHarvest = false;
           } else if ((block === Block.DIAMOND_ORE || block === Block.GOLD_ORE || block === Block.REDSTONE_ORE) && tier < 3) {
             canHarvest = false;
-          } else if (block === Block.IRON_ORE && tier < 2) {
+          } else if ((block === Block.IRON_ORE || block === Block.COPPER_ORE) && tier < 2) {
             canHarvest = false;
           }
         }
@@ -989,9 +1342,20 @@ export class BlockInteraction {
 
       if (canHarvest) {
         const dropId = def.dropId !== undefined ? def.dropId : block;
+        const isFortuneOre = [
+          Block.COAL_ORE,
+          Block.DIAMOND_ORE,
+          Block.REDSTONE_ORE,
+          Block.NETHER_QUARTZ_ORE
+        ].includes(block);
+        let dropCount = 1;
+        if (fortuneLevel > 0 && (isFortuneOre || block === Block.WHEAT_CROP)) {
+          dropCount += Math.floor(Math.random() * (fortuneLevel + 1));
+        }
+
         if (dropId !== Block.AIR) {
           const dropPos = new THREE.Vector3(pos.x + 0.5, pos.y + 0.5, pos.z + 0.5);
-          const item = new ItemEntity(this.scene, this.world, dropId, 1, dropPos);
+          const item = new ItemEntity(this.scene, this.world, dropId, dropCount, dropPos);
           this.itemEntities.push(item);
         }
 
@@ -1008,7 +1372,7 @@ export class BlockInteraction {
 
         // Bonus crop & grass seed drops
         if (block === Block.WHEAT_CROP) {
-          const seedCount = 1 + Math.floor(Math.random() * 2);
+          const seedCount = 1 + Math.floor(Math.random() * (2 + fortuneLevel));
           const dropPos = new THREE.Vector3(pos.x + 0.5, pos.y + 0.5, pos.z + 0.5);
           this.itemEntities.push(new ItemEntity(this.scene, this.world, ItemId.WHEAT_SEEDS, seedCount, dropPos));
         } else if (block === Block.GRASS && Math.random() < 0.25) {
@@ -1017,7 +1381,7 @@ export class BlockInteraction {
         }
 
         // Trigger leaf decay when tree trunk logs are chopped
-        if (block === Block.OAK_LOG || block === Block.BIRCH_LOG) {
+        if (block === Block.OAK_LOG || block === Block.BIRCH_LOG || block === Block.CHERRY_LOG || block === Block.SPRUCE_LOG) {
           this.triggerNearbyLeafDecay(pos);
         }
       }
@@ -1027,20 +1391,26 @@ export class BlockInteraction {
   // Authentic leaf decay mechanics: leaves distant from logs decay and drop saplings or apples
   private triggerNearbyLeafDecay(pos: THREE.Vector3) {
     const r = 4;
+    const isLeaf = (b: Block) =>
+      b === Block.OAK_LEAVES || b === Block.BIRCH_LEAVES || b === Block.CHERRY_LEAVES || b === Block.SPRUCE_LEAVES;
+    const isLog = (b: Block) =>
+      b === Block.OAK_LOG || b === Block.BIRCH_LOG || b === Block.CHERRY_LOG || b === Block.SPRUCE_LOG;
+
     for (let dx = -r; dx <= r; dx++) {
       for (let dy = -2; dy <= 4; dy++) {
         for (let dz = -r; dz <= r; dz++) {
           const lx = pos.x + dx;
           const ly = pos.y + dy;
           const lz = pos.z + dz;
+          if (ly < 0 || ly >= TerrainGenerator.CHUNK_HEIGHT) continue;
           const b = this.world.getBlock(lx, ly, lz);
-          if (b === Block.OAK_LEAVES || b === Block.BIRCH_LEAVES) {
+          if (isLeaf(b)) {
             let hasLog = false;
             for (let ox = -3; ox <= 3 && !hasLog; ox++) {
               for (let oy = -3; oy <= 3 && !hasLog; oy++) {
                 for (let oz = -3; oz <= 3 && !hasLog; oz++) {
                   const nb = this.world.getBlock(lx + ox, ly + oy, lz + oz);
-                  if (nb === Block.OAK_LOG || nb === Block.BIRCH_LOG) {
+                  if (isLog(nb)) {
                     hasLog = true;
                   }
                 }
@@ -1074,42 +1444,19 @@ export class BlockInteraction {
     }
   }
 
-  // Burst particles when a tool breaks in hand
+  // Burst particles when a tool breaks in hand (GPU-instanced via ParticleEmitterSystem)
   private spawnToolBreakParticles() {
     const handPos = this.player.camera.position.clone().add(
       new THREE.Vector3(0.25, -0.25, -0.4).applyQuaternion(this.player.camera.quaternion)
     );
-    for (let i = 0; i < 16; i++) {
-      const pGeo = new THREE.BoxGeometry(0.04, 0.04, 0.04);
-      const pMat = new THREE.MeshBasicMaterial({ color: 0x886644 });
-      const pMesh = new THREE.Mesh(pGeo, pMat);
-      pMesh.position.copy(handPos);
-      this.particleGroup.add(pMesh);
-
-      const vel = new THREE.Vector3(
-        (Math.random() - 0.5) * 3,
-        Math.random() * 2.5,
-        (Math.random() - 0.5) * 3
-      );
-
-      const startTime = performance.now();
-      const pUpdate = () => {
-        const elapsed = (performance.now() - startTime) / 1000;
-        if (elapsed > 0.6) {
-          this.particleGroup.remove(pMesh);
-          pGeo.dispose();
-          pMat.dispose();
-          return;
-        }
-        pMesh.position.addScaledVector(vel, 0.016);
-        vel.y -= 9.8 * 0.016;
-        requestAnimationFrame(pUpdate);
-      };
-      requestAnimationFrame(pUpdate);
-    }
+    this.particleEmitter?.spawnBlockBreakParticles(
+      handPos.clone().addScalar(-0.5),
+      [0x886644, 0x6e4e2a, 0xa88255],
+      14
+    );
   }
 
-  // Crumb particles when eating food
+  // Crumb particles when eating food (GPU-instanced via ParticleEmitterSystem)
   private spawnFoodCrumbParticles(itemId: number) {
     let col = 0xc4823f;
     if (itemId === ItemId.APPLE) col = 0xdc143c;
@@ -1119,35 +1466,7 @@ export class BlockInteraction {
     const handPos = this.player.camera.position.clone().add(
       new THREE.Vector3(0.18, -0.22, -0.45).applyQuaternion(this.player.camera.quaternion)
     );
-
-    for (let i = 0; i < 4; i++) {
-      const pGeo = new THREE.BoxGeometry(0.025, 0.025, 0.025);
-      const pMat = new THREE.MeshBasicMaterial({ color: col });
-      const pMesh = new THREE.Mesh(pGeo, pMat);
-      pMesh.position.copy(handPos);
-      this.particleGroup.add(pMesh);
-
-      const vel = new THREE.Vector3(
-        (Math.random() - 0.5) * 1.5,
-        -Math.random() * 1.8,
-        (Math.random() - 0.5) * 1.5
-      );
-
-      const startTime = performance.now();
-      const pUpdate = () => {
-        const elapsed = (performance.now() - startTime) / 1000;
-        if (elapsed > 0.4) {
-          this.particleGroup.remove(pMesh);
-          pGeo.dispose();
-          pMat.dispose();
-          return;
-        }
-        pMesh.position.addScaledVector(vel, 0.016);
-        vel.y -= 9.8 * 0.016;
-        requestAnimationFrame(pUpdate);
-      };
-      requestAnimationFrame(pUpdate);
-    }
+    this.particleEmitter?.spawnDust(handPos, 4, col);
   }
 
   // Helper to get authentic colors for block break particles
@@ -1181,169 +1500,31 @@ export class BlockInteraction {
       case Block.NETHER_BRICKS: return [0x2b141a, 0x3c1d25, 0x17090d];
       case Block.NETHER_QUARTZ_ORE: return [0x651c1c, 0xedeae0, 0xffffff];
       case Block.ENCHANTING_TABLE: return [0x140f1d, 0x941818, 0x4dedf4];
+      case Block.CHERRY_LEAVES: return [0xf7a8c8, 0xffc6df, 0xeb78a8];
+      case Block.DEEPSLATE: return [0x44464b, 0x2c2e33, 0x555862];
+      case Block.END_STONE: return [0xe2e4a7, 0xcacda0, 0xf0f2c4];
       default: return [0x777777, 0x888888, 0x666666];
     }
   }
 
   public spawnBlockParticles(pos: THREE.Vector3, block: Block) {
     const colors = this.getBlockParticleColors(block);
-    const count = 20;
-
-    for (let i = 0; i < count; i++) {
-      const col = colors[Math.floor(Math.random() * colors.length)];
-      const size = 0.055 + Math.random() * 0.035;
-      const pGeo = new THREE.BoxGeometry(size, size, size);
-      const pMat = new THREE.MeshBasicMaterial({ color: col });
-      const pMesh = new THREE.Mesh(pGeo, pMat);
-
-      pMesh.position.set(
-        pos.x + 0.15 + Math.random() * 0.7,
-        pos.y + 0.15 + Math.random() * 0.7,
-        pos.z + 0.15 + Math.random() * 0.7
-      );
-
-      // Random 3D initial orientation
-      pMesh.rotation.set(
-        Math.random() * Math.PI * 2,
-        Math.random() * Math.PI * 2,
-        Math.random() * Math.PI * 2
-      );
-
-      // 3D outward scattering velocity with vertical burst
-      const vel = new THREE.Vector3(
-        (Math.random() - 0.5) * 4.2,
-        1.8 + Math.random() * 2.8,
-        (Math.random() - 0.5) * 4.2
-      );
-
-      // 3D random angular velocity for tumbling debris
-      const rotVel = new THREE.Vector3(
-        (Math.random() - 0.5) * 16,
-        (Math.random() - 0.5) * 16,
-        (Math.random() - 0.5) * 16
-      );
-
-      this.particleGroup.add(pMesh);
-      pMesh.userData = { vel, rotVel, age: 0, maxAge: 0.60 + Math.random() * 0.35 };
-    }
+    this.particleEmitter?.spawnBlockBreakParticles(pos, colors, 20);
   }
 
   // Critical hit sparkle particles (Golden Stars)
   public spawnCritParticles(targetPos: THREE.Vector3) {
-    const count = 14;
-    const critColors = [0xffdd33, 0xffbb00, 0xffffff, 0xff9900];
-
-    for (let i = 0; i < count; i++) {
-      const col = critColors[Math.floor(Math.random() * critColors.length)];
-      const pGeo = new THREE.BoxGeometry(0.06, 0.06, 0.06);
-      const pMat = new THREE.MeshBasicMaterial({ color: col });
-      const pMesh = new THREE.Mesh(pGeo, pMat);
-
-      pMesh.position.set(
-        targetPos.x + (Math.random() - 0.5) * 0.6,
-        targetPos.y + 0.8 + Math.random() * 0.6,
-        targetPos.z + (Math.random() - 0.5) * 0.6
-      );
-
-      const vel = new THREE.Vector3(
-        (Math.random() - 0.5) * 4.2,
-        2.0 + Math.random() * 3.0,
-        (Math.random() - 0.5) * 4.2
-      );
-
-      this.particleGroup.add(pMesh);
-      pMesh.userData = { vel, age: 0, maxAge: 0.45 };
-    }
+    this.particleEmitter?.spawnCritStars(targetPos, 14);
   }
 
   // Water splash droplet and bubble particles
   public spawnWaterSplashParticles(pos: THREE.Vector3, count: number = 10) {
     this.splashSystem?.spawnSplash(pos, count);
-    const splashColors = [0x99ccff, 0xcce6ff, 0x73b2ff, 0xffffff];
-    for (let i = 0; i < count; i++) {
-      const col = splashColors[Math.floor(Math.random() * splashColors.length)];
-      const pGeo = new THREE.BoxGeometry(0.045, 0.045, 0.045);
-      const pMat = new THREE.MeshBasicMaterial({ color: col, transparent: true, opacity: 0.85 });
-      const pMesh = new THREE.Mesh(pGeo, pMat);
-
-      pMesh.position.set(
-        pos.x + (Math.random() - 0.5) * 0.55,
-        pos.y + 0.05 + Math.random() * 0.2,
-        pos.z + (Math.random() - 0.5) * 0.55
-      );
-
-      const vel = new THREE.Vector3(
-        (Math.random() - 0.5) * 2.4,
-        1.6 + Math.random() * 2.2,
-        (Math.random() - 0.5) * 2.4
-      );
-
-      this.particleGroup.add(pMesh);
-      pMesh.userData = { vel, age: 0, maxAge: 0.42 + Math.random() * 0.2 };
-    }
+    this.particleEmitter?.spawnWaterSplash(pos, count);
   }
 
   // Steam billowing particles when water and lava collide
   public spawnSteamParticles(pos: THREE.Vector3, count: number = 8) {
-    const steamColors = [0xeeeeee, 0xdddddd, 0xcccccc, 0xffffff];
-    for (let i = 0; i < count; i++) {
-      const col = steamColors[Math.floor(Math.random() * steamColors.length)];
-      const pGeo = new THREE.BoxGeometry(0.08, 0.08, 0.08);
-      const pMat = new THREE.MeshBasicMaterial({ color: col, transparent: true, opacity: 0.65 });
-      const pMesh = new THREE.Mesh(pGeo, pMat);
-
-      pMesh.position.set(
-        pos.x + (Math.random() - 0.5) * 0.6,
-        pos.y + Math.random() * 0.3,
-        pos.z + (Math.random() - 0.5) * 0.6
-      );
-
-      const vel = new THREE.Vector3(
-        (Math.random() - 0.5) * 0.8,
-        1.2 + Math.random() * 1.0,
-        (Math.random() - 0.5) * 0.8
-      );
-
-      this.particleGroup.add(pMesh);
-      pMesh.userData = { vel, age: 0, maxAge: 0.6 + Math.random() * 0.3, isSteam: true };
-    }
-  }
-
-  private updateParticles(dt: number) {
-    for (let i = this.particleGroup.children.length - 1; i >= 0; i--) {
-      const p = this.particleGroup.children[i] as THREE.Mesh;
-      const data = p.userData;
-      data.age += dt;
-
-      if (data.isSteam) {
-        data.vel.y += 0.5 * dt; // steam rises
-        data.vel.x *= 0.95;
-        data.vel.z *= 0.95;
-      } else {
-        data.vel.y -= 15.0 * dt; // normal particle gravity
-      }
-      p.position.addScaledVector(data.vel, dt);
-
-      // 3D angular tumbling rotation
-      if (data.rotVel) {
-        p.rotation.x += data.rotVel.x * dt;
-        p.rotation.y += data.rotVel.y * dt;
-        p.rotation.z += data.rotVel.z * dt;
-      }
-
-      // Smooth shrinking as particles age
-      const scale = Math.max(0.05, 1.0 - (data.age / data.maxAge));
-      p.scale.set(scale, scale, scale);
-
-      if (data.age >= data.maxAge) {
-        this.particleGroup.remove(p);
-        p.geometry.dispose();
-        if (Array.isArray(p.material)) {
-          p.material.forEach(m => m.dispose());
-        } else if (p.material) {
-          (p.material as THREE.Material).dispose();
-        }
-      }
-    }
+    this.particleEmitter?.spawnDust(pos, count, 0xeeeeee);
   }
 }

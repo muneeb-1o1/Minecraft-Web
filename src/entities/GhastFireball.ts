@@ -15,6 +15,9 @@ export class GhastFireball {
   private age: number = 0;
   private maxAge: number = 7.0;
   private trailParticles: THREE.Group;
+  private trailGeo: THREE.BoxGeometry;
+  private trailMats: THREE.MeshBasicMaterial[];
+  private readonly _playerCenter = new THREE.Vector3();
 
   constructor(
     scene: THREE.Scene,
@@ -51,9 +54,15 @@ export class GhastFireball {
 
     this.scene.add(this.mesh);
 
-    // Particle group for smoke & sparks trail
+    // Particle group & shared pool for smoke & sparks trail
     this.trailParticles = new THREE.Group();
     this.scene.add(this.trailParticles);
+
+    this.trailGeo = new THREE.BoxGeometry(0.12, 0.12, 0.12);
+    const colors = [0xff2200, 0xff7700, 0xffbb00, 0x444444];
+    this.trailMats = colors.map(
+      (color) => new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.8 })
+    );
   }
 
   public update(
@@ -81,9 +90,10 @@ export class GhastFireball {
     // Spawn flame trail sparks
     this.spawnTrailParticle();
 
-    // 1. Check collision with player
-    const distToPlayer = this.position.distanceTo(playerPos);
-    if (!this.isDeflected && distToPlayer < 1.4) {
+    // 1. Check collision with player center (playerPos.y + 0.9)
+    this._playerCenter.set(playerPos.x, playerPos.y + 0.9, playerPos.z);
+    const distToPlayer = this.position.distanceTo(this._playerCenter);
+    if (!this.isDeflected && distToPlayer < 1.35) {
       onPlayerDamage(9);
       this.explode(onExplosion);
       return false;
@@ -122,14 +132,8 @@ export class GhastFireball {
 
   private spawnTrailParticle() {
     if (Math.random() < 0.3) return;
-    const pGeo = new THREE.BoxGeometry(0.12, 0.12, 0.12);
-    const colors = [0xff2200, 0xff7700, 0xffbb00, 0x444444];
-    const pMat = new THREE.MeshBasicMaterial({
-      color: colors[Math.floor(Math.random() * colors.length)],
-      transparent: true,
-      opacity: 0.8
-    });
-    const p = new THREE.Mesh(pGeo, pMat);
+    const pMat = this.trailMats[Math.floor(Math.random() * this.trailMats.length)];
+    const p = new THREE.Mesh(this.trailGeo, pMat);
     p.position.copy(this.position);
     this.trailParticles.add(p);
     p.userData = { age: 0, maxAge: 0.4 };
@@ -142,14 +146,34 @@ export class GhastFireball {
       p.position.y += 0.5 * dt;
       if (p.userData.age >= p.userData.maxAge) {
         this.trailParticles.remove(p);
-        p.geometry.dispose();
       }
     }
   }
 
   public dispose() {
+    if (!this.isAlive && !this.mesh.parent && !this.trailParticles.parent) return;
     this.isAlive = false;
     this.scene.remove(this.mesh);
     this.scene.remove(this.trailParticles);
+
+    this.mesh.traverse((child) => {
+      if ((child as THREE.Mesh).isMesh) {
+        const mesh = child as THREE.Mesh;
+        mesh.geometry?.dispose();
+        if (Array.isArray(mesh.material)) {
+          mesh.material.forEach((m) => m.dispose());
+        } else if (mesh.material) {
+          mesh.material.dispose();
+        }
+      } else if ((child as THREE.Light).isLight) {
+        (child as THREE.Light).dispose?.();
+      }
+    });
+
+    this.trailParticles.clear();
+    this.trailGeo.dispose();
+    for (const mat of this.trailMats) {
+      mat.dispose();
+    }
   }
 }

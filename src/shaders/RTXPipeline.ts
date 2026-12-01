@@ -3,27 +3,33 @@ import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer
 import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
 import { ShaderPass } from 'three/examples/jsm/postprocessing/ShaderPass.js';
+import {
+  AnyGraphicsPreset,
+  GRAPHICS_PRESET_CONFIGS,
+  GraphicsPreset,
+  normalizeGraphicsPreset
+} from '../config/GraphicsSettings';
 
-// Volumetric Crepuscular Sun Rays Shader
+// Volumetric Crepuscular Sun Rays Shader (16-tap dithered radial march using interleaved gradient noise)
 const GodRaysShader = {
   uniforms: {
     tDiffuse: { value: null },
     sunScreenPos: { value: new THREE.Vector2(0.5, 0.5) },
     sunColor: { value: new THREE.Color(1.0, 0.88, 0.62) },
     sunVisibility: { value: 0.0 },
-    density: { value: 0.80 },
-    weight: { value: 0.012 },
-    decay: { value: 0.94 },
-    exposure: { value: 0.22 }
+    density: { value: 0.84 },
+    weight: { value: 0.011 },
+    decay: { value: 0.945 },
+    exposure: { value: 0.24 }
   },
-  vertexShader: `
+  vertexShader: /* glsl */ `
     varying vec2 vUv;
     void main() {
       vUv = uv;
       gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
     }
   `,
-  fragmentShader: `
+  fragmentShader: /* glsl */ `
     uniform sampler2D tDiffuse;
     uniform vec2 sunScreenPos;
     uniform vec3 sunColor;
@@ -34,6 +40,12 @@ const GodRaysShader = {
     uniform float exposure;
     varying vec2 vUv;
 
+    // Jorge Jimenez's Interleaved Gradient Noise to eliminate radial ring banding
+    float interleavedGradientNoise(vec2 screenPos) {
+      vec3 magic = vec3(0.06711056, 0.00583715, 52.9829189);
+      return fract(magic.z * fract(dot(screenPos, magic.xy)));
+    }
+
     void main() {
       vec4 baseColor = texture2D(tDiffuse, vUv);
       if (sunVisibility <= 0.001) {
@@ -41,109 +53,147 @@ const GodRaysShader = {
         return;
       }
 
-      // Ray direction towards sun (optimized 10-tap march)
-      vec2 deltaTextCoord = (vUv - sunScreenPos) * (1.0 / 10.0) * density;
-      vec2 textCoord = vUv;
-      float illuminationDecay = 1.0;
-      vec4 rayColor = vec4(0.0);
+      const int NUM_SAMPLES = 16;
+      vec2 deltaTextCoord = (vUv - sunScreenPos) * (1.0 / float(NUM_SAMPLES)) * density;
+      float jitter = interleavedGradientNoise(gl_FragCoord.xy);
+      vec2 textCoord = vUv - deltaTextCoord * jitter;
 
-      // Multi-tap ray marching
-      for (int i = 0; i < 10; i++) {
+      float illuminationDecay = pow(decay, jitter);
+      vec3 rayAccum = vec3(0.0);
+
+      for (int i = 0; i < NUM_SAMPLES; i++) {
         textCoord -= deltaTextCoord;
-        vec4 sampleCol = texture2D(tDiffuse, clamp(textCoord, 0.0, 1.0));
-        // Only bright areas (sun & horizon sky) contribute to rays
-        float luma = dot(sampleCol.rgb, vec3(0.299, 0.587, 0.114));
-        if (luma > 0.68) {
-          sampleCol *= illuminationDecay * (weight * 1.8);
-          rayColor += sampleCol;
-        }
+        vec2 clampedUv = clamp(textCoord, 0.0, 1.0);
+        vec3 sampleCol = texture2D(tDiffuse, clampedUv).rgb;
+
+        // Isolate bright solar sky & horizon shafts cleanly without boosting dark geometry
+        float luma = dot(sampleCol, vec3(0.2126, 0.7152, 0.0722));
+        float shaftMask = smoothstep(0.62, 1.15, luma);
+        rayAccum += sampleCol * shaftMask * illuminationDecay * weight;
         illuminationDecay *= decay;
       }
 
-      vec3 finalRays = rayColor.rgb * sunColor * exposure * sunVisibility;
+      vec3 finalRays = rayAccum * sunColor * exposure * sunVisibility * 1.65;
       gl_FragColor = vec4(baseColor.rgb + finalRays, baseColor.a);
     }
   `
 };
 
-// Cinematic RTX Grading, Vignette, and Water Caustics Shader
+// Cinematic RTX Grading, Single ACES Filmic Tonemap, Vignette & Underwater Caustics Shader
 const RTXGradingShader = {
   uniforms: {
     tDiffuse: { value: null },
     time: { value: 0.0 },
-    vignetteStrength: { value: 0.025 },
-    saturation: { value: 1.04 },
+    vignetteStrength: { value: 0.015 },
+    saturation: { value: 1.03 },
     contrast: { value: 1.00 },
-    exposure: { value: 1.00 },
+    exposure: { value: 1.02 },
+    warmth: { value: 0.08 },
     isUnderwater: { value: 0.0 }
   },
-  vertexShader: `
+  vertexShader: /* glsl */ `
     varying vec2 vUv;
     void main() {
       vUv = uv;
       gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
     }
   `,
-  fragmentShader: `
+  fragmentShader: /* glsl */ `
     uniform sampler2D tDiffuse;
     uniform float time;
     uniform float vignetteStrength;
     uniform float saturation;
     uniform float contrast;
     uniform float exposure;
+    uniform float warmth;
     uniform float isUnderwater;
     varying vec2 vUv;
 
-    // Neutral cinematic filmic tone mapping with soft highlight roll-off and lifted shadows
-    vec3 FilmicTonemap(vec3 x) {
-      vec3 x2 = max(vec3(0.0), x - 0.002);
-      vec3 mapped = (x2 * (6.2 * x2 + 0.5)) / (x2 * (6.2 * x2 + 1.7) + 0.06);
-      return mapped;
+    // Three.js / Narkowicz RRT+ODT ACES Filmic tonemapping curve (applied once cleanly)
+    vec3 ACESFilmic(vec3 color) {
+      const mat3 ACESInputMat = mat3(
+        vec3(0.59719, 0.07600, 0.02840),
+        vec3(0.35458, 0.90834, 0.13383),
+        vec3(0.04823, 0.01566, 0.83777)
+      );
+      const mat3 ACESOutputMat = mat3(
+        vec3( 1.60475, -0.10208, -0.00327),
+        vec3(-0.53108,  1.10813, -0.07276),
+        vec3(-0.07367, -0.00605,  1.07602)
+      );
+
+      vec3 v = ACESInputMat * (color / 0.6);
+      vec3 a = v * (v + 0.0245786) - 0.000090537;
+      vec3 b = v * (0.983729 * v + 0.4329510) + 0.238081;
+      return clamp(ACESOutputMat * (a / b), 0.0, 1.0);
+    }
+
+    vec3 linearToSrgb(vec3 lin) {
+      vec3 low = lin * 12.92;
+      vec3 high = pow(max(lin, vec3(0.0)), vec3(1.0 / 2.4)) * 1.055 - 0.055;
+      return mix(high, low, step(lin, vec3(0.0031308)));
     }
 
     void main() {
       vec2 uv = vUv;
+      vec3 rgb;
+      float alpha = 1.0;
 
-      // Underwater wave refraction distortion
+      // Underwater wave refraction + subtle chromatic edge dispersion
       if (isUnderwater > 0.5) {
-        float waveX = sin(uv.y * 25.0 + time * 3.0) * 0.004;
-        float waveY = cos(uv.x * 25.0 + time * 3.0) * 0.004;
-        uv += vec2(waveX, waveY);
+        float waveX = sin(uv.y * 26.0 + time * 3.1) * 0.0038;
+        float waveY = cos(uv.x * 24.0 + time * 2.7) * 0.0038;
+        vec2 refractedUv = clamp(uv + vec2(waveX, waveY), 0.001, 0.999);
+
+        vec2 radial = uv - 0.5;
+        float edgeDist = dot(radial, radial);
+        vec2 chromaShift = radial * (0.003 + edgeDist * 0.014);
+
+        float r = texture2D(tDiffuse, clamp(refractedUv + chromaShift, 0.001, 0.999)).r;
+        vec4 gSample = texture2D(tDiffuse, refractedUv);
+        float b = texture2D(tDiffuse, clamp(refractedUv - chromaShift, 0.001, 0.999)).b;
+        rgb = vec3(r, gSample.g, b);
+        alpha = gSample.a;
+      } else {
+        vec4 tex = texture2D(tDiffuse, uv);
+        rgb = tex.rgb;
+        alpha = tex.a;
       }
 
-      vec4 color = texture2D(tDiffuse, uv);
-      vec3 rgb = color.rgb;
+      // Single-stage HDR exposure & ACES Filmic tonemapping (linear HDR -> display [0,1])
+      vec3 hdr = max(rgb, vec3(0.0)) * exposure;
+      rgb = ACESFilmic(hdr);
 
-      // Natural, photorealistic filmic tone mapping
-      rgb = FilmicTonemap(rgb * exposure);
+      // Subtle warm highlight lift on sunlit peaks without muddying shadows
+      float peakLum = dot(rgb, vec3(0.2126, 0.7152, 0.0722));
+      rgb += vec3(0.055, 0.028, -0.015) * warmth * smoothstep(0.45, 0.95, peakLum);
 
-      // Soft natural contrast (lifts shadow detail gently, avoids harsh crushed darks)
+      // Clean midtone contrast & natural saturation
       rgb = clamp((rgb - 0.5) * contrast + 0.5, 0.0, 1.0);
-
-      // Realistic natural saturation
       float luma = dot(rgb, vec3(0.2126, 0.7152, 0.0722));
-      rgb = mix(vec3(luma), rgb, saturation);
+      rgb = clamp(mix(vec3(luma), rgb, saturation), 0.0, 1.0);
 
-      // Soft natural optical lens vignette
+      // Gentle optical vignette
       vec2 coord = (vUv - 0.5) * 2.0;
       float vig = 1.0 - dot(coord, coord) * vignetteStrength;
       rgb *= clamp(vig, 0.0, 1.0);
 
-      // Underwater crystal azure color filter and projected caustics overlay
+      // Underwater azure absorption and animated caustics projection
       if (isUnderwater > 0.5) {
-        rgb = mix(rgb, vec3(0.06, 0.32, 0.54), 0.30);
+        rgb = mix(rgb, vec3(0.04, 0.28, 0.50), 0.28);
 
-        // Submerged underwater volumetric blue water caustics overlay
         vec2 cUv = uv * 6.5 + vec2(time * 0.20, time * 0.15);
         vec2 cp1 = cUv * 1.5 + vec2(sin(time * 0.7), cos(time * 0.6));
         vec2 cp2 = cUv * 2.1 - vec2(cos(time * 0.8), sin(time * 0.5));
         float cw1 = sin(cp1.x + sin(cp1.y * 1.3 + time * 0.9)) * cos(cp1.y + cos(cp1.x * 1.2 - time * 0.8));
         float cw2 = sin(cp2.x - cos(cp2.y * 1.4 - time * 0.85)) * cos(cp2.y + sin(cp2.x * 1.5 + time * 0.95));
         float submergedCaustics = pow(clamp((cw1 + cw2) * 0.5 + 0.5, 0.0, 1.0), 2.8);
-        rgb += vec3(0.25, 0.68, 0.98) * submergedCaustics * 0.36;
+        rgb += vec3(0.24, 0.66, 0.98) * submergedCaustics * 0.34;
       }
 
-      gl_FragColor = vec4(clamp(rgb, 0.0, 1.0), color.a);
+      // Encode linear output to sRGB once at final output
+      rgb = linearToSrgb(clamp(rgb, 0.0, 1.0));
+      gl_FragColor = vec4(rgb, alpha);
     }
   `
 };
@@ -158,50 +208,84 @@ export class RTXPipeline {
   public isEnabled: boolean = true;
   public godRaysEnabled: boolean = true;
   public bloomEnabled: boolean = true;
+  public currentPreset: GraphicsPreset = 'high';
 
   private scene: THREE.Scene;
   private camera: THREE.PerspectiveCamera;
   private renderer: THREE.WebGLRenderer;
   private tempVec: THREE.Vector3 = new THREE.Vector3();
+  private savedToneMapping: THREE.ToneMapping;
+  private savedExposure: number;
 
   constructor(renderer: THREE.WebGLRenderer, scene: THREE.Scene, camera: THREE.PerspectiveCamera) {
     this.renderer = renderer;
     this.scene = scene;
     this.camera = camera;
+    this.savedToneMapping = renderer.toneMapping;
+    this.savedExposure = renderer.toneMappingExposure;
 
     const size = new THREE.Vector2();
     renderer.getSize(size);
+    const width = Math.max(1, Math.round(size.x));
+    const height = Math.max(1, Math.round(size.y));
 
-    this.composer = new EffectComposer(renderer);
+    // Create HalfFloatType HDR render target when WebGL2 supports it (eliminates 8-bit banding)
+    const isWebGL2 = renderer.capabilities?.isWebGL2 ?? true;
+    const renderTarget = new THREE.WebGLRenderTarget(width, height, {
+      type: isWebGL2 ? THREE.HalfFloatType : THREE.UnsignedByteType,
+      minFilter: THREE.LinearFilter,
+      magFilter: THREE.LinearFilter,
+      format: THREE.RGBAFormat
+    });
+    renderTarget.texture.name = 'RTXPipeline.HDRTarget';
+
+    this.composer = new EffectComposer(renderer, renderTarget);
 
     // 1. Scene render pass
     this.renderPass = new RenderPass(scene, camera);
     this.composer.addPass(this.renderPass);
 
-    // 2. Unreal Bloom pass (Soft radiant glow for sun, torches, lava, glowing ores - initialized at half-res)
+    // 2. Selective Unreal Bloom pass (high threshold isolates sun, torches, lanterns, lava, amethyst, ores)
     this.bloomPass = new UnrealBloomPass(
-      new THREE.Vector2(Math.round(size.x / 2), Math.round(size.y / 2)),
-      0.15, // subtle, realistic glow
-      0.42, // radius
-      0.88  // threshold (isolates specular and emissive blocks)
+      new THREE.Vector2(Math.max(1, Math.round(width / 2)), Math.max(1, Math.round(height / 2))),
+      0.15,
+      0.35,
+      0.92
     );
     this.composer.addPass(this.bloomPass);
 
-    // 3. Volumetric God Rays pass
+    // 3. 16-tap dithered Volumetric God Rays pass
     this.godRaysPass = new ShaderPass(GodRaysShader);
     this.composer.addPass(this.godRaysPass);
 
-    // 4. Grading and Vignette pass
+    // 4. Final ACES Filmic Grading & Output pass (handles tonemapping + sRGB once)
     this.gradingPass = new ShaderPass(RTXGradingShader);
     this.composer.addPass(this.gradingPass);
+
+    // Ensure renderer does not double-tonemap while pipeline is enabled
+    this.syncRendererToneMapping();
+  }
+
+  private syncRendererToneMapping() {
+    if (this.isEnabled) {
+      if (this.renderer.toneMapping !== THREE.NoToneMapping) {
+        this.savedToneMapping = this.renderer.toneMapping;
+      }
+      this.renderer.toneMapping = THREE.NoToneMapping;
+    } else {
+      this.renderer.toneMapping =
+        this.savedToneMapping === THREE.NoToneMapping
+          ? THREE.ACESFilmicToneMapping
+          : this.savedToneMapping;
+    }
   }
 
   public setSize(width: number, height: number) {
-    this.composer.setSize(width, height);
-    // Half-resolution bloom runs 4x faster with identical soft glow quality
-    this.bloomPass.setSize(Math.round(width / 2), Math.round(height / 2));
-    // Three.js composer.setSize sets inline canvas styles; override them to keep 100vw/100vh display
-    this.renderer.setSize(width, height, false);
+    const safeW = Math.max(1, Math.round(width));
+    const safeH = Math.max(1, Math.round(height));
+    this.composer.setSize(safeW, safeH);
+    this.bloomPass.setSize(Math.max(1, Math.round(safeW / 2)), Math.max(1, Math.round(safeH / 2)));
+    this.renderer.setSize(safeW, safeH, false);
     if (this.renderer.domElement) {
       this.renderer.domElement.style.width = '100vw';
       this.renderer.domElement.style.height = '100vh';
@@ -209,85 +293,63 @@ export class RTXPipeline {
   }
 
   public updateSun(sunWorldPos: THREE.Vector3, sunElevation: number, timeSeconds: number, isHeadUnderwater: boolean) {
-    // Project sun into NDC coordinates (-1 to 1)
     this.tempVec.copy(sunWorldPos).project(this.camera);
 
-    // Check if sun is in front of the camera (z between -1 and 1)
     const inFront = this.tempVec.z < 1.0;
     const screenX = (this.tempVec.x + 1.0) / 2.0;
     const screenY = (this.tempVec.y + 1.0) / 2.0;
 
-    const onScreen = inFront && screenX >= -0.2 && screenX <= 1.2 && screenY >= -0.2 && screenY <= 1.2;
-    const shouldRunRays = this.godRaysEnabled && onScreen && sunElevation > 0.05 && !isHeadUnderwater;
+    const onScreen = inFront && screenX >= -0.25 && screenX <= 1.25 && screenY >= -0.25 && screenY <= 1.25;
+    const shouldRunRays = this.isEnabled && this.godRaysEnabled && onScreen && sunElevation > -0.02 && !isHeadUnderwater;
     this.godRaysPass.enabled = shouldRunRays;
 
     if (shouldRunRays) {
-      // Calculate ray intensity based on screen distance and elevation
-      const centerDist = Math.sqrt(Math.pow(screenX - 0.5, 2) + Math.pow(screenY - 0.5, 2));
-      const rayFactor = Math.max(0, 1.0 - centerDist * 0.75);
+      const centerDist = Math.hypot(screenX - 0.5, screenY - 0.5);
+      const rayFactor = Math.max(0, 1.0 - centerDist * 0.72);
+      const elevFade = Math.min(1.0, Math.max(0.0, (sunElevation + 0.02) * 4.5));
 
       this.godRaysPass.uniforms.sunScreenPos.value.set(screenX, screenY);
-      this.godRaysPass.uniforms.sunVisibility.value = rayFactor * Math.min(1.0, (sunElevation - 0.05) * 4.0);
+      this.godRaysPass.uniforms.sunVisibility.value = rayFactor * elevFade;
 
-      // Warm golden rays during sunset/sunrise, crisp sunlight during noon
-      if (sunElevation < 0.35) {
-        this.godRaysPass.uniforms.sunColor.value.setRGB(1.0, 0.65, 0.35);
+      if (sunElevation < 0.28) {
+        this.godRaysPass.uniforms.sunColor.value.setRGB(1.0, 0.66, 0.34);
       } else {
-        this.godRaysPass.uniforms.sunColor.value.setRGB(1.0, 0.92, 0.72);
+        this.godRaysPass.uniforms.sunColor.value.setRGB(1.0, 0.92, 0.74);
       }
     } else {
       this.godRaysPass.uniforms.sunVisibility.value = 0.0;
     }
 
-    // Update grading uniforms
     this.gradingPass.uniforms.time.value = timeSeconds;
     this.gradingPass.uniforms.isUnderwater.value = isHeadUnderwater ? 1.0 : 0.0;
   }
 
-  public setGraphicsPreset(preset: 'rtx-ultra' | 'rtx' | 'fancy' | 'retro') {
-    if (preset === 'rtx-ultra') {
-      this.isEnabled = true;
-      this.bloomEnabled = true;
-      this.godRaysEnabled = true;
-      this.bloomPass.enabled = true;
-      this.godRaysPass.enabled = true;
-      this.bloomPass.strength = 0.15;
-      this.bloomPass.radius = 0.42;
-      this.gradingPass.uniforms.contrast.value = 0.98; // Soft, natural filmic curve (no harsh crushed darks)
-      this.gradingPass.uniforms.saturation.value = 1.03; // Lush, realistic colors
-      this.gradingPass.uniforms.exposure.value = 1.05;
-      this.gradingPass.uniforms.vignetteStrength.value = 0.018;
-    } else if (preset === 'rtx') {
-      this.isEnabled = true;
-      this.bloomEnabled = true;
-      this.godRaysEnabled = true;
-      this.bloomPass.enabled = true;
-      this.godRaysPass.enabled = true;
-      this.bloomPass.strength = 0.10;
-      this.bloomPass.radius = 0.35;
-      this.gradingPass.uniforms.contrast.value = 0.96;
-      this.gradingPass.uniforms.saturation.value = 1.01;
-      this.gradingPass.uniforms.exposure.value = 1.00;
-      this.gradingPass.uniforms.vignetteStrength.value = 0.012;
-    } else if (preset === 'fancy') {
-      this.isEnabled = true;
-      this.bloomEnabled = true;
-      this.godRaysEnabled = false;
-      this.bloomPass.enabled = true;
-      this.godRaysPass.enabled = false;
-      this.bloomPass.strength = 0.08;
-      this.gradingPass.uniforms.contrast.value = 0.95;
-      this.gradingPass.uniforms.saturation.value = 1.00;
-      this.gradingPass.uniforms.exposure.value = 1.00;
-      this.gradingPass.uniforms.vignetteStrength.value = 0.010;
-    } else {
-      // Vanilla Retro
-      this.isEnabled = false;
-      this.bloomEnabled = false;
-      this.godRaysEnabled = false;
-      this.bloomPass.enabled = false;
-      this.godRaysPass.enabled = false;
+  public setGraphicsPreset(preset: AnyGraphicsPreset) {
+    const normalized = normalizeGraphicsPreset(preset);
+    this.currentPreset = normalized;
+    const cfg = GRAPHICS_PRESET_CONFIGS[normalized];
+
+    this.isEnabled = cfg.pipelineEnabled;
+    this.bloomEnabled = cfg.bloomEnabled;
+    this.godRaysEnabled = cfg.godRaysEnabled;
+
+    this.bloomPass.enabled = cfg.pipelineEnabled && cfg.bloomEnabled;
+    this.bloomPass.strength = cfg.bloomStrength;
+    this.bloomPass.radius = cfg.bloomRadius;
+    this.bloomPass.threshold = cfg.bloomThreshold;
+
+    this.godRaysPass.enabled = cfg.pipelineEnabled && cfg.godRaysEnabled;
+
+    this.gradingPass.uniforms.contrast.value = cfg.contrast;
+    this.gradingPass.uniforms.saturation.value = cfg.saturation;
+    this.gradingPass.uniforms.exposure.value = cfg.exposure;
+    this.gradingPass.uniforms.vignetteStrength.value = cfg.vignetteStrength;
+    this.gradingPass.uniforms.warmth.value = normalized === 'ultra' ? 0.12 : normalized === 'high' ? 0.08 : 0.04;
+
+    if (!this.isEnabled) {
+      this.renderer.toneMappingExposure = cfg.exposure;
     }
+    this.syncRendererToneMapping();
   }
 
   public toggleGodRays(): boolean {
@@ -304,9 +366,23 @@ export class RTXPipeline {
 
   public render(dt: number) {
     if (this.isEnabled) {
+      if (this.renderer.toneMapping !== THREE.NoToneMapping) {
+        this.savedToneMapping = this.renderer.toneMapping;
+        this.renderer.toneMapping = THREE.NoToneMapping;
+      }
       this.composer.render(dt);
     } else {
+      if (this.renderer.toneMapping === THREE.NoToneMapping && this.savedToneMapping !== THREE.NoToneMapping) {
+        this.renderer.toneMapping = this.savedToneMapping;
+      }
       this.renderer.render(this.scene, this.camera);
     }
+  }
+
+  public dispose() {
+    this.composer.dispose();
+    this.bloomPass.dispose();
+    this.godRaysPass.dispose();
+    this.gradingPass.dispose();
   }
 }

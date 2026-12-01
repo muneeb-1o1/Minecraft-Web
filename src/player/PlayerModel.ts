@@ -42,8 +42,14 @@ export class PlayerModel {
   private shirtMaterial: THREE.MeshStandardMaterial;
   private pantsMaterial: THREE.MeshStandardMaterial;
   private shoesMaterial: THREE.MeshStandardMaterial;
+  private leatherArmorMaterial: THREE.MeshStandardMaterial;
+  private goldenArmorMaterial: THREE.MeshStandardMaterial;
   private ironArmorMaterial: THREE.MeshStandardMaterial;
   private diamondArmorMaterial: THREE.MeshStandardMaterial;
+  private netheriteArmorMaterial: THREE.MeshStandardMaterial;
+  private extrudedItemMaterial: THREE.MeshStandardMaterial;
+  private faceMaterial: THREE.MeshStandardMaterial | null = null;
+  private faceTexture: THREE.CanvasTexture | null = null;
 
   // Animation state
   private walkTimer: number = 0;
@@ -60,7 +66,17 @@ export class PlayerModel {
     this.pantsMaterial = new THREE.MeshStandardMaterial({ color: 0x2b3f75, roughness: 0.7 }); // Blue jeans
     this.shoesMaterial = new THREE.MeshStandardMaterial({ color: 0x4f4f4f, roughness: 0.8 }); // Gray shoes
 
-    // Authentic Armor materials
+    // Authentic Armor materials for all 5 tiers
+    this.leatherArmorMaterial = new THREE.MeshStandardMaterial({
+      color: 0x9a5b38,
+      roughness: 0.85,
+      metalness: 0.05
+    });
+    this.goldenArmorMaterial = new THREE.MeshStandardMaterial({
+      color: 0xf5cf36,
+      roughness: 0.22,
+      metalness: 0.85
+    });
     this.ironArmorMaterial = new THREE.MeshStandardMaterial({
       color: 0xdcdde1,
       roughness: 0.25,
@@ -72,6 +88,17 @@ export class PlayerModel {
       metalness: 0.65,
       emissive: 0x004444,
       emissiveIntensity: 0.25
+    });
+    this.netheriteArmorMaterial = new THREE.MeshStandardMaterial({
+      color: 0x473e44,
+      roughness: 0.35,
+      metalness: 0.75
+    });
+
+    this.extrudedItemMaterial = new THREE.MeshStandardMaterial({
+      vertexColors: true,
+      roughness: 0.4,
+      metalness: 0.15
     });
 
     // 1. Torso (8x12x4 px -> 0.5 x 0.75 x 0.25)
@@ -216,6 +243,7 @@ export class PlayerModel {
     this.group.traverse((child) => {
       if ((child as THREE.Mesh).isMesh) {
         child.castShadow = true;
+        child.receiveShadow = true;
       }
     });
   }
@@ -258,8 +286,10 @@ export class PlayerModel {
     const faceTexture = new THREE.CanvasTexture(canvas);
     faceTexture.magFilter = THREE.NearestFilter;
     faceTexture.minFilter = THREE.NearestFilter;
+    this.faceTexture = faceTexture;
 
     const faceMat = new THREE.MeshStandardMaterial({ map: faceTexture, roughness: 0.8 });
+    this.faceMaterial = faceMat;
     const hairMat = this.hairMaterial;
     const skinMat = this.skinMaterial;
 
@@ -298,7 +328,6 @@ export class PlayerModel {
     }
 
     const walkAmp = isMoving ? (isSprinting ? 0.85 : 0.6) : 0;
-    const armSwing = Math.sin(this.walkTimer) * walkAmp;
     const legSwing = Math.sin(this.walkTimer) * walkAmp;
 
     // Legs alternate swing
@@ -310,6 +339,8 @@ export class PlayerModel {
     this.rightArmGroup.rotation.x = -legSwing;
     this.leftArmGroup.rotation.z = -0.05;
     this.rightArmGroup.rotation.z = 0.05;
+    this.rightArmGroup.rotation.y = 0;
+    this.leftArmGroup.rotation.y = 0;
 
     // 3. Sneaking posture
     if (isSneaking) {
@@ -347,6 +378,14 @@ export class PlayerModel {
     }
   }
 
+  private getArmorMaterialForItem(itemId: number): THREE.MeshStandardMaterial {
+    if (itemId >= ItemId.LEATHER_HELMET && itemId <= ItemId.LEATHER_BOOTS) return this.leatherArmorMaterial;
+    if (itemId >= ItemId.GOLDEN_HELMET && itemId <= ItemId.GOLDEN_BOOTS) return this.goldenArmorMaterial;
+    if (itemId >= ItemId.DIAMOND_HELMET && itemId <= ItemId.DIAMOND_BOOTS) return this.diamondArmorMaterial;
+    if (itemId >= ItemId.NETHERITE_HELMET && itemId <= ItemId.NETHERITE_BOOTS) return this.netheriteArmorMaterial;
+    return this.ironArmorMaterial;
+  }
+
   // Update equipped armor pieces
   public updateArmor(inventory?: Inventory) {
     if (!inventory) {
@@ -362,14 +401,14 @@ export class PlayerModel {
     // Helmet
     if (helmet) {
       this.helmetMesh.visible = true;
-      this.helmetMesh.material = helmet.id === ItemId.DIAMOND_HELMET ? this.diamondArmorMaterial : this.ironArmorMaterial;
+      this.helmetMesh.material = this.getArmorMaterialForItem(helmet.id);
     } else {
       this.helmetMesh.visible = false;
     }
 
     // Chestplate & Pauldrons
     if (chestplate) {
-      const mat = chestplate.id === ItemId.DIAMOND_CHESTPLATE ? this.diamondArmorMaterial : this.ironArmorMaterial;
+      const mat = this.getArmorMaterialForItem(chestplate.id);
       this.chestplateMesh.visible = true;
       this.chestplateMesh.material = mat;
       this.leftPauldronMesh.visible = true;
@@ -384,7 +423,7 @@ export class PlayerModel {
 
     // Leggings
     if (leggings) {
-      const mat = leggings.id === ItemId.DIAMOND_LEGGINGS ? this.diamondArmorMaterial : this.ironArmorMaterial;
+      const mat = this.getArmorMaterialForItem(leggings.id);
       this.leftLeggingMesh.visible = true;
       this.leftLeggingMesh.material = mat;
       this.rightLeggingMesh.visible = true;
@@ -396,7 +435,7 @@ export class PlayerModel {
 
     // Boots
     if (boots) {
-      const mat = boots.id === ItemId.DIAMOND_BOOTS ? this.diamondArmorMaterial : this.ironArmorMaterial;
+      const mat = this.getArmorMaterialForItem(boots.id);
       this.leftBootMesh.visible = true;
       this.leftBootMesh.material = mat;
       this.rightBootMesh.visible = true;
@@ -418,61 +457,62 @@ export class PlayerModel {
     this.rightBootMesh.visible = b;
   }
 
-  // Update held item in hand (sword, pickaxe, axe, shovel, bow, block)
+  private disposeHeldItemMesh() {
+    if (!this.heldItemMesh) return;
+    this.handAttachment.remove(this.heldItemMesh);
+    this.heldItemMesh.traverse((child) => {
+      if ((child as THREE.Mesh).isMesh) {
+        const mesh = child as THREE.Mesh;
+        mesh.geometry?.dispose();
+        if (Array.isArray(mesh.material)) {
+          for (const m of mesh.material) {
+            if (m !== this.extrudedItemMaterial) m.dispose();
+          }
+        } else if (mesh.material && mesh.material !== this.extrudedItemMaterial) {
+          mesh.material.dispose();
+        }
+      }
+    });
+    this.heldItemMesh = null;
+  }
+
+  // Update held item in hand (extruded 3D sprites for items/tools/weapons, textured voxel cube for blocks)
   public updateHeldItem(heldItemId: number) {
-    if (this.currentHeldId === heldItemId && this.heldItemMesh) return;
+    if (this.currentHeldId === heldItemId && (this.heldItemMesh || heldItemId === 0)) return;
     this.currentHeldId = heldItemId;
 
-    if (this.heldItemMesh) {
-      this.handAttachment.remove(this.heldItemMesh);
-      this.heldItemMesh = null;
+    this.disposeHeldItemMesh();
+
+    if (heldItemId === 0 || heldItemId === Block.AIR) return;
+
+    const extrudedGeo = this.atlas.buildExtrudedItemGeometry(heldItemId);
+    if (extrudedGeo) {
+      const mesh = new THREE.Mesh(extrudedGeo, this.extrudedItemMaterial);
+      mesh.castShadow = true;
+      mesh.scale.setScalar(0.55);
+      if (heldItemId === ItemId.BOW) {
+        mesh.position.set(0, -0.05, -0.18);
+        mesh.rotation.set(Math.PI / 5, Math.PI / 2, 0);
+      } else if (ITEM_DEFS[heldItemId]?.toolType) {
+        mesh.position.set(0, -0.08, -0.22);
+        mesh.rotation.set(Math.PI / 4, Math.PI / 2, -Math.PI / 8);
+      } else {
+        mesh.position.set(0, -0.06, -0.15);
+        mesh.rotation.set(0.2, Math.PI / 2, 0);
+      }
+      this.handAttachment.add(mesh);
+      this.heldItemMesh = mesh;
+      return;
     }
 
-    if (heldItemId === 0) return;
-
-    if (heldItemId === ItemId.BOW) {
-      const bow = new THREE.Group();
-      const woodMat = new THREE.MeshStandardMaterial({ color: 0x6e4f30, roughness: 0.8 });
-      const stave = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.6, 0.06), woodMat);
-      bow.add(stave);
-      bow.position.set(0, -0.05, -0.15);
-      bow.rotation.set(Math.PI / 4, 0, 0);
-      this.handAttachment.add(bow);
-      this.heldItemMesh = bow;
-    } else if (ITEM_DEFS[heldItemId]?.toolType) {
-      // 3D Tool mesh (pickaxe, sword, axe, shovel)
-      const tool = new THREE.Group();
-      const def = ITEM_DEFS[heldItemId];
-      const tierCol = def.toolTier === 4 ? 0x00d2d3 : (def.toolTier === 3 ? 0xdcdde1 : (def.toolTier === 2 ? 0x7f8c8d : 0x8b5a2b));
-
-      // Handle stick
-      const stickMat = new THREE.MeshStandardMaterial({ color: 0x6e4f30, roughness: 0.8 });
-      const stick = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.5, 0.05), stickMat);
-      tool.add(stick);
-
-      // Tool Head
-      const headMat = new THREE.MeshStandardMaterial({ color: tierCol, roughness: 0.3, metalness: def.toolTier === 3 || def.toolTier === 4 ? 0.7 : 0 });
-      if (def.toolType === 'sword') {
-        const blade = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.45, 0.03), headMat);
-        blade.position.set(0, 0.35, 0);
-        const guard = new THREE.Mesh(new THREE.BoxGeometry(0.2, 0.04, 0.06), stickMat);
-        guard.position.set(0, 0.12, 0);
-        tool.add(blade);
-        tool.add(guard);
-      } else {
-        const pickHead = new THREE.Mesh(new THREE.BoxGeometry(0.3, 0.08, 0.08), headMat);
-        pickHead.position.set(0, 0.22, 0);
-        tool.add(pickHead);
-      }
-
-      tool.position.set(0, -0.1, -0.2);
-      tool.rotation.set(Math.PI / 3, 0, 0);
-      this.handAttachment.add(tool);
-      this.heldItemMesh = tool;
-    } else if (BLOCK_DEFS[heldItemId]) {
-      // Mini voxel block
+    if (BLOCK_DEFS[heldItemId]) {
+      // Mini voxel block using atlas tile UVs on a BoxGeometry
       const blockGeo = new THREE.BoxGeometry(0.22, 0.22, 0.22);
-      const blockMesh = new THREE.Mesh(blockGeo, new THREE.MeshStandardMaterial({ map: this.atlas.texture }));
+      const blockMesh = new THREE.Mesh(
+        blockGeo,
+        new THREE.MeshStandardMaterial({ map: this.atlas.texture, roughness: 0.85 })
+      );
+      blockMesh.castShadow = true;
       blockMesh.position.set(0, -0.1, -0.15);
       blockMesh.rotation.set(0.3, 0.5, 0);
       this.handAttachment.add(blockMesh);
@@ -481,12 +521,36 @@ export class PlayerModel {
   }
 
   public dispose() {
-    this.skinMaterial.dispose();
-    this.hairMaterial.dispose();
-    this.shirtMaterial.dispose();
-    this.pantsMaterial.dispose();
-    this.shoesMaterial.dispose();
-    this.ironArmorMaterial.dispose();
-    this.diamondArmorMaterial.dispose();
+    this.disposeHeldItemMesh();
+    const sharedMats = new Set<THREE.Material>([
+      this.skinMaterial,
+      this.hairMaterial,
+      this.shirtMaterial,
+      this.pantsMaterial,
+      this.shoesMaterial,
+      this.leatherArmorMaterial,
+      this.goldenArmorMaterial,
+      this.ironArmorMaterial,
+      this.diamondArmorMaterial,
+      this.netheriteArmorMaterial,
+      this.extrudedItemMaterial
+    ]);
+    if (this.faceMaterial) sharedMats.add(this.faceMaterial);
+
+    const disposedGeos = new Set<THREE.BufferGeometry>();
+    this.group.traverse((child) => {
+      if ((child as THREE.Mesh).isMesh) {
+        const mesh = child as THREE.Mesh;
+        if (mesh.geometry && !disposedGeos.has(mesh.geometry)) {
+          disposedGeos.add(mesh.geometry);
+          mesh.geometry.dispose();
+        }
+      }
+    });
+
+    for (const mat of sharedMats) {
+      mat.dispose();
+    }
+    this.faceTexture?.dispose();
   }
 }

@@ -114,6 +114,7 @@ export class AdvancementManager {
   }
 
   private initDOM() {
+    if (typeof document === 'undefined') return;
     let el = document.getElementById('advancement-toast-container');
     if (!el) {
       el = document.createElement('div');
@@ -127,6 +128,24 @@ export class AdvancementManager {
     return this.completed.has(id);
   }
 
+  public getAllAdvancements(): AdvancementDef[] {
+    return Object.values(ADVANCEMENTS);
+  }
+
+  public serialize(): string[] {
+    return Array.from(this.completed);
+  }
+
+  public deserialize(ids: string[]) {
+    this.completed.clear();
+    if (!Array.isArray(ids)) return;
+    for (const id of ids) {
+      if (typeof id === 'string' && ADVANCEMENTS[id]) {
+        this.completed.add(id);
+      }
+    }
+  }
+
   public award(id: string) {
     if (this.completed.has(id)) return;
     const def = ADVANCEMENTS[id];
@@ -138,6 +157,7 @@ export class AdvancementManager {
   }
 
   private showToast(def: AdvancementDef) {
+    if (typeof document === 'undefined') return;
     if (!this.container) this.initDOM();
     if (!this.container) return;
 

@@ -2,6 +2,8 @@ import * as THREE from 'three';
 import { TextureAtlas } from './textures/TextureAtlas';
 import { SoundManager } from './audio/SoundManager';
 import { World } from './world/World';
+import { TerrainGenerator, BiomeType } from './world/TerrainGenerator';
+import { CHUNK_VOLUME } from './world/Chunk';
 import { Player } from './player/Player';
 import { Controls } from './player/Controls';
 import { Inventory } from './gameplay/Inventory';
@@ -9,6 +11,7 @@ import { CraftingManager } from './gameplay/Crafting';
 import { BlockInteraction } from './gameplay/BlockInteraction';
 import { DayNightCycle } from './gameplay/DayNightCycle';
 import { HUD } from './ui/HUD';
+import { DragDropManager } from './ui/DragDropManager';
 import { InventoryGUI } from './ui/InventoryGUI';
 import { DebugScreen } from './ui/DebugScreen';
 import { PauseMenu } from './ui/PauseMenu';
@@ -29,12 +32,22 @@ import { PotionManager } from './gameplay/PotionManager';
 import { AdvancementManager } from './gameplay/Advancements';
 import { DeathScreen } from './ui/DeathScreen';
 import { Block, ItemId } from './world/BlockTypes';
-import { BiomeType } from './world/TerrainGenerator';
 import { RedstoneManager } from './gameplay/RedstoneManager';
 import { EnchantingGUI } from './ui/EnchantingGUI';
-import { calculateRenderDimensions } from './config/GraphicsSettings';
+import {
+  AnyGraphicsPreset,
+  calculateRenderDimensions,
+  GRAPHICS_PRESET_CONFIGS,
+  normalizeGraphicsPreset
+} from './config/GraphicsSettings';
 import { SplashSystem } from './gameplay/SplashSystem';
 import { ParticleEmitterSystem } from './gameplay/ParticleEmitter';
+import {
+  rleDecode,
+  rleEncode,
+  SerializedWorldState,
+  WorldStorage
+} from './persistence/WorldStorage';
 
 class Game {
   public canvas: HTMLCanvasElement;
@@ -64,6 +77,7 @@ class Game {
   public redstoneManager!: RedstoneManager;
 
   // UI
+  public dragDrop!: DragDropManager;
   public hud!: HUD;
   public inventoryGui!: InventoryGUI;
   public tradingGui!: TradingGUI;
@@ -77,46 +91,58 @@ class Game {
   public options!: OptionsManager;
   public advancements!: AdvancementManager;
   public deathScreen!: DeathScreen;
+
   private caveAmbienceTimer: number = 30.0;
   private biomeAmbienceTimer: number = 8.0;
+  private autoSaveTimer: number = 30.0;
 
   public isInGame: boolean = false;
-  public currentResolutionPreset: string = '1080p';
+  public currentWorldMeta: WorldSaveMetadata | null = null;
+  public currentResolutionPreset: string = 'native';
   public currentRenderScale: number = 1.0;
   public targetFps: number = 0;
+  public fogEnabled: boolean = true;
+  public hudVisible: boolean = true;
+
   private fpsInterval: number = 0;
   private lastRenderTime: number = 0;
   private lastTime: number = 0;
-  private titlePanoramaAngle: number = 0;
+  private titlePanoramaAngle: number = 0.45;
+  private tempLookDir: THREE.Vector3 = new THREE.Vector3();
+  private titleCenter: THREE.Vector3 = new THREE.Vector3(0, 62, 0);
+  private fogSkyScratch: THREE.Color = new THREE.Color();
+  private fogTargetScratch: THREE.Color = new THREE.Color();
 
   constructor() {
     this.canvas = document.getElementById('webgl-canvas') as HTMLCanvasElement;
 
-    // Three.js renderer setup with RTX ACESFilmic tone mapping
+    // WebGL2 Renderer: RTXPipeline handles ACES tonemapping cleanly in HDR
     this.renderer = new THREE.WebGLRenderer({
       canvas: this.canvas,
       antialias: false,
-      powerPreference: 'high-performance'
+      powerPreference: 'high-performance',
+      preserveDrawingBuffer: false
     });
     this.renderer.setSize(window.innerWidth, window.innerHeight);
     this.renderer.setPixelRatio(1);
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
-    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.15;
+    this.renderer.outputColorSpace = THREE.SRGBColorSpace;
+    this.renderer.toneMapping = THREE.NoToneMapping;
+    this.renderer.toneMappingExposure = 1.0;
 
-    // Three.js scene & camera
     this.scene = new THREE.Scene();
-    this.scene.fog = new THREE.FogExp2(0x78a7ff, 0.015);
+    this.scene.fog = new THREE.FogExp2(0x78a7ff, 0.0065);
 
-    this.camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 500);
+    this.camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 560);
     this.scene.add(this.camera);
 
     (window as any).game = this;
     this.initSystems();
     this.initEvents();
-    this.setGraphicsPreset('rtx');
-    this.applyResolution('1080p', 1.0);
+    this.loadPersistedOptions();
+    this.applyResolution(this.currentResolutionPreset, this.currentRenderScale);
+    this.setupTitleVista();
     this.startLoop();
   }
 
@@ -131,7 +157,7 @@ class Game {
     this.currentResolutionPreset = dimensions.preset;
     this.currentRenderScale = dimensions.scale;
 
-    const aspect = window.innerWidth / window.innerHeight;
+    const aspect = Math.max(0.1, window.innerWidth / Math.max(1, window.innerHeight));
     this.camera.aspect = aspect;
     this.camera.updateProjectionMatrix();
 
@@ -148,36 +174,52 @@ class Game {
     return { width: dimensions.width, height: dimensions.height };
   }
 
-  public setGraphicsPreset(preset: 'retro' | 'fancy' | 'rtx') {
-    if (preset === 'rtx') {
-      this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-      this.renderer.toneMappingExposure = 1.00;
-      this.renderer.shadowMap.enabled = true;
-      this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
-      this.dayNight.setShadowResolution(2048);
-      this.dayNight.setCloudQuality('fancy');
-      this.world.setGraphicsPreset('rtx');
-      this.rtxPipeline?.setGraphicsPreset('rtx');
-    } else {
-      // Clean Vanilla: authentic Minecraft lighting, linear sRGB tone mapping, crisp bright voxel colors without overexposure
-      this.renderer.toneMapping = THREE.LinearToneMapping;
-      this.renderer.toneMappingExposure = 0.58;
+  public setGraphicsPreset(preset: AnyGraphicsPreset) {
+    const normalized = normalizeGraphicsPreset(preset);
+    const cfg = GRAPHICS_PRESET_CONFIGS[normalized];
+
+    const worldPreset =
+      normalized === 'ultra' ? 'rtx-ultra' :
+      normalized === 'high' ? 'rtx' :
+      normalized === 'medium' ? 'fancy' : 'retro';
+
+    if (normalized === 'fast') {
       this.renderer.shadowMap.enabled = false;
       this.dayNight.setShadowResolution(0);
-      this.dayNight.setCloudQuality('fast');
-      this.world.setGraphicsPreset('retro');
-      this.rtxPipeline?.setGraphicsPreset('retro');
+      this.dayNight.setCloudQuality(cfg.cloudQuality);
+      this.world.setGraphicsPreset(worldPreset);
+      this.rtxPipeline?.setGraphicsPreset(normalized);
+      this.renderer.toneMapping = THREE.LinearToneMapping;
+      this.renderer.toneMappingExposure = 0.92;
+    } else {
+      this.renderer.shadowMap.enabled = cfg.shadowResolution > 0;
+      this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+      this.dayNight.setShadowResolution(cfg.shadowResolution);
+      this.dayNight.setCloudQuality(cfg.cloudQuality);
+      this.world.setGraphicsPreset(worldPreset);
+      this.rtxPipeline?.setGraphicsPreset(normalized);
+      // RTXPipeline applies ACES Filmic tonemapping in its grading pass
+      this.renderer.toneMapping = THREE.NoToneMapping;
+      this.renderer.toneMappingExposure = 1.0;
     }
   }
 
   public setExposure(val: number) {
-    this.renderer.toneMappingExposure = val;
-    if (this.rtxPipeline?.gradingPass?.uniforms?.exposure) {
-      this.rtxPipeline.gradingPass.uniforms.exposure.value = val;
+    if (this.rtxPipeline?.isEnabled) {
+      this.renderer.toneMappingExposure = 1.0;
+      if (this.rtxPipeline.gradingPass?.uniforms?.exposure) {
+        this.rtxPipeline.gradingPass.uniforms.exposure.value = val;
+      }
+    } else {
+      this.renderer.toneMappingExposure = val;
     }
   }
 
   public setToneMapping(mode: 'aces' | 'reinhard' | 'off') {
+    if (this.rtxPipeline?.isEnabled) {
+      this.renderer.toneMapping = THREE.NoToneMapping;
+      return;
+    }
     if (mode === 'aces') {
       this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     } else if (mode === 'reinhard') {
@@ -192,11 +234,40 @@ class Game {
     this.fpsInterval = fps > 0 ? 1000 / fps : 0;
   }
 
+  public setFogEnabled(enabled: boolean) {
+    this.fogEnabled = enabled;
+    if (!enabled) {
+      this.scene.fog = null;
+    } else if (!this.scene.fog) {
+      this.scene.fog = new THREE.FogExp2(0x78a7ff, 0.0065);
+    }
+  }
+
+  public setAutoStep(enabled: boolean) {
+    if (this.player) {
+      this.player.autoStep = enabled;
+    }
+  }
+
   public toggleFullscreen() {
     if (!document.fullscreenElement) {
       document.documentElement.requestFullscreen().catch(() => {});
     } else {
       document.exitFullscreen().catch(() => {});
+    }
+  }
+
+  public captureScreenshot() {
+    this.rtxPipeline.render(0);
+    try {
+      const dataUrl = this.canvas.toDataURL('image/png');
+      const a = document.createElement('a');
+      a.href = dataUrl;
+      a.download = `minecraft-horizon-${Date.now()}.png`;
+      a.click();
+      this.player?.showToast('Screenshot saved!');
+    } catch {
+      this.player?.showToast('Screenshot failed');
     }
   }
 
@@ -207,13 +278,15 @@ class Game {
     this.crafting = new CraftingManager();
     this.inventory = new Inventory();
 
-    // World with default seed
-    this.world = new World(this.scene, this.atlas, 1337, 'default');
+    // Seed 2026 creates a scenic lake/cherry/alpine vista around spawn
+    this.world = new World(this.scene, this.atlas, 2026, 'default');
     this.dayNight = new DayNightCycle(this.scene);
 
     // Player
     this.player = new Player(this.camera, this.controls, this.world, this.sounds, this.atlas);
     this.player.inventory = this.inventory;
+    this.player.handContainer.visible = false;
+    this.player.playerModel.group.visible = false;
 
     // Block interaction
     this.interaction = new BlockInteraction(
@@ -225,7 +298,8 @@ class Game {
       this.inventory,
       this.atlas
     );
-    // Visual Effects: Dynamic Water Splash & Ripples, Atmospheric Particle Emitters
+
+    // Visual Effects: Pooled Splashes & GPU Instanced Particles
     this.splashSystem = new SplashSystem(this.scene, this.world);
     this.particleEmitter = new ParticleEmitterSystem(this.scene);
     this.interaction.splashSystem = this.splashSystem;
@@ -238,24 +312,40 @@ class Game {
 
     // Mobs Manager
     this.mobManager = new MobManager(this.scene, this.world, this.sounds);
+    this.mobManager.particleEmitter = (type, pos) => {
+      if (type === 'explosion') {
+        this.particleEmitter.spawnEmbers(pos, 18);
+        this.particleEmitter.spawnDust(pos, 16, 0x555555);
+      } else if (type === 'burn') {
+        this.particleEmitter.spawnEmbers(pos, 5);
+      } else if (type === 'heart') {
+        this.particleEmitter.spawnCritStars(pos, 4);
+      } else {
+        this.particleEmitter.spawnDust(pos, 8, 0xe8eef5);
+      }
+    };
     this.interaction.mobManager = this.mobManager;
 
     // Potion Manager
     this.potionManager = new PotionManager(this.player, this.scene, this.sounds);
     this.interaction.potionManager = this.potionManager;
 
-    // UI Modules
+    // Unified DragDrop & UI Modules
+    this.dragDrop = new DragDropManager(this.atlas, this.sounds);
     this.hud = new HUD(this.player, this.inventory, this.atlas);
-    this.inventoryGui = new InventoryGUI(this.player, this.inventory, this.crafting, this.atlas);
+    this.inventoryGui = new InventoryGUI(this.player, this.inventory, this.crafting, this.atlas, this.dragDrop);
     this.tradingGui = new TradingGUI(this.player, this.inventory, this.atlas, this.sounds);
     this.furnaceManager = new FurnaceManager();
-    this.furnaceGui = new FurnaceGUI(this.player, this.inventory, this.furnaceManager, this.atlas, this.sounds);
+    this.furnaceGui = new FurnaceGUI(this.player, this.inventory, this.furnaceManager, this.atlas, this.sounds, this.dragDrop);
     this.chestManager = new ChestManager();
-    this.chestGui = new ChestGUI(this.player, this.inventory, this.chestManager, this.atlas, this.sounds);
+    this.chestGui = new ChestGUI(this.player, this.inventory, this.chestManager, this.atlas, this.sounds, this.dragDrop);
+    this.interaction.chestManager = this.chestManager;
+
     this.debugScreen = new DebugScreen(this.player, this.world);
     this.pauseMenu = new PauseMenu(this.player, this.sounds);
     this.mainMenu = new MainMenu(this.sounds);
     this.chat = new Chat(this.player, this.inventory, this.dayNight);
+
     // Dynamic Weather System
     this.weatherSystem = new WeatherSystem(this.scene, this.sounds);
     this.chat.weatherSystem = this.weatherSystem;
@@ -269,22 +359,28 @@ class Game {
       this.interaction.itemEntities.push(item);
     };
 
-    // Interactive Enchanting GUI
-    this.enchantingGui = new EnchantingGUI(this.player, this.inventory, this.atlas, this.interaction.enchantingManager);
+    // Enchanting GUI
+    this.enchantingGui = new EnchantingGUI(
+      this.player,
+      this.inventory,
+      this.atlas,
+      this.interaction.enchantingManager,
+      this.dragDrop
+    );
 
-    // Advancement & Death Screen Systems
+    // Advancements & Death Screen
     this.advancements = new AdvancementManager(this.sounds);
     this.deathScreen = new DeathScreen(this.sounds);
 
-    // Pass advancements to components
     this.interaction.advancements = this.advancements;
     this.inventoryGui.advancements = this.advancements;
     this.tradingGui.advancements = this.advancements;
     this.furnaceGui.advancements = this.advancements;
 
-    // RTX Shaders & Post-processing Pipeline
+    // Post-Processing Pipeline
     this.rtxPipeline = new RTXPipeline(this.renderer, this.scene, this.camera);
 
+    // Options Manager
     this.options = new OptionsManager(
       this.player,
       this.world,
@@ -299,53 +395,46 @@ class Game {
         setTargetFps: (fps) => this.setTargetFps(fps),
         toggleFullscreen: () => this.toggleFullscreen(),
         toggleGodRays: () => this.rtxPipeline.toggleGodRays(),
-        toggleBloom: () => this.rtxPipeline.toggleBloom()
+        toggleBloom: () => this.rtxPipeline.toggleBloom(),
+        setFogEnabled: (enabled) => this.setFogEnabled(enabled),
+        setAutoStep: (enabled) => this.setAutoStep(enabled)
       },
       this.weatherSystem
     );
 
-    // Trading & Combat callbacks
-    this.interaction.onOpenTrading = () => {
-      this.tradingGui.open();
+    this.options.onSettingsChanged = () => {
+      WorldStorage.saveOptions(this.options.getSettingsState());
     };
 
-    this.interaction.onOpenFurnace = (pos) => {
-      this.furnaceGui.open(pos);
-    };
+    // Container interactions
+    this.interaction.onOpenTrading = () => this.tradingGui.open();
+    this.interaction.onOpenFurnace = (pos) => this.furnaceGui.open(pos);
+    this.interaction.onOpenChest = (pos) => this.chestGui.open(pos);
+    this.interaction.onOpenEnchanting = (pos) => this.enchantingGui.open(pos);
 
-    this.interaction.onOpenChest = (pos) => {
-      this.chestGui.open(pos);
-    };
-
-    this.interaction.onOpenEnchanting = (pos) => {
-      this.enchantingGui.open(pos);
-    };
-
-    // Bed Manager & Sleep interaction
+    // Bed & Sleep
     this.bedManager = new BedManager(this.player, this.dayNight, this.sounds, this.chat);
     this.bedManager.advancements = this.advancements;
-    this.interaction.onOpenBed = (pos) => {
-      this.bedManager.trySleep(pos);
-    };
+    this.interaction.onOpenBed = (pos) => this.bedManager.trySleep(pos);
 
-    this.mobManager.onVillagerInteract = () => {
-      this.tradingGui.open();
-    };
-
-    this.mobManager.onPlayerDamage = (dmg) => {
-      this.player.takeDamage(dmg);
-    };
-
+    // Mobs
+    this.mobManager.onVillagerInteract = () => this.tradingGui.open();
+    this.mobManager.onPlayerDamage = (dmg) => this.player.takeDamage(dmg);
     this.mobManager.onSpawnDropItem = (id, count, pos) => {
+      if (count <= 0) return;
       const item = new ItemEntity(this.scene, this.world, id, count, pos);
       this.interaction.itemEntities.push(item);
       this.interaction.spawnExperienceOrbs(pos, 2, 1);
     };
 
-    // Player Death & Respawn callbacks
+    // Player Death & Respawn
     this.player.onDeath = () => {
       this.controls.unlockPointer();
-      const score = Math.floor(this.player.level * 100 + this.player.xp * 7 + this.inventory.getItemCount(ItemId.DIAMOND) * 50);
+      const score = Math.floor(
+        this.player.level * 100 +
+        this.player.xp * 7 +
+        this.inventory.getItemCount(ItemId.DIAMOND) * 50
+      );
       this.deathScreen.show(score);
     };
 
@@ -354,13 +443,24 @@ class Game {
       this.controls.lockPointer();
     };
 
-    this.deathScreen.onQuitToTitle = () => {
+    this.deathScreen.onQuitToTitle = async () => {
+      await this.saveCurrentWorld();
       this.quitToTitle();
     };
 
-    // Hook callbacks
+    // Hook controls
     this.controls.onToggleInventory = () => {
-      if (!this.isInGame || this.pauseMenu.isPaused || this.tradingGui.isOpen || this.furnaceGui.isOpen || this.chestGui.isOpen || this.enchantingGui.isOpen || this.deathScreen.isOpen) return;
+      if (
+        !this.isInGame ||
+        this.pauseMenu.isPaused ||
+        this.tradingGui.isOpen ||
+        this.furnaceGui.isOpen ||
+        this.chestGui.isOpen ||
+        this.enchantingGui.isOpen ||
+        this.deathScreen.isOpen
+      ) {
+        return;
+      }
       this.inventoryGui.toggle(false);
     };
 
@@ -388,7 +488,6 @@ class Game {
       } else if (controlsEl && !controlsEl.classList.contains('hidden')) {
         controlsEl.classList.add('hidden');
       } else {
-        // Toggle in/out of pointer lock directly with Escape
         this.pauseMenu.toggle();
       }
     };
@@ -429,86 +528,236 @@ class Game {
       }
     };
 
+    this.controls.onToggleHud = () => {
+      if (!this.isInGame) return;
+      this.hudVisible = !this.hudVisible;
+      this.hud.setHudVisible(this.hudVisible);
+      this.player.handContainer.visible = this.hudVisible && this.player.perspective === 0;
+    };
+
+    this.controls.onTakeScreenshot = () => {
+      this.captureScreenshot();
+    };
+
     this.controls.onOpenChat = () => {
-      if (this.isInGame && !this.pauseMenu.isPaused && !this.inventoryGui.isOpen) {
+      if (
+        this.isInGame &&
+        !this.pauseMenu.isPaused &&
+        !this.inventoryGui.isOpen &&
+        !this.chestGui.isOpen &&
+        !this.furnaceGui.isOpen &&
+        !this.enchantingGui.isOpen &&
+        !this.tradingGui.isOpen
+      ) {
         this.chat.open();
       }
     };
 
     this.controls.onDropItem = () => {
       if (!this.isInGame) return;
-      const stack = this.inventory.getSelectedItem();
-      if (stack) {
-        this.inventory.removeFromSlot(this.inventory.getSelectedSlot(), 1);
-        const lookDir = new THREE.Vector3(0, 0, -1).applyQuaternion(this.camera.quaternion).normalize();
-        const dropPos = this.player.position.clone().add(new THREE.Vector3(0, 1.4, 0)).add(lookDir.clone().multiplyScalar(0.8));
-        this.interaction.breakBlock(dropPos, stack.id); // Drops item entity
+      if (
+        this.pauseMenu.isPaused ||
+        this.inventoryGui.isOpen ||
+        this.chestGui.isOpen ||
+        this.furnaceGui.isOpen ||
+        this.enchantingGui.isOpen ||
+        this.tradingGui.isOpen ||
+        this.chat.isOpen
+      ) {
+        return;
       }
+      this.interaction.dropHeldItem();
     };
 
     this.controls.onSlotSelect = (slotDeltaOrIndex: number) => {
       if (slotDeltaOrIndex < 0 || slotDeltaOrIndex > 8) {
-        // Delta from wheel
         const current = this.inventory.getSelectedSlot();
         this.inventory.setSelectedSlot(current + slotDeltaOrIndex);
       } else {
-        // Direct number index
         this.inventory.setSelectedSlot(slotDeltaOrIndex);
       }
       this.sounds.playClick();
     };
 
-    // Main menu start world callback
+    // Main menu callbacks
     this.mainMenu.onStartWorld = (meta: WorldSaveMetadata) => {
       this.startWorld(meta);
     };
 
-    // Pause menu quit to title callback
-    this.pauseMenu.onQuitToTitle = () => {
-      this.quitToTitle();
+    this.mainMenu.onDeleteWorld = (worldId: string) => {
+      WorldStorage.deleteWorld(worldId);
     };
 
-    // Pre-generate title panorama chunk
-    this.world.updateAroundPlayer(0, 0);
+    // Pause menu Save & Quit callbacks
+    this.pauseMenu.onSaveWorld = async () => {
+      await this.saveCurrentWorld();
+      this.player?.showToast('World saved!');
+    };
+
+    this.pauseMenu.onQuitToTitle = async () => {
+      await this.saveCurrentWorld();
+      this.quitToTitle();
+    };
+  }
+
+  private loadPersistedOptions() {
+    const saved = WorldStorage.loadOptions();
+    if (saved) {
+      this.options.applySettingsState(saved);
+    } else {
+      this.setGraphicsPreset('high');
+    }
+  }
+
+  private setupTitleVista() {
+    this.world.renderDistance = Math.max(this.world.renderDistance, 6);
+    this.world.generateImmediateSpawnArea(0, 0);
+    this.world.updateAroundPlayer(0, 0, 0.016);
+    const spawn = this.world.getSafeSpawnLocation(0, 0);
+    this.titleCenter.set(spawn.x, Math.max(TerrainGenerator.SEA_LEVEL + 4, spawn.y + 3), spawn.z);
+    // Warm golden-hour sunlight slicing across terrain & lakes for the title panorama
+    this.dayNight.time = 11350;
+    this.dayNight.isTimeAdvancing = false;
+    this.dayNight.update(0, this.titleCenter, 1.0, 'overworld');
+    this.player.handContainer.visible = false;
+    this.player.playerModel.group.visible = false;
   }
 
   private initEvents() {
     window.addEventListener('resize', () => {
       this.applyResolution(this.currentResolutionPreset, this.currentRenderScale);
     });
+
+    window.addEventListener('beforeunload', () => {
+      if (this.isInGame && this.currentWorldMeta) {
+        void this.saveCurrentWorld();
+      }
+    });
   }
 
-  private startWorld(meta: WorldSaveMetadata) {
-    this.isInGame = true;
-    this.player.gameMode = meta.gameMode;
-    this.player.isFlying = meta.gameMode === 'creative';
+  public async saveCurrentWorld(): Promise<void> {
+    if (!this.isInGame || !this.currentWorldMeta) return;
 
-    // Reinitialize world with chosen seed and world type
+    const modifiedRaw = this.world.exportModifiedChunks();
+    const overworld: { cx: number; cz: number; rle: number[] }[] = [];
+    const nether: { cx: number; cz: number; rle: number[] }[] = [];
+    const end: { cx: number; cz: number; rle: number[] }[] = [];
+
+    for (const entry of modifiedRaw) {
+      const packed = {
+        cx: entry.cx,
+        cz: entry.cz,
+        rle: Array.from(rleEncode(entry.data))
+      };
+      if (entry.dimension === 'overworld') overworld.push(packed);
+      else if (entry.dimension === 'nether') nether.push(packed);
+      else end.push(packed);
+    }
+
+    const state: SerializedWorldState = {
+      version: 1,
+      savedAt: Date.now(),
+      seed: this.currentWorldMeta.seed,
+      worldType: this.currentWorldMeta.worldType,
+      dimension: this.world.currentDimension,
+      time: this.dayNight.time,
+      dayCount: this.dayNight.dayCount,
+      weather: this.weatherSystem.weatherType,
+      player: {
+        pos: [this.player.position.x, this.player.position.y, this.player.position.z],
+        yaw: this.player.yaw,
+        pitch: this.player.pitch,
+        health: this.player.health,
+        hunger: this.player.hunger,
+        saturation: this.player.saturation,
+        air: this.player.air,
+        xp: this.player.xp,
+        level: this.player.level,
+        gameMode: this.player.gameMode,
+        isFlying: this.player.isFlying,
+        respawnPoint: this.player.respawnPoint
+          ? [this.player.respawnPoint.x, this.player.respawnPoint.y, this.player.respawnPoint.z]
+          : null
+      },
+      inventory: JSON.parse(this.inventory.serialize()),
+      modifiedChunks: { overworld, nether, end },
+      chests: this.chestManager.serialize(),
+      furnaces: this.furnaceManager.serialize(),
+      redstoneLevers: this.redstoneManager.serializeLevers(),
+      advancements: this.advancements.serialize()
+    };
+
+    await WorldStorage.saveWorld(this.currentWorldMeta.id, state);
+  }
+
+  private async startWorld(meta: WorldSaveMetadata) {
+    this.isInGame = true;
+    this.currentWorldMeta = meta;
+    this.autoSaveTimer = 30.0;
+    this.hudVisible = true;
+    this.hud.setHudVisible(true);
+
+    const saved = await WorldStorage.loadWorld(meta.id);
+
+    // Reset interaction transient entities
+    for (const item of this.interaction.itemEntities) item.dispose();
+    for (const orb of this.interaction.experienceOrbs) orb.dispose();
+    for (const arrow of this.interaction.arrows) arrow.dispose();
+    for (const boat of this.interaction.boats) boat.dispose();
+    for (const cart of this.interaction.minecarts) cart.dispose();
+    this.interaction.itemEntities = [];
+    this.interaction.experienceOrbs = [];
+    this.interaction.arrows = [];
+    this.interaction.boats = [];
+    this.interaction.minecarts = [];
+
+    // Reinitialize world with chosen seed & worldType
     this.world.dispose();
     this.mobManager.dispose();
     this.world = new World(this.scene, this.atlas, meta.seed, meta.worldType);
+    this.world.smoothLighting = this.options.smoothLighting;
+    this.world.waterShimmer = this.options.waterShimmer;
+    this.options.world = this.world;
+    this.debugScreen.world = this.world;
     this.player.world = this.world;
     this.interaction.world = this.world;
 
+    // Reapply current graphics preset & render distance
+    this.setGraphicsPreset(this.options.currentGraphicsPreset);
+    const rdSlider = document.getElementById('render-dist-slider') as HTMLInputElement | null;
+    if (rdSlider) {
+      this.world.renderDistance = parseInt(rdSlider.value, 10) || 6;
+    }
+
     this.mobManager = new MobManager(this.scene, this.world, this.sounds);
+    this.mobManager.particleEmitter = (type, pos) => {
+      if (type === 'explosion') {
+        this.particleEmitter.spawnEmbers(pos, 18);
+        this.particleEmitter.spawnDust(pos, 16, 0x555555);
+      } else if (type === 'burn') {
+        this.particleEmitter.spawnEmbers(pos, 5);
+      } else if (type === 'heart') {
+        this.particleEmitter.spawnCritStars(pos, 4);
+      } else {
+        this.particleEmitter.spawnDust(pos, 8, 0xe8eef5);
+      }
+    };
     this.interaction.mobManager = this.mobManager;
-    this.mobManager.onVillagerInteract = () => {
-      this.tradingGui.open();
-    };
-    this.mobManager.onPlayerDamage = (dmg) => {
-      this.player.takeDamage(dmg);
-    };
+    this.mobManager.onVillagerInteract = () => this.tradingGui.open();
+    this.mobManager.onPlayerDamage = (dmg) => this.player.takeDamage(dmg);
     this.mobManager.onSpawnDropItem = (id, count, pos) => {
+      if (count <= 0) return;
       const item = new ItemEntity(this.scene, this.world, id, count, pos);
       this.interaction.itemEntities.push(item);
       this.interaction.spawnExperienceOrbs(pos, 2, 1);
     };
 
-    // Reinitialize furnace, chest, and redstone systems for this world
     this.furnaceManager = new FurnaceManager();
     this.furnaceGui.furnaceManager = this.furnaceManager;
     this.chestManager = new ChestManager();
     this.chestGui.chestManager = this.chestManager;
+    this.interaction.chestManager = this.chestManager;
+
     this.redstoneManager.dispose();
     this.redstoneManager = new RedstoneManager(this.world, this.sounds, this.scene);
     this.redstoneManager.setEntities(this.player, this.mobManager);
@@ -518,23 +767,84 @@ class Game {
       this.interaction.itemEntities.push(item);
     };
 
-    // Generate spawn chunks immediately
-    this.world.generateImmediateSpawnArea(0, 0);
-    this.world.updateAroundPlayer(0, 0, 0.016);
+    this.dayNight.isTimeAdvancing = true;
 
-    // Find dry solid surface position at or near spawn
-    const spawnLoc = this.world.getSafeSpawnLocation(0, 0);
-    this.player.setPosition(spawnLoc.x + 0.5, spawnLoc.y + 1.2, spawnLoc.z + 0.5);
+    if (saved) {
+      // Restore saved chunks before spawn generation
+      const imported: any[] = [];
+      const unpack = (dim: 'overworld' | 'nether' | 'end', list: { cx: number; cz: number; rle: number[] }[]) => {
+        for (const item of list || []) {
+          imported.push({
+            dimension: dim,
+            cx: item.cx,
+            cz: item.cz,
+            data: rleDecode(new Uint8Array(item.rle), CHUNK_VOLUME)
+          });
+        }
+      };
+      unpack('overworld', saved.modifiedChunks?.overworld);
+      unpack('nether', saved.modifiedChunks?.nether);
+      unpack('end', saved.modifiedChunks?.end);
+      this.world.importModifiedChunks(imported);
 
-    // Populate a few natural grazing animals in distant meadows (sparse & realistic)
-    this.mobManager.spawnNaturalHerds(this.player.position);
+      if (saved.dimension && saved.dimension !== 'overworld') {
+        this.world.switchDimension(saved.dimension);
+      }
 
-    // Ensure bright sunny morning/midday at world start
-    this.dayNight.time = 6000;
-    this.dayNight.update(0, this.player.position);
+      this.player.gameMode = saved.player.gameMode || meta.gameMode;
+      this.player.isFlying = saved.player.isFlying;
+      this.player.health = saved.player.health ?? 20;
+      this.player.hunger = saved.player.hunger ?? 20;
+      this.player.saturation = saved.player.saturation ?? 5.0;
+      this.player.air = saved.player.air ?? 300;
+      this.player.xp = saved.player.xp ?? 0;
+      this.player.level = saved.player.level ?? 0;
+      this.player.yaw = saved.player.yaw ?? 0;
+      this.player.pitch = saved.player.pitch ?? 0;
+      this.player.respawnPoint = saved.player.respawnPoint
+        ? new THREE.Vector3(...saved.player.respawnPoint)
+        : null;
 
-    // Ensure texture atlas offset is perfectly aligned
-    this.atlas.texture.offset.set(0, 0);
+      this.inventory.deserialize(JSON.stringify(saved.inventory));
+      this.chestManager.deserialize(saved.chests);
+      this.furnaceManager.deserialize(saved.furnaces);
+      this.redstoneManager.loadLevers(saved.redstoneLevers || []);
+      this.advancements.deserialize(saved.advancements || []);
+
+      this.dayNight.dayCount = saved.dayCount ?? 0;
+      this.dayNight.setTime(saved.time ?? 4500);
+      this.weatherSystem.setWeather(saved.weather || 'clear');
+
+      const [px, py, pz] = saved.player.pos;
+      this.world.generateImmediateSpawnArea(px, pz);
+      this.world.updateAroundPlayer(px, pz, 0.016);
+      this.player.setPosition(px, py, pz);
+    } else {
+      this.player.gameMode = meta.gameMode;
+      this.player.isFlying = meta.gameMode === 'creative';
+      this.player.health = 20;
+      this.player.hunger = 20;
+      this.player.saturation = 5.0;
+      this.player.air = 300;
+      this.player.xp = 0;
+      this.player.level = 0;
+      this.player.respawnPoint = null;
+      this.inventory.clear();
+      this.inventory.initDefaultStartingItems();
+
+      this.world.generateImmediateSpawnArea(0, 0);
+      this.world.updateAroundPlayer(0, 0, 0.016);
+      const spawnLoc = this.world.getSafeSpawnLocation(0, 0);
+      this.player.setPosition(spawnLoc.x + 0.5, spawnLoc.y + 1.2, spawnLoc.z + 0.5);
+      this.dayNight.dayCount = 0;
+      this.dayNight.setTime(4200); // Bright golden morning
+      this.weatherSystem.setWeather('clear');
+      this.mobManager.spawnNaturalHerds(this.player.position);
+    }
+
+    this.player.setHeldItem(this.inventory.getSelectedItem()?.id || 0);
+    this.player.handContainer.visible = true;
+    this.dayNight.update(0, this.player.position, this.weatherSystem.getSunAttenuation(), this.world.currentDimension);
 
     this.deathScreen.hide();
     this.hud.show();
@@ -544,6 +854,7 @@ class Game {
 
   private quitToTitle() {
     this.isInGame = false;
+    this.currentWorldMeta = null;
     this.controls.unlockPointer();
     this.deathScreen.hide();
     this.hud.hide();
@@ -551,8 +862,19 @@ class Game {
     this.tradingGui.close();
     this.furnaceGui.close();
     this.chestGui.close();
+    this.enchantingGui.close();
+    this.chat.close();
+    this.pauseMenu.close();
+    this.player.handContainer.visible = false;
+    this.player.playerModel.group.visible = false;
     this.mainMenu.showTitleScreen();
     this.sounds.stopAmbientMusic();
+
+    // Restore scenic Golden-Hour title vista
+    if (this.world.currentDimension !== 'overworld') {
+      this.world.switchDimension('overworld');
+    }
+    this.setupTitleVista();
   }
 
   private startLoop() {
@@ -570,24 +892,47 @@ class Game {
       }
 
       const dt = Math.min((now - this.lastTime) / 1000, 0.1);
+      const timeSec = now * 0.001;
       this.lastTime = now;
 
-      // Update animated textures (water flow waves & caustics)
-      this.atlas.update(dt, now * 0.001);
+      this.atlas.update(dt, timeSec);
 
       if (this.isInGame) {
-        if (!this.pauseMenu.isPaused && !this.inventoryGui.isOpen && !this.tradingGui.isOpen && !this.furnaceGui.isOpen && !this.chestGui.isOpen && !this.chat.isOpen && !this.deathScreen.isOpen) {
+        const anyUiOpen =
+          this.pauseMenu.isPaused ||
+          this.inventoryGui.isOpen ||
+          this.tradingGui.isOpen ||
+          this.furnaceGui.isOpen ||
+          this.chestGui.isOpen ||
+          this.enchantingGui.isOpen ||
+          this.chat.isOpen ||
+          this.deathScreen.isOpen;
+
+        if (!anyUiOpen) {
           this.player.update(dt);
           this.interaction.update(dt);
           this.mobManager.update(dt, this.player.position, this.dayNight, this.player.currentHeldItemId);
           this.potionManager.update(dt);
           this.dayNight.isNightVisionActive = this.player.hasNightVision;
-          this.dayNight.update(dt, this.player.position);
+          this.dayNight.update(
+            dt,
+            this.player.position,
+            this.weatherSystem.getSunAttenuation(),
+            this.world.currentDimension
+          );
           this.world.updateAroundPlayer(this.player.position.x, this.player.position.z, dt);
+          this.interaction.enchantingManager.update(dt, this.player.position, this.world);
           this.hud.update();
 
-          // Subterranean Cave Drone Ambience
-          if (this.player.position.y < 45 && this.world.currentDimension === 'overworld') {
+          // Auto-save every 30s
+          this.autoSaveTimer -= dt;
+          if (this.autoSaveTimer <= 0) {
+            this.autoSaveTimer = 30.0;
+            void this.saveCurrentWorld();
+          }
+
+          // Subterranean Cave Ambience
+          if (this.player.position.y < 44 && this.world.currentDimension === 'overworld') {
             this.caveAmbienceTimer -= dt;
             if (this.caveAmbienceTimer <= 0) {
               this.sounds.playCaveDrone();
@@ -597,8 +942,8 @@ class Game {
             this.caveAmbienceTimer = Math.max(this.caveAmbienceTimer - dt * 0.2, 10.0);
           }
 
-          // Biome-specific Surface Ambient Soundscapes
-          if (this.player.position.y >= 30 && this.world.currentDimension === 'overworld') {
+          // Biome-specific Surface Ambience
+          if (this.player.position.y >= 40 && this.world.currentDimension === 'overworld') {
             this.biomeAmbienceTimer -= dt;
             if (this.biomeAmbienceTimer <= 0) {
               const px = this.player.position.x;
@@ -606,27 +951,28 @@ class Game {
               const pz = this.player.position.z;
               const biome = this.world.generator.getBiome(px, pz);
 
-              // Check if near water coast/river
               let isNearWater = biome === BiomeType.OCEAN;
-              if (!isNearWater && py <= 33) {
+              if (!isNearWater && py <= TerrainGenerator.SEA_LEVEL + 3) {
                 const bx = Math.floor(px);
                 const by = Math.floor(py);
                 const bz = Math.floor(pz);
                 for (let ox = -3; ox <= 3 && !isNearWater; ox += 3) {
                   for (let oz = -3; oz <= 3 && !isNearWater; oz += 3) {
-                    if (this.world.getBlock(bx + ox, by, bz + oz) === Block.WATER ||
-                        this.world.getBlock(bx + ox, by - 1, bz + oz) === Block.WATER) {
+                    if (
+                      this.world.getBlock(bx + ox, by, bz + oz) === Block.WATER ||
+                      this.world.getBlock(bx + ox, by - 1, bz + oz) === Block.WATER
+                    ) {
                       isNearWater = true;
                     }
                   }
                 }
               }
 
-              if (py > 48 || biome === BiomeType.MOUNTAINS) {
+              if (py > 72 || biome === BiomeType.MOUNTAINS || biome === BiomeType.SNOWY_TAIGA) {
                 this.sounds.playWindAmbience();
               } else if (isNearWater) {
                 this.sounds.playWaterLapping();
-              } else if (biome === BiomeType.FOREST) {
+              } else if (biome === BiomeType.FOREST || biome === BiomeType.CHERRY_GROVE) {
                 this.sounds.playForestBreeze();
               } else {
                 this.sounds.playWindAmbience();
@@ -636,120 +982,74 @@ class Game {
             }
           }
 
-          // Aqua Voyager advancement when exploring underwater
           if (this.player.isHeadUnderwater) {
             this.advancements.award('aqua_voyager');
           }
         }
 
-        // Update sleeping sequence
+        // Sleep & Furnaces
         this.bedManager.update(dt);
-
-        // Update active furnace cooking and fuel consumption
         this.furnaceManager.update(dt);
         if (this.furnaceGui.isOpen) {
           this.furnaceGui.render();
         }
 
-        // Update Weather System (advances rain intensity and lightning flashes)
-        this.weatherSystem.update(dt, this.player.position, this.dayNight);
+        // Weather (supports cold/alpine snow!)
+        const pBiome = this.world.generator.getBiome(this.player.position.x, this.player.position.z);
+        const isColdOrAlpine =
+          pBiome === BiomeType.SNOWY_TAIGA ||
+          (pBiome === BiomeType.MOUNTAINS && this.player.position.y >= 78);
+        this.weatherSystem.update(dt, this.player.position, this.dayNight, isColdOrAlpine);
 
-        // Update Water Splash & Ripple System
+        // Pooled Water Splashes & Instanced Particles
         this.splashSystem.update(dt);
-
-        // Update Torch & Campfire Atmospheric Particle Emitters
-        const lookDir = new THREE.Vector3(0, 0, -1).applyQuaternion(this.camera.quaternion);
+        this.tempLookDir.set(0, 0, -1).applyQuaternion(this.camera.quaternion);
+        const isDuskOrNight = this.dayNight.getSunElevation() < 0.08;
         this.particleEmitter.update(
           dt,
           this.player.position,
           this.world,
           this.player.currentHeldItemId,
-          lookDir
+          this.tempLookDir,
+          isDuskOrNight
         );
 
-        // Atmosphere & Fog updates
-        if (this.world.currentDimension === 'nether') {
-          if (this.scene.fog instanceof THREE.FogExp2) {
-            (this.scene.fog as any).userData = { isUnderwater: false };
-            this.scene.fog.color.setHex(0x350808);
-            this.scene.fog.density = 0.024;
-          }
-        } else if (this.player.isHeadUnderwater) {
-          if (this.scene.fog instanceof THREE.FogExp2) {
-            (this.scene.fog as any).userData = { isUnderwater: true };
-            this.scene.fog.color.setHex(0x0a284e);
-            this.scene.fog.density = 0.045;
-          }
-        } else {
-          if (this.scene.fog instanceof THREE.FogExp2) {
-            (this.scene.fog as any).userData = { isUnderwater: false };
-            const baseSky = this.dayNight.getSkyColor().clone();
-            const horizonRayleigh = this.dayNight.getAtmosphericHorizonColor();
-            if (this.dayNight.getSunElevation() > -0.12 && this.dayNight.getSunElevation() < 0.22) {
-              baseSky.lerp(horizonRayleigh, 0.38);
-            }
-            if (this.weatherSystem.rainIntensity > 0.01) {
-              baseSky.lerp(new THREE.Color(0x3e4754), this.weatherSystem.rainIntensity * 0.75);
-            }
-
-            // Subterranean cave atmosphere: fade sky fog to dark cave fog when underground
-            const px = Math.floor(this.player.position.x);
-            const pz = Math.floor(this.player.position.z);
-            const surfaceY = this.world.generator.getHeight(px, pz);
-            const depthUnderground = (surfaceY - 2.5) - this.player.position.y;
-            const undergroundFactor = THREE.MathUtils.clamp(depthUnderground / 6.0, 0.0, 1.0);
-
-            if (undergroundFactor > 0.01) {
-              const caveFogColor = new THREE.Color(0x0a0c10); // Authentic deep cave dark fog
-              baseSky.lerp(caveFogColor, undergroundFactor * 0.94);
-            }
-
-            // Dynamic horizon fog scaling tailored to active render distance
-            const targetFogDist = Math.max(64, this.world.renderDistance * 16.0);
-            const horizonDensity = 1.9 / targetFogDist;
-
-            // Thunderstorm instantaneous lightning flash illumination & fog brightening
-            const lightningFactor = this.weatherSystem.getLightningIntensity();
-            const baseDensity = THREE.MathUtils.lerp(
-              horizonDensity + this.weatherSystem.rainIntensity * 0.012,
-              0.035,
-              undergroundFactor
-            );
-
-            if (lightningFactor > 0.005) {
-              const brilliantWhite = new THREE.Color(0xf2f7ff);
-              baseSky.lerp(brilliantWhite, lightningFactor * (1.0 - undergroundFactor * 0.7) * 0.96);
-              this.scene.fog.color.copy(baseSky);
-              this.scene.fog.density = baseDensity * (1.0 - lightningFactor * 0.45);
-              this.scene.background = baseSky;
-            } else {
-              this.scene.fog.color.copy(baseSky);
-              this.scene.fog.density = baseDensity;
-              if (undergroundFactor > 0.5) {
-                this.scene.background = baseSky;
-              }
-            }
-          }
-        }
-
+        // Dynamic Atmospheric Fog
+        this.updateAtmosphereAndFog();
         this.debugScreen.update(now);
       } else {
-        // Rotating 3D panorama on title screen
-        this.titlePanoramaAngle += dt * 0.08;
-        const radius = 24;
-        const camX = Math.sin(this.titlePanoramaAngle) * radius;
-        const camZ = Math.cos(this.titlePanoramaAngle) * radius;
-        this.camera.position.set(camX, 36, camZ);
-        this.camera.lookAt(0, 32, 0);
-        this.dayNight.update(dt, new THREE.Vector3(0, 32, 0));
+        // Golden-hour 3D vista orbit on title screen
+        this.titlePanoramaAngle += dt * 0.065;
+        const radius = 26;
+        const camX = this.titleCenter.x + Math.sin(this.titlePanoramaAngle) * radius;
+        const camZ = this.titleCenter.z + Math.cos(this.titlePanoramaAngle) * radius;
+        const groundY = this.world.getSafeSpawnHeight(camX, camZ);
+        const camY = Math.max(this.titleCenter.y + 8, groundY + 7);
+        this.camera.position.set(camX, camY, camZ);
+        this.camera.lookAt(this.titleCenter.x, this.titleCenter.y - 2, this.titleCenter.z);
+
+        this.dayNight.update(dt, this.titleCenter, 1.0, 'overworld');
+        this.particleEmitter.update(dt, this.titleCenter, this.world, undefined, this.tempLookDir, false);
       }
 
-      // Update RTX shaders sun and atmosphere
+      // Sync PBR World Shaders + Post-processing Sun
+      const sunIntensity =
+        this.world.currentDimension === 'overworld'
+          ? Math.max(0.05, this.dayNight.sunLight.intensity)
+          : 0.4;
+      this.world.updateShaders(
+        timeSec,
+        this.dayNight.getSunDirection(),
+        this.dayNight.getSunColor(),
+        this.dayNight.getSkyColor(),
+        sunIntensity
+      );
+
       const isHeadUnderwater = this.isInGame && this.player ? this.player.isHeadUnderwater : false;
       this.rtxPipeline.updateSun(
         this.dayNight.getSunPosition(),
         this.dayNight.getSunElevation(),
-        now * 0.001,
+        timeSec,
         isHeadUnderwater
       );
 
@@ -758,9 +1058,88 @@ class Game {
 
     requestAnimationFrame(loop);
   }
+
+  private updateAtmosphereAndFog() {
+    if (!this.fogEnabled) {
+      this.scene.fog = null;
+      return;
+    }
+
+    if (!(this.scene.fog instanceof THREE.FogExp2)) {
+      this.scene.fog = new THREE.FogExp2(0x78a7ff, 0.0065);
+    }
+
+    const fog = this.scene.fog as THREE.FogExp2;
+    if (this.world.currentDimension === 'nether') {
+      (fog as any).userData = { isUnderwater: false };
+      fog.color.setHex(0x350808);
+      fog.density = 0.022;
+      return;
+    }
+    if (this.world.currentDimension === 'end') {
+      (fog as any).userData = { isUnderwater: false };
+      fog.color.setHex(0x0b0614);
+      fog.density = 0.012;
+      return;
+    }
+    if (this.player.isHeadUnderwater) {
+      (fog as any).userData = { isUnderwater: true };
+      fog.color.setHex(0x0a2e58);
+      fog.density = 0.042;
+      return;
+    }
+
+    (fog as any).userData = { isUnderwater: false };
+    this.fogSkyScratch.copy(this.dayNight.getSkyColor());
+    const horizonRayleigh = this.dayNight.getAtmosphericHorizonColor();
+    const sunElev = this.dayNight.getSunElevation();
+    if (sunElev > -0.15 && sunElev < 0.25) {
+      this.fogSkyScratch.lerp(horizonRayleigh, 0.42);
+    }
+    if (this.weatherSystem.rainIntensity > 0.01) {
+      this.fogTargetScratch.setHex(0x465160);
+      this.fogSkyScratch.lerp(this.fogTargetScratch, this.weatherSystem.rainIntensity * 0.72);
+    }
+
+    // Subterranean cave fog blend
+    const px = Math.floor(this.player.position.x);
+    const pz = Math.floor(this.player.position.z);
+    const surfaceY = this.world.getColumnHeight(px, pz);
+    const depthUnderground = (surfaceY - 3.0) - this.player.position.y;
+    const undergroundFactor = THREE.MathUtils.clamp(depthUnderground / 7.0, 0.0, 1.0);
+
+    if (undergroundFactor > 0.01) {
+      this.fogTargetScratch.setHex(0x090b10);
+      this.fogSkyScratch.lerp(this.fogTargetScratch, undergroundFactor * 0.94);
+    }
+
+    const targetFogDist = Math.max(80, this.world.renderDistance * 16.0);
+    const horizonDensity = 1.65 / targetFogDist;
+    const lightningFactor = this.weatherSystem.getLightningIntensity();
+    const baseDensity = THREE.MathUtils.lerp(
+      horizonDensity + this.weatherSystem.rainIntensity * 0.009,
+      0.032,
+      undergroundFactor
+    );
+
+    if (lightningFactor > 0.005) {
+      this.fogTargetScratch.setHex(0xf2f7ff);
+      this.fogSkyScratch.lerp(this.fogTargetScratch, lightningFactor * (1.0 - undergroundFactor * 0.7) * 0.92);
+      fog.color.copy(this.fogSkyScratch);
+      fog.density = baseDensity * (1.0 - lightningFactor * 0.45);
+    } else {
+      fog.color.copy(this.fogSkyScratch);
+      fog.density = baseDensity;
+    }
+
+    if (undergroundFactor > 0.5) {
+      this.scene.background = fog.color;
+    } else {
+      this.scene.background = null; // Let SkyDome render crisp sky
+    }
+  }
 }
 
-// Boot game when DOM is ready
 window.addEventListener('DOMContentLoaded', () => {
   new Game();
 });

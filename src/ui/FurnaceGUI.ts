@@ -1,10 +1,11 @@
 import { Player } from '../player/Player';
 import { Inventory, ItemStack } from '../gameplay/Inventory';
-import { FurnaceManager, FurnaceData, FUEL_DURATIONS } from '../gameplay/FurnaceManager';
+import { FurnaceManager, FurnaceData, FUEL_DURATIONS, SMELT_RECIPES } from '../gameplay/FurnaceManager';
 import { TextureAtlas } from '../textures/TextureAtlas';
-import { getItemName, ITEM_DEFS, ItemId } from '../world/BlockTypes';
+import { ITEM_DEFS, ItemId } from '../world/BlockTypes';
 import { SoundManager } from '../audio/SoundManager';
 import { AdvancementManager } from '../gameplay/Advancements';
+import { DragDropManager } from './DragDropManager';
 
 export class FurnaceGUI {
   public player: Player;
@@ -12,6 +13,7 @@ export class FurnaceGUI {
   public furnaceManager: FurnaceManager;
   public atlas: TextureAtlas;
   public sounds: SoundManager;
+  public dragDrop: DragDropManager;
   public advancements?: AdvancementManager;
 
   public isOpen: boolean = false;
@@ -26,22 +28,20 @@ export class FurnaceGUI {
   private playerSlotsEl: HTMLElement;
   private hotbarSlotsEl: HTMLElement;
 
-  // Floating mouse dragged item stack
-  public draggedStack: ItemStack | null = null;
-  private draggedItemEl: HTMLElement;
-
   constructor(
     player: Player,
     inventory: Inventory,
     furnaceManager: FurnaceManager,
     atlas: TextureAtlas,
-    sounds: SoundManager
+    sounds: SoundManager,
+    dragDrop?: DragDropManager
   ) {
     this.player = player;
     this.inventory = inventory;
     this.furnaceManager = furnaceManager;
     this.atlas = atlas;
     this.sounds = sounds;
+    this.dragDrop = dragDrop ?? new DragDropManager(atlas, sounds);
 
     this.screenModal = document.getElementById('furnace-screen')!;
     this.inputSlotEl = document.getElementById('furnace-input-slot')!;
@@ -51,9 +51,16 @@ export class FurnaceGUI {
     this.cookProgressFillEl = document.getElementById('furnace-cook-progress')!;
     this.playerSlotsEl = document.getElementById('furnace-player-slots')!;
     this.hotbarSlotsEl = document.getElementById('furnace-hotbar-slots')!;
-    this.draggedItemEl = document.getElementById('dragged-item')!;
 
     this.initElements();
+  }
+
+  public get draggedStack(): ItemStack | null {
+    return this.dragDrop.heldStack;
+  }
+
+  public set draggedStack(stack: ItemStack | null) {
+    this.dragDrop.heldStack = stack;
   }
 
   private initElements() {
@@ -62,11 +69,81 @@ export class FurnaceGUI {
     });
 
     // Input slot
-    this.inputSlotEl.addEventListener('mousedown', (e) => this.handleSlotMouseDown('input', e));
+    this.inputSlotEl.addEventListener('mousedown', (e) => {
+      const furnace = this.getActiveFurnace();
+      if (!furnace) return;
+      this.dragDrop.handleSlotInteraction(
+        e,
+        () => furnace.input,
+        (s) => {
+          furnace.input = s;
+        },
+        {
+          onShiftClick: (stack) => this.moveToInventory(stack, () => {
+            furnace.input = null;
+          })
+        }
+      );
+      this.render();
+    });
+    this.dragDrop.bindTooltip(this.inputSlotEl, () => this.getActiveFurnace()?.input ?? null);
+
     // Fuel slot
-    this.fuelSlotEl.addEventListener('mousedown', (e) => this.handleSlotMouseDown('fuel', e));
+    this.fuelSlotEl.addEventListener('mousedown', (e) => {
+      const furnace = this.getActiveFurnace();
+      if (!furnace) return;
+      this.dragDrop.handleSlotInteraction(
+        e,
+        () => furnace.fuel,
+        (s) => {
+          furnace.fuel = s;
+        },
+        {
+          filter: (s) => Boolean(FUEL_DURATIONS[s.id]),
+          onShiftClick: (stack) => this.moveToInventory(stack, () => {
+            furnace.fuel = null;
+          })
+        }
+      );
+      this.render();
+    });
+    this.dragDrop.bindTooltip(this.fuelSlotEl, () => this.getActiveFurnace()?.fuel ?? null);
+
     // Output slot (take only)
-    this.outputSlotEl.addEventListener('mousedown', (e) => this.handleOutputSlotClick(e));
+    this.outputSlotEl.addEventListener('mousedown', (e) => {
+      const furnace = this.getActiveFurnace();
+      if (!furnace) return;
+      this.dragDrop.handleSlotInteraction(
+        e,
+        () => furnace.output,
+        (s) => {
+          furnace.output = s;
+        },
+        {
+          readOnly: true,
+          onPickup: (picked) => {
+            this.onCollectOutput(picked.id, picked.count);
+          },
+          onShiftClick: (stack) => {
+            const added = this.inventory.addItem(
+              stack.id,
+              stack.count,
+              stack.durability,
+              stack.maxDurability,
+              stack.enchantments
+            );
+            if (added) {
+              furnace.output = null;
+              this.onCollectOutput(stack.id, stack.count);
+              return true;
+            }
+            return false;
+          }
+        }
+      );
+      this.render();
+    });
+    this.dragDrop.bindTooltip(this.outputSlotEl, () => this.getActiveFurnace()?.output ?? null);
 
     // Generate player slots in furnace window
     this.playerSlotsEl.innerHTML = '';
@@ -74,7 +151,18 @@ export class FurnaceGUI {
       const slot = document.createElement('div');
       slot.className = 'slot';
       slot.dataset.slotIndex = i.toString();
-      slot.addEventListener('mousedown', (e) => this.handlePlayerSlotClick(i, e));
+      slot.addEventListener('mousedown', (e) => {
+        this.dragDrop.handleSlotInteraction(
+          e,
+          () => this.inventory.getSlot(i),
+          (s) => this.inventory.setSlot(i, s),
+          {
+            onShiftClick: (stack) => this.handlePlayerShiftClick(i, stack)
+          }
+        );
+        this.render();
+      });
+      this.dragDrop.bindTooltip(slot, () => this.inventory.getSlot(i));
       this.playerSlotsEl.appendChild(slot);
     }
 
@@ -83,7 +171,18 @@ export class FurnaceGUI {
       const slot = document.createElement('div');
       slot.className = 'slot';
       slot.dataset.slotIndex = i.toString();
-      slot.addEventListener('mousedown', (e) => this.handlePlayerSlotClick(i, e));
+      slot.addEventListener('mousedown', (e) => {
+        this.dragDrop.handleSlotInteraction(
+          e,
+          () => this.inventory.getSlot(i),
+          (s) => this.inventory.setSlot(i, s),
+          {
+            onShiftClick: (stack) => this.handlePlayerShiftClick(i, stack)
+          }
+        );
+        this.render();
+      });
+      this.dragDrop.bindTooltip(slot, () => this.inventory.getSlot(i));
       this.hotbarSlotsEl.appendChild(slot);
     }
   }
@@ -91,8 +190,9 @@ export class FurnaceGUI {
   public open(pos: { x: number; y: number; z: number }) {
     this.activePos = pos;
     this.isOpen = true;
+    this.dragDrop.setContainerOpen(true);
     this.screenModal.classList.remove('hidden');
-    document.exitPointerLock?.();
+    this.player.controls.unlockPointer();
     this.advancements?.award('hot_topic');
     this.render();
   }
@@ -100,15 +200,13 @@ export class FurnaceGUI {
   public close() {
     if (!this.isOpen) return;
     this.isOpen = false;
+    this.dragDrop.setContainerOpen(false);
     this.screenModal.classList.add('hidden');
     this.activePos = null;
 
-    // Return any dragged item to inventory
-    if (this.draggedStack) {
-      this.inventory.addItem(this.draggedStack.id, this.draggedStack.count);
-      this.draggedStack = null;
-      this.updateDraggedPreview();
-    }
+    this.dragDrop.returnHeldToInventory(this.inventory);
+    this.dragDrop.hideTooltip();
+    this.player.controls.lockPointer();
   }
 
   private getActiveFurnace(): FurnaceData | null {
@@ -116,160 +214,109 @@ export class FurnaceGUI {
     return this.furnaceManager.getFurnace(this.activePos.x, this.activePos.y, this.activePos.z);
   }
 
-  private handleSlotMouseDown(slotType: 'input' | 'fuel', e: MouseEvent) {
-    const furnace = this.getActiveFurnace();
-    if (!furnace) return;
-
-    const current = slotType === 'input' ? furnace.input : furnace.fuel;
-    this.sounds.playClick();
-
-    if (e.button === 0) {
-      // Left click
-      if (!this.draggedStack) {
-        if (current) {
-          this.draggedStack = current;
-          if (slotType === 'input') furnace.input = null;
-          else furnace.fuel = null;
-        }
-      } else {
-        if (!current) {
-          if (slotType === 'input') {
-            furnace.input = this.draggedStack;
-            this.draggedStack = null;
-          } else {
-            // Check fuel validity
-            if (FUEL_DURATIONS[this.draggedStack.id]) {
-              furnace.fuel = this.draggedStack;
-              this.draggedStack = null;
-            }
-          }
-        } else if (current.id === this.draggedStack.id) {
-          const max = ITEM_DEFS[current.id]?.maxStack || 64;
-          const transfer = Math.min(this.draggedStack.count, max - current.count);
-          current.count += transfer;
-          this.draggedStack.count -= transfer;
-          if (this.draggedStack.count <= 0) this.draggedStack = null;
-        } else {
-          // Swap
-          if (slotType === 'fuel' && !FUEL_DURATIONS[this.draggedStack.id]) {
-            // Cannot put non-fuel in fuel slot
-          } else {
-            const temp = current;
-            if (slotType === 'input') furnace.input = this.draggedStack;
-            else furnace.fuel = this.draggedStack;
-            this.draggedStack = temp;
-          }
-        }
-      }
-    } else if (e.button === 2) {
-      // Right click: place one
-      if (this.draggedStack) {
-        if (!current) {
-          if (slotType === 'input' || FUEL_DURATIONS[this.draggedStack.id]) {
-            const one = { ...this.draggedStack, count: 1 };
-            this.draggedStack.count--;
-            if (this.draggedStack.count <= 0) this.draggedStack = null;
-            if (slotType === 'input') furnace.input = one;
-            else furnace.fuel = one;
-          }
-        } else if (current.id === this.draggedStack.id) {
-          const max = ITEM_DEFS[current.id]?.maxStack || 64;
-          if (current.count < max) {
-            current.count++;
-            this.draggedStack.count--;
-            if (this.draggedStack.count <= 0) this.draggedStack = null;
-          }
-        }
-      } else if (current) {
-        const half = Math.ceil(current.count / 2);
-        this.draggedStack = { id: current.id, count: half };
-        current.count -= half;
-        if (current.count <= 0) {
-          if (slotType === 'input') furnace.input = null;
-          else furnace.fuel = null;
-        }
-      }
+  private onCollectOutput(outputId: number, count: number) {
+    const recipe = SMELT_RECIPES.find((r) => r.output === outputId);
+    const totalXp = (recipe?.xp ?? 0.5) * count;
+    if (totalXp > 0) {
+      this.player.addXp(totalXp);
     }
 
-    this.render();
-  }
-
-  private handleOutputSlotClick(e: MouseEvent) {
-    const furnace = this.getActiveFurnace();
-    if (!furnace || !furnace.output) return;
-
-    this.sounds.playClick();
-    if (!this.draggedStack) {
-      this.draggedStack = furnace.output;
-      furnace.output = null;
-      this.player.addXp(1);
-    } else if (this.draggedStack.id === furnace.output.id) {
-      const max = ITEM_DEFS[this.draggedStack.id]?.maxStack || 64;
-      const transfer = Math.min(furnace.output.count, max - this.draggedStack.count);
-      this.draggedStack.count += transfer;
-      furnace.output.count -= transfer;
-      if (furnace.output.count <= 0) furnace.output = null;
-      this.player.addXp(1);
-    }
-
-    if (this.draggedStack?.id === ItemId.IRON_INGOT) {
+    if (outputId === ItemId.IRON_INGOT) {
       this.advancements?.award('acquire_hardware');
     }
-
-    this.render();
   }
 
-  private handlePlayerSlotClick(slotIndex: number, e: MouseEvent) {
-    const current = this.inventory.getSlot(slotIndex);
-    this.sounds.playClick();
+  private moveToInventory(stack: ItemStack, clearSource: () => void): boolean {
+    const added = this.inventory.addItem(
+      stack.id,
+      stack.count,
+      stack.durability,
+      stack.maxDurability,
+      stack.enchantments
+    );
+    if (added) {
+      clearSource();
+      return true;
+    }
+    return false;
+  }
 
-    if (e.button === 0) {
-      // Left click
-      if (!this.draggedStack) {
-        if (current) {
-          this.draggedStack = current;
-          this.inventory.setSlot(slotIndex, null);
-        }
-      } else {
-        if (!current) {
-          this.inventory.setSlot(slotIndex, this.draggedStack);
-          this.draggedStack = null;
-        } else if (current.id === this.draggedStack.id) {
-          const max = ITEM_DEFS[current.id]?.maxStack || 64;
-          const transfer = Math.min(this.draggedStack.count, max - current.count);
-          current.count += transfer;
-          this.draggedStack.count -= transfer;
-          if (this.draggedStack.count <= 0) this.draggedStack = null;
-        } else {
-          const tmp = { ...current };
-          this.inventory.setSlot(slotIndex, this.draggedStack);
-          this.draggedStack = tmp;
-        }
-      }
-    } else if (e.button === 2) {
-      // Right click
-      if (this.draggedStack) {
-        if (!current) {
-          this.inventory.setSlot(slotIndex, { id: this.draggedStack.id, count: 1 });
-          this.draggedStack.count--;
-          if (this.draggedStack.count <= 0) this.draggedStack = null;
-        } else if (current.id === this.draggedStack.id) {
-          const max = ITEM_DEFS[current.id]?.maxStack || 64;
-          if (current.count < max) {
-            current.count++;
-            this.draggedStack.count--;
-            if (this.draggedStack.count <= 0) this.draggedStack = null;
-          }
-        }
-      } else if (current) {
-        const half = Math.ceil(current.count / 2);
-        this.draggedStack = { id: current.id, count: half };
-        current.count -= half;
-        if (current.count <= 0) this.inventory.setSlot(slotIndex, null);
+  private handlePlayerShiftClick(slotIndex: number, stack: ItemStack): boolean {
+    const furnace = this.getActiveFurnace();
+    if (!furnace) return false;
+
+    const maxStack = ITEM_DEFS[stack.id]?.maxStack || 64;
+
+    // 1. If valid fuel, try moving into fuel slot
+    if (FUEL_DURATIONS[stack.id]) {
+      if (!furnace.fuel) {
+        furnace.fuel = { ...stack };
+        this.inventory.setSlot(slotIndex, null);
+        return true;
+      } else if (furnace.fuel.id === stack.id && furnace.fuel.count < maxStack) {
+        const transfer = Math.min(stack.count, maxStack - furnace.fuel.count);
+        furnace.fuel.count += transfer;
+        const remaining = stack.count - transfer;
+        this.inventory.setSlot(slotIndex, remaining > 0 ? { ...stack, count: remaining } : null);
+        return transfer > 0;
       }
     }
 
-    this.render();
+    // 2. If smeltable input, try moving into input slot
+    if (this.furnaceManager.getRecipe(stack.id)) {
+      if (!furnace.input) {
+        furnace.input = { ...stack };
+        this.inventory.setSlot(slotIndex, null);
+        return true;
+      } else if (furnace.input.id === stack.id && furnace.input.count < maxStack) {
+        const transfer = Math.min(stack.count, maxStack - furnace.input.count);
+        furnace.input.count += transfer;
+        const remaining = stack.count - transfer;
+        this.inventory.setSlot(slotIndex, remaining > 0 ? { ...stack, count: remaining } : null);
+        return transfer > 0;
+      }
+    }
+
+    // 3. Otherwise transfer between hotbar (0-8) and main inventory (9-35)
+    const start = slotIndex < 9 ? 9 : 0;
+    const end = slotIndex < 9 ? 36 : 9;
+    let remaining = stack.count;
+
+    if (maxStack > 1 && stack.durability === undefined && (!stack.enchantments || stack.enchantments.length === 0)) {
+      for (let target = start; target < end && remaining > 0; target++) {
+        const existing = this.inventory.getSlot(target);
+        if (
+          existing &&
+          existing.id === stack.id &&
+          existing.count < maxStack &&
+          existing.durability === undefined &&
+          (!existing.enchantments || existing.enchantments.length === 0)
+        ) {
+          const transfer = Math.min(remaining, maxStack - existing.count);
+          this.inventory.setSlot(target, { ...existing, count: existing.count + transfer });
+          remaining -= transfer;
+        }
+      }
+    }
+
+    if (remaining > 0) {
+      for (let target = start; target < end; target++) {
+        if (!this.inventory.getSlot(target)) {
+          this.inventory.setSlot(target, { ...stack, count: remaining });
+          remaining = 0;
+          break;
+        }
+      }
+    }
+
+    if (remaining === 0) {
+      this.inventory.setSlot(slotIndex, null);
+      return true;
+    } else if (remaining < stack.count) {
+      this.inventory.setSlot(slotIndex, { ...stack, count: remaining });
+      return true;
+    }
+    return false;
   }
 
   public render() {
@@ -278,84 +325,34 @@ export class FurnaceGUI {
     if (!furnace) return;
 
     // 1. Furnace slots
-    this.renderSlotElement(this.inputSlotEl, furnace.input);
-    this.renderSlotElement(this.fuelSlotEl, furnace.fuel);
-    this.renderSlotElement(this.outputSlotEl, furnace.output);
+    this.dragDrop.renderSlotContent(this.inputSlotEl, furnace.input, this.atlas);
+    this.dragDrop.renderSlotContent(this.fuelSlotEl, furnace.fuel, this.atlas);
+    this.dragDrop.renderSlotContent(this.outputSlotEl, furnace.output, this.atlas);
 
-    // 2. Burning fire indicator
+    // 2. Burning fire indicator (flame height & opacity scale with remaining fuel)
     const isBurning = furnace.fuelTimeLeft > 0;
-    this.flameIconEl.style.opacity = isBurning ? '1' : '0.2';
-    this.flameIconEl.style.transform = isBurning ? 'scale(1.15)' : 'scale(1)';
+    const burnRatio =
+      isBurning && furnace.maxFuelTime > 0
+        ? Math.max(0.15, Math.min(1, furnace.fuelTimeLeft / furnace.maxFuelTime))
+        : 0;
+    this.flameIconEl.style.opacity = isBurning ? (0.45 + burnRatio * 0.55).toFixed(2) : '0.2';
+    this.flameIconEl.style.transform = isBurning
+      ? `scale(${(0.85 + burnRatio * 0.3).toFixed(2)})`
+      : 'scale(1)';
 
     // 3. Cook progress arrow
-    const cookPercent = Math.min(100, (furnace.cookProgress / 10) * 100);
+    const cookPercent = Math.max(0, Math.min(100, (furnace.cookProgress / 10) * 100));
     this.cookProgressFillEl.style.width = `${cookPercent}%`;
 
     // 4. Player slots
     const mainSlotEls = this.playerSlotsEl.querySelectorAll('.slot');
     mainSlotEls.forEach((el, idx) => {
-      this.renderSlotElement(el as HTMLElement, this.inventory.getSlot(idx + 9));
+      this.dragDrop.renderSlotContent(el as HTMLElement, this.inventory.getSlot(idx + 9), this.atlas);
     });
 
     const hotbarSlotEls = this.hotbarSlotsEl.querySelectorAll('.slot');
     hotbarSlotEls.forEach((el, idx) => {
-      this.renderSlotElement(el as HTMLElement, this.inventory.getSlot(idx));
+      this.dragDrop.renderSlotContent(el as HTMLElement, this.inventory.getSlot(idx), this.atlas);
     });
-
-    // 5. Dragged item
-    this.updateDraggedPreview();
-  }
-
-  private renderSlotElement(el: HTMLElement, item: ItemStack | null) {
-    el.innerHTML = '';
-    if (item) {
-      const img = document.createElement('img');
-      img.className = 'slot-icon';
-      img.src = this.atlas.getItemIconDataUrl(item.id);
-      img.alt = getItemName(item.id);
-      el.appendChild(img);
-
-      if (item.count > 1) {
-        const countSpan = document.createElement('span');
-        countSpan.className = 'slot-count';
-        countSpan.textContent = item.count.toString();
-        el.appendChild(countSpan);
-      }
-
-      if (item.durability !== undefined && item.maxDurability !== undefined && item.durability < item.maxDurability) {
-        const durPercent = Math.max(0, Math.min(1, item.durability / item.maxDurability));
-        const durBarContainer = document.createElement('div');
-        durBarContainer.className = 'durability-bar-container';
-        const durBarFill = document.createElement('div');
-        durBarFill.className = 'durability-bar-fill';
-        durBarFill.style.width = `${durPercent * 100}%`;
-        if (durPercent > 0.5) durBarFill.style.backgroundColor = '#55ff55';
-        else if (durPercent > 0.2) durBarFill.style.backgroundColor = '#ffff55';
-        else durBarFill.style.backgroundColor = '#ff5555';
-        durBarContainer.appendChild(durBarFill);
-        el.appendChild(durBarContainer);
-      }
-    }
-  }
-
-  private updateDraggedPreview() {
-    if (this.draggedStack) {
-      this.draggedItemEl.classList.remove('hidden');
-      this.draggedItemEl.innerHTML = '';
-
-      const img = document.createElement('img');
-      img.className = 'slot-icon';
-      img.src = this.atlas.getItemIconDataUrl(this.draggedStack.id);
-      this.draggedItemEl.appendChild(img);
-
-      if (this.draggedStack.count > 1) {
-        const count = document.createElement('span');
-        count.className = 'slot-count';
-        count.textContent = this.draggedStack.count.toString();
-        this.draggedItemEl.appendChild(count);
-      }
-    } else {
-      this.draggedItemEl.classList.add('hidden');
-    }
   }
 }

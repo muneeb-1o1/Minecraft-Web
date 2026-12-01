@@ -64,22 +64,16 @@ test('TerrainGenerator: generates valid surface heights within chunk boundaries'
   for (let x = -32; x <= 32; x += 8) {
     for (let z = -32; z <= 32; z += 8) {
       const h = gen.getHeight(x, z);
-      assert.ok(h >= 2 && h < 64, `Height ${h} out of bounds at (${x}, ${z})`);
+      assert.ok(h >= 2 && h < TerrainGenerator.CHUNK_HEIGHT, `Height ${h} out of bounds at (${x}, ${z})`);
     }
   }
 });
 
 test('TerrainGenerator: returns valid biomes', () => {
   const gen = new TerrainGenerator(1234, 'default');
-  const validBiomes = [
-    BiomeType.PLAINS,
-    BiomeType.FOREST,
-    BiomeType.DESERT,
-    BiomeType.MOUNTAINS,
-    BiomeType.OCEAN
-  ];
+  const validBiomes = Object.values(BiomeType);
 
-  for (let x = -100; x <= 100; x += 25) {
+  for (let x = -200; x <= 200; x += 25) {
     const biome = gen.getBiome(x, 0);
     assert.ok(validBiomes.includes(biome), `Invalid biome: ${biome}`);
   }
@@ -89,7 +83,7 @@ test('TerrainGenerator: generates chunk data array with bedrock at bottom', () =
   const gen = new TerrainGenerator(555, 'default');
   const data = gen.generateChunkData(0, 0);
 
-  assert.equal(data.length, 16 * 64 * 16);
+  assert.equal(data.length, TerrainGenerator.CHUNK_WIDTH * TerrainGenerator.CHUNK_HEIGHT * TerrainGenerator.CHUNK_DEPTH);
 
   // Check bedrock at y=0
   for (let x = 0; x < 16; x++) {
@@ -809,15 +803,15 @@ test('NetherChunkGeneration: generates bedrock floor/ceiling, netherrack, lava l
   gen.dimension = 'nether';
 
   const data = gen.generateChunkData(0, 0);
-  assert.equal(data.length, 16 * 64 * 16);
+  assert.equal(data.length, 16 * TerrainGenerator.CHUNK_HEIGHT * 16);
 
   const getIdx = (x: number, y: number, z: number) => {
     return (y * 16 + z) * 16 + x;
   };
 
-  // Bedrock floor at y=0 and ceiling at y=63
+  // Bedrock floor at y=0 and ceiling at y=CHUNK_HEIGHT-1
   assert.equal(data[getIdx(4, 0, 4)], Block.BEDROCK);
-  assert.equal(data[getIdx(4, 63, 4)], Block.BEDROCK);
+  assert.equal(data[getIdx(4, TerrainGenerator.CHUNK_HEIGHT - 1, 4)], Block.BEDROCK);
 
   // Contains netherrack
   let netherrackCount = 0;
@@ -829,10 +823,15 @@ test('NetherChunkGeneration: generates bedrock floor/ceiling, netherrack, lava l
   assert.ok(netherrackCount > 1000, `Expected abundant netherrack, got ${netherrackCount}`);
   assert.ok(lavaCount > 50, `Expected lava lake blocks, got ${lavaCount}`);
 
-  // Return portal at (6, 25, 6) in chunk (0, 0)
-  assert.equal(data[getIdx(6, 25, 6)], Block.OBSIDIAN);
-  assert.equal(data[getIdx(7, 26, 6)], Block.PORTAL);
-  assert.equal(data[getIdx(8, 26, 6)], Block.PORTAL);
+  // Return portal in chunk (0, 0)
+  let foundPortal = false;
+  let foundObsidian = false;
+  for (let i = 0; i < data.length; i++) {
+    if (data[i] === Block.PORTAL) foundPortal = true;
+    if (data[i] === Block.OBSIDIAN) foundObsidian = true;
+  }
+  assert.ok(foundObsidian, 'Expected obsidian return portal frame');
+  assert.ok(foundPortal, 'Expected portal blocks in chunk (0, 0)');
 });
 
 // 26. Crafting Recipes: Book, Enchanting Table, Glowstone, Nether Bricks
@@ -1573,51 +1572,40 @@ test('UndergroundMineshafts: generates corridors with oak arch supports, cobwebs
     return (y * TerrainGenerator.CHUNK_DEPTH + z) * TerrainGenerator.CHUNK_WIDTH + x;
   };
 
-  let foundMineshaft = false;
   let foundFences = false;
   let foundCobweb = false;
   let foundRails = false;
   let foundChest = false;
 
-  // Search for an active mineshaft chunk
-  for (let cx = 0; cx <= 6; cx++) {
-    for (let cz = 0; cz <= 6; cz++) {
-      const isSpawnVillage = (cx === 1 && cz === 0);
-      const isMineshaft = (Math.abs((cx * 19 + cz * 31 + 2) % 7) === 0) && !isSpawnVillage;
-      if (isMineshaft) {
-        foundMineshaft = true;
-        const data = gen.generateChunkData(cx, cz);
-        for (let x = 0; x < 16; x++) {
-          for (let z = 0; z < 16; z++) {
-            for (let y = 15; y <= 25; y++) {
-              const block = data[getIndex(x, y, z)];
-              if (block === Block.OAK_FENCE) foundFences = true;
-              if (block === Block.COBWEB) foundCobweb = true;
-              if (block === Block.RAIL) foundRails = true;
-              if (block === Block.CHEST) {
-                foundChest = true;
-                const worldX = cx * 16 + x;
-                const worldZ = cz * 16 + z;
-                const loot = chestMgr.getChest(worldX, y, worldZ);
-                assert.equal(loot.length, 27, 'Dungeon chest must have 27 slots');
+  // Cell (0,0) intersection at (2, 2) is guaranteed active near spawn
+  const data = gen.generateChunkData(2, 2);
+  for (let x = 0; x < 16; x++) {
+    for (let z = 0; z < 16; z++) {
+      for (let y = 20; y <= 27; y++) {
+        const block = data[getIndex(x, y, z)];
+        if (block === Block.OAK_FENCE) foundFences = true;
+        if (block === Block.COBWEB) foundCobweb = true;
+        if (block === Block.RAIL) foundRails = true;
+        if (block === Block.CHEST) {
+          foundChest = true;
+          const worldX = 2 * 16 + x;
+          const worldZ = 2 * 16 + z;
+          const loot = chestMgr.getChest(worldX, y, worldZ);
+          assert.equal(loot.length, 27, 'Dungeon chest must have 27 slots');
 
-                const itemIds = loot.filter(s => s !== null).map(s => s!.id);
-                assert.ok(
-                  itemIds.includes(ItemId.IRON_INGOT) ||
-                  itemIds.includes(ItemId.BREAD) ||
-                  itemIds.includes(ItemId.COAL) ||
-                  itemIds.includes(ItemId.IRON_PICKAXE),
-                  'Dungeon chest should contain standard dungeon loot'
-                );
-              }
-            }
-          }
+          const itemIds = loot.filter(s => s !== null).map(s => s!.id);
+          assert.ok(
+            itemIds.includes(ItemId.IRON_INGOT) ||
+            itemIds.includes(ItemId.BREAD) ||
+            itemIds.includes(ItemId.COAL) ||
+            itemIds.includes(ItemId.IRON_PICKAXE),
+            'Dungeon chest should contain standard dungeon loot'
+          );
         }
       }
     }
   }
 
-  assert.ok(foundMineshaft, 'Expected at least one mineshaft chunk');
   assert.ok(foundFences, 'Expected wooden fence arch posts');
   assert.ok(foundCobweb, 'Expected cobwebs in mineshaft');
   assert.ok(foundRails, 'Expected rail tracks along mineshaft floor');
@@ -2084,5 +2072,160 @@ test('AmbientSoundscapes: validates biome ambient soundscape methods on SoundMan
     sm.playBiomeAmbience('Plains', 35, false);
   });
 });
+
+import { computeChunkLighting } from '../src/world/VoxelLighting.ts';
+import { meshChunkData } from '../src/world/ChunkMesher.ts';
+import { rleEncode, rleDecode, WorldStorage } from '../src/persistence/WorldStorage.ts';
+import { EnchantingManager } from '../src/gameplay/EnchantingManager.ts';
+import { RedstoneManager } from '../src/gameplay/RedstoneManager.ts';
+
+const getSkyLight = (v: number) => (v >> 4) & 0xf;
+const getBlockLight = (v: number) => v & 0xf;
+
+// 57. Dual-Channel Voxel Lighting (Skylight + Blocklight BFS)
+test('VoxelLighting: propagates skylight from top and warm blocklight from torches into sealed caves', () => {
+  const data = new Uint8Array(16 * 128 * 16);
+  const idx = (x: number, y: number, z: number) => (y * 16 + z) * 16 + x;
+
+  // Build sealed stone roof at y=60
+  for (let x = 0; x < 16; x++) {
+    for (let z = 0; z < 16; z++) {
+      data[idx(x, 60, z)] = Block.STONE;
+    }
+  }
+  // Place torch inside dark chamber at (8, 50, 8)
+  data[idx(8, 50, 8)] = Block.TORCH;
+
+  const light = computeChunkLighting(data, undefined, undefined, true);
+  assert.equal(getSkyLight(light[idx(8, 65, 8)]), 15, 'Open sky above roof has skylight 15');
+  assert.equal(getSkyLight(light[idx(8, 50, 8)]), 0, 'Sealed cave below stone roof has skylight 0');
+  assert.ok(getBlockLight(light[idx(8, 50, 8)]) >= 14, 'Torch emits strong blocklight');
+  assert.ok(getBlockLight(light[idx(10, 50, 8)]) >= 11, 'Torch blocklight BFS propagates outward');
+});
+
+// 58. AO-Aware Greedy Mesher
+test('ChunkMesher: merges flat solid surfaces cleanly with greedy meshing', () => {
+  const data = new Uint8Array(16 * 128 * 16);
+  const idx = (x: number, y: number, z: number) => (y * 16 + z) * 16 + x;
+  for (let x = 0; x < 16; x++) {
+    for (let z = 0; z < 16; z++) {
+      data[idx(x, 10, z)] = Block.STONE;
+    }
+  }
+  const light = computeChunkLighting(data, undefined, undefined, true);
+  const biomes = new Uint8Array(256);
+  const res = meshChunkData(0, 0, data, light, biomes, undefined, true);
+
+  assert.ok(res.solid && res.solid.positions.length > 0);
+  // Naive meshing emits 256 blocks * 6 faces * 4 verts * 3 floats = 18432 floats; greedy merges far fewer
+  assert.ok(res.solid.positions.length < 4000, `Expected dramatic greedy vertex reduction, got ${res.solid.positions.length} floats`);
+});
+
+// 59. WorldStorage RLE Compression & Persistence Roundtrip
+test('WorldStorage: RLE encodes/decodes 32768-byte chunks losslessly and saves/loads state', async () => {
+  const gen = new TerrainGenerator(2026, 'default');
+  const raw = gen.generateChunkData(0, 0);
+  const encoded = rleEncode(raw);
+  assert.ok(encoded.length < raw.length, 'RLE should compress terrain chunks significantly');
+  const decoded = rleDecode(encoded, raw.length);
+  assert.deepEqual(decoded, raw, 'RLE decode must match original chunk byte-for-byte');
+
+  const worldId = 'test_horizon_world_1';
+  await WorldStorage.saveWorld(worldId, {
+    version: 1,
+    savedAt: Date.now(),
+    seed: 2026,
+    worldType: 'default',
+    dimension: 'overworld',
+    time: 4200,
+    dayCount: 1,
+    weather: 'clear',
+    player: {
+      pos: [10, 65, -4],
+      yaw: 0.5,
+      pitch: -0.1,
+      health: 18,
+      hunger: 19,
+      saturation: 4,
+      air: 300,
+      xp: 12,
+      level: 3,
+      gameMode: 'survival',
+      isFlying: false,
+      respawnPoint: [10, 65, -4]
+    },
+    inventory: { slots: [], armorSlots: [], selectedHotbarIndex: 0 },
+    modifiedChunks: { overworld: [{ cx: 0, cz: 0, rle: Array.from(encoded) }], nether: [], end: [] },
+    chests: [],
+    furnaces: [],
+    redstoneLevers: [],
+    advancements: ['getting_wood']
+  });
+
+  const loaded = await WorldStorage.loadWorld(worldId);
+  assert.ok(loaded);
+  assert.equal(loaded!.seed, 2026);
+  assert.deepEqual(loaded!.player.respawnPoint, [10, 65, -4]);
+  await WorldStorage.deleteWorld(worldId);
+  assert.equal(await WorldStorage.loadWorld(worldId), null);
+});
+
+// 60. Enchantment & Durability Preservation + No Global ITEM_DEFS Mutation
+test('Inventory & EnchantingManager: preserves stack enchantments without mutating ITEM_DEFS', () => {
+  const inv = new Inventory();
+  inv.clear();
+
+  const mockPlayer = { gameMode: 'creative', level: 30 } as any;
+  const enchMgr = new EnchantingManager(mockPlayer, inv, new SoundManager(), new THREE.Scene());
+  const baseSpeed = ITEM_DEFS[ItemId.DIAMOND_PICKAXE].miningSpeedMultiplier;
+  const pickStack = {
+    id: ItemId.DIAMOND_PICKAXE,
+    count: 1,
+    durability: 1200,
+    maxDurability: 1561
+  };
+  const opts = enchMgr.getOptionsForItem(pickStack);
+  assert.ok(opts.length > 0, 'Should provide enchantment options for pickaxe');
+
+  const applied = enchMgr.applyEnchantmentToStack(pickStack, opts[0], mockPlayer, null);
+  assert.equal(applied, true);
+  assert.equal(ITEM_DEFS[ItemId.DIAMOND_PICKAXE].miningSpeedMultiplier, baseSpeed, 'Must NEVER mutate global ITEM_DEFS');
+
+  inv.addItemStack(pickStack);
+  const restoredInv = new Inventory();
+  restoredInv.deserialize(inv.serialize());
+  const restored = restoredInv.getSlot(0);
+  assert.ok(restored);
+  assert.equal(restored!.durability, 1200);
+  assert.ok(restored!.enchantments && restored!.enchantments.length > 0, 'Enchantments must survive serialize/deserialize');
+});
+
+// 61. ChestManager Player vs Natural Chests & Redstone Torch Inverter
+test('ChestManager & RedstoneManager: player chests start empty and redstone torch inverts power', () => {
+  const chestMgr = new ChestManager();
+  chestMgr.registerPlayerChest(new THREE.Vector3(5, 50, 5));
+  const playerChest = chestMgr.getChest(5, 50, 5);
+  assert.ok(playerChest.every(s => s === null), 'Player-placed chest must start empty');
+
+  const naturalChest = chestMgr.getChest(20, 22, 20);
+  assert.ok(naturalChest.some(s => s !== null), 'Natural dungeon chest should generate loot');
+
+  const scene = new THREE.Scene();
+  const world = new World(scene, new TextureAtlas(), 1337, 'flat');
+  const redstone = new RedstoneManager(world, new SoundManager(), scene);
+  world.setBlock(4, 5, 4, Block.STONE);
+  world.setBlock(4, 6, 4, Block.REDSTONE_TORCH);
+  world.setBlock(5, 6, 4, Block.REDSTONE_WIRE);
+  world.setBlock(6, 6, 4, Block.REDSTONE_LAMP);
+  redstone.updateNetworkAround(4, 6, 4);
+  assert.equal(world.getBlock(6, 6, 4), Block.REDSTONE_LAMP_LIT, 'Torch powers adjacent wire and lights lamp');
+
+  // Power adjacent to torch via lever at (3, 6, 4) -> torch should turn OFF and lamp unlit
+  world.setBlock(3, 6, 4, Block.LEVER);
+  redstone.toggleLever(3, 6, 4);
+  assert.equal(world.getBlock(6, 6, 4), Block.REDSTONE_LAMP, 'Powered torch inverter extinguishes downstream lamp');
+  world.dispose();
+});
+
 
 

@@ -3,7 +3,6 @@ import { World } from '../world/World';
 import { SoundManager } from '../audio/SoundManager';
 import { Mob, MobType } from './Mob';
 import { Block, BLOCK_DEFS } from '../world/BlockTypes';
-import { ItemEntity } from '../gameplay/ItemEntity';
 import { DayNightCycle } from '../gameplay/DayNightCycle';
 import { GhastFireball } from './GhastFireball';
 
@@ -23,10 +22,23 @@ export class MobManager {
   // Particle group for mob death poof & creeper explosions
   private particleGroup: THREE.Group;
 
+  // Shared particle geometries & materials (zero per-particle allocation/leak)
+  private sharedHeartGeo: THREE.BoxGeometry;
+  private sharedPoofGeo: THREE.BoxGeometry;
+  private sharedExplosionGeo: THREE.BoxGeometry;
+  private sharedBurnGeo: THREE.BoxGeometry;
+  private sharedHeartMat: THREE.MeshBasicMaterial;
+  private sharedPoofMat: THREE.MeshBasicMaterial;
+  private sharedBurnMat: THREE.MeshBasicMaterial;
+  private sharedExplosionMats: THREE.MeshBasicMaterial[];
+  private sharedMaterialsSet: Set<THREE.Material>;
+  private sharedGeometriesSet: Set<THREE.BufferGeometry>;
+
   // Callbacks
   public onVillagerInteract?: (villager: Mob) => void;
   public onSpawnDropItem?: (id: number, count: number, pos: THREE.Vector3) => void;
   public onPlayerDamage?: (damage: number) => void;
+  public particleEmitter?: (type: 'heart' | 'poof' | 'explosion' | 'burn', pos: THREE.Vector3, radius?: number) => void;
 
   constructor(scene: THREE.Scene, world: World, sounds: SoundManager) {
     this.scene = scene;
@@ -35,6 +47,32 @@ export class MobManager {
 
     this.particleGroup = new THREE.Group();
     this.scene.add(this.particleGroup);
+
+    this.sharedHeartGeo = new THREE.BoxGeometry(0.12, 0.12, 0.12);
+    this.sharedPoofGeo = new THREE.BoxGeometry(0.12, 0.12, 0.12);
+    this.sharedExplosionGeo = new THREE.BoxGeometry(0.2, 0.2, 0.2);
+    this.sharedBurnGeo = new THREE.BoxGeometry(0.1, 0.1, 0.1);
+
+    this.sharedHeartMat = new THREE.MeshBasicMaterial({ color: 0xff3366, transparent: true, opacity: 0.95 });
+    this.sharedPoofMat = new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.9 });
+    this.sharedBurnMat = new THREE.MeshBasicMaterial({ color: 0xff6600 });
+    const expColors = [0x555555, 0x888888, 0xff7722, 0xffbb33, 0xffffff];
+    this.sharedExplosionMats = expColors.map(
+      (color) => new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.95 })
+    );
+
+    this.sharedMaterialsSet = new Set<THREE.Material>([
+      this.sharedHeartMat,
+      this.sharedPoofMat,
+      this.sharedBurnMat,
+      ...this.sharedExplosionMats
+    ]);
+    this.sharedGeometriesSet = new Set<THREE.BufferGeometry>([
+      this.sharedHeartGeo,
+      this.sharedPoofGeo,
+      this.sharedExplosionGeo,
+      this.sharedBurnGeo
+    ]);
   }
 
   public spawnMob(type: MobType, x: number, y: number, z: number): Mob {
@@ -65,8 +103,13 @@ export class MobManager {
 
   // Player melee swing can deflect incoming Ghast fireball back in crosshair direction!
   public deflectFireball(playerPos: THREE.Vector3, lookDir: THREE.Vector3): boolean {
+    const playerCenterY = playerPos.y + 0.9;
     for (const fb of this.fireballs) {
-      if (fb.isAlive && fb.position.distanceTo(playerPos) < 3.2) {
+      if (!fb.isAlive) continue;
+      const dx = fb.position.x - playerPos.x;
+      const dy = fb.position.y - playerCenterY;
+      const dz = fb.position.z - playerPos.z;
+      if (dx * dx + dy * dy + dz * dz < 3.4 * 3.4) {
         fb.deflect(lookDir);
         return true;
       }
@@ -109,7 +152,7 @@ export class MobManager {
     for (let search = 0; search < 32; search++) {
       const fx = Math.floor(playerPos.x + (Math.random() - 0.5) * 48);
       const fz = Math.floor(playerPos.z + (Math.random() - 0.5) * 48);
-      for (let fy = 12; fy <= 30; fy++) {
+      for (let fy = 20; fy <= 48; fy++) {
         if (this.world.getBlock(fx, fy, fz) === Block.WATER) {
           const fishType = Math.random() < 0.5 ? MobType.COD : MobType.SALMON;
           this.spawnMob(fishType, fx + 0.5, fy + 0.5, fz + 0.5);
@@ -146,6 +189,7 @@ export class MobManager {
       if (mob.type === MobType.ZOMBIE && isDay && mob.isAlive) {
         const exposedToSky = this.isExposedToSky(mob.position.x, mob.position.y, mob.position.z);
         if (exposedToSky) {
+          this.spawnBurnParticles(mob.position);
           mob.takeDamage(1, new THREE.Vector3(0, 0, 0));
         }
       }
@@ -160,12 +204,14 @@ export class MobManager {
         playerHeldItemId
       );
 
-      // If mob died, spawn death poof particles and item drops
+      // If mob died, spawn death poof particles and valid item drops (count > 0)
       if (!mob.isAlive) {
         this.createDeathPoof(mob.position);
         const drops = mob.getDeathDrops();
         for (const drop of drops) {
-          this.onSpawnDropItem?.(drop.id, drop.count, mob.position.clone());
+          if (drop.count > 0) {
+            this.onSpawnDropItem?.(drop.id, drop.count, mob.position.clone());
+          }
         }
         mob.dispose();
         this.mobs.splice(i, 1);
@@ -208,6 +254,7 @@ export class MobManager {
 
     const ray = new THREE.Ray(rayOrigin, rayDir);
     const mobBox = new THREE.Box3();
+    const intersection = new THREE.Vector3();
 
     for (const mob of this.mobs) {
       if (!mob.isAlive) continue;
@@ -217,8 +264,7 @@ export class MobManager {
       mobBox.min.set(mob.position.x - halfW, mob.position.y, mob.position.z - halfD);
       mobBox.max.set(mob.position.x + halfW, mob.position.y + mob.height, mob.position.z + halfD);
 
-      const intersection = ray.intersectBox(mobBox, new THREE.Vector3());
-      if (intersection) {
+      if (ray.intersectBox(mobBox, intersection)) {
         const dist = rayOrigin.distanceTo(intersection);
         if (dist < closestDist) {
           closestDist = dist;
@@ -269,17 +315,16 @@ export class MobManager {
       return;
     }
 
-    // 1. Underground Dark Cave monster spawning (Zombies & Creepers below Y=40, unexposed to sky)
+    // 1. Underground Dark Cave monster spawning (Zombies & Creepers below Y=44, unexposed to sky)
     const caveAngle = Math.random() * Math.PI * 2;
     const caveDist = 16 + Math.random() * 24;
     const caveX = Math.floor(playerPos.x + Math.sin(caveAngle) * caveDist);
     const caveZ = Math.floor(playerPos.z + Math.cos(caveAngle) * caveDist);
-    for (let cy = 6; cy <= 38; cy++) {
+    for (let cy = 6; cy <= 44; cy++) {
       const block = this.world.getBlock(caveX, cy, caveZ);
       const floorBlock = this.world.getBlock(caveX, cy - 1, caveZ);
       if (block === Block.AIR && BLOCK_DEFS[floorBlock]?.solid && floorBlock !== Block.LAVA && floorBlock !== Block.WATER) {
         if (!this.isExposedToSky(caveX, cy, caveZ)) {
-          // Found dark cavern chamber!
           if (Math.random() < 0.45) {
             const mob = Math.random() < 0.6 ? MobType.ZOMBIE : MobType.CREEPER;
             this.spawnMob(mob, caveX + 0.5, cy + 0.1, caveZ + 0.5);
@@ -335,7 +380,7 @@ export class MobManager {
   private isExposedToSky(x: number, y: number, z: number): boolean {
     const ix = Math.floor(x);
     const iz = Math.floor(z);
-    for (let checkY = Math.floor(y) + 2; checkY < 120; checkY++) {
+    for (let checkY = Math.floor(y) + 2; checkY < 126; checkY++) {
       const block = this.world.getBlock(ix, checkY, iz);
       if (block !== Block.AIR && BLOCK_DEFS[block]?.solid) {
         return false;
@@ -355,7 +400,7 @@ export class MobManager {
       const wx = Math.floor(playerPos.x + Math.sin(angle) * dist);
       const wz = Math.floor(playerPos.z + Math.cos(angle) * dist);
 
-      for (let wy = 12; wy <= 32; wy++) {
+      for (let wy = 20; wy <= 48; wy++) {
         if (this.world.getBlock(wx, wy, wz) === Block.WATER) {
           const schoolType = Math.random() < 0.5 ? MobType.COD : MobType.SALMON;
           this.spawnMob(schoolType, wx + 0.5, wy + 0.4, wz + 0.5);
@@ -377,16 +422,13 @@ export class MobManager {
   public checkBreeding(fedMob: Mob): boolean {
     if (fedMob.isBaby || fedMob.inLove <= 0) return false;
 
-    // Search for another mob of same type in love within 6 blocks
     for (const other of this.mobs) {
       if (other !== fedMob && other.type === fedMob.type && other.isAlive && !other.isBaby && other.inLove > 0) {
         const dist = fedMob.position.distanceTo(other.position);
         if (dist < 6.0) {
-          // Success! Consume love mode
           fedMob.inLove = 0;
           other.inLove = 0;
 
-          // Spawn baby mob at midpoint
           const midX = (fedMob.position.x + other.position.x) / 2;
           const midY = (fedMob.position.y + other.position.y) / 2;
           const midZ = (fedMob.position.z + other.position.z) / 2;
@@ -396,7 +438,6 @@ export class MobManager {
           baby.group.scale.set(0.5, 0.5, 0.5);
           baby.health = Math.round(baby.maxHealth / 2);
 
-          // Heart burst!
           this.createHeartParticles(baby.position);
           this.createHeartParticles(fedMob.position);
           this.createHeartParticles(other.position);
@@ -409,11 +450,10 @@ export class MobManager {
   }
 
   public createHeartParticles(pos: THREE.Vector3) {
+    this.particleEmitter?.('heart', pos);
     const count = 6;
     for (let i = 0; i < count; i++) {
-      const pGeo = new THREE.BoxGeometry(0.12, 0.12, 0.12);
-      const pMat = new THREE.MeshBasicMaterial({ color: 0xff3366, transparent: true, opacity: 0.95 });
-      const mesh = new THREE.Mesh(pGeo, pMat);
+      const mesh = new THREE.Mesh(this.sharedHeartGeo, this.sharedHeartMat);
       mesh.position.set(
         pos.x + (Math.random() - 0.5) * 0.6,
         pos.y + 0.6 + Math.random() * 0.4,
@@ -432,11 +472,10 @@ export class MobManager {
   // --- PARTICLE EFFECTS (DEATH POOF, EXPLOSION, FIRE) ---
 
   private createDeathPoof(pos: THREE.Vector3) {
+    this.particleEmitter?.('poof', pos);
     const count = 16;
     for (let i = 0; i < count; i++) {
-      const pGeo = new THREE.BoxGeometry(0.12, 0.12, 0.12);
-      const pMat = new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.9 });
-      const mesh = new THREE.Mesh(pGeo, pMat);
+      const mesh = new THREE.Mesh(this.sharedPoofGeo, this.sharedPoofMat);
       mesh.position.set(
         pos.x + (Math.random() - 0.5) * 0.6,
         pos.y + 0.5 + (Math.random() - 0.5) * 0.6,
@@ -452,17 +491,12 @@ export class MobManager {
     }
   }
 
-  private createExplosionEffect(pos: THREE.Vector3, _radius: number) {
+  private createExplosionEffect(pos: THREE.Vector3, radius: number) {
+    this.particleEmitter?.('explosion', pos, radius);
     const count = 36;
     for (let i = 0; i < count; i++) {
-      const pGeo = new THREE.BoxGeometry(0.2, 0.2, 0.2);
-      const colors = [0x555555, 0x888888, 0xff7722, 0xffbb33, 0xffffff];
-      const pMat = new THREE.MeshBasicMaterial({
-        color: colors[Math.floor(Math.random() * colors.length)],
-        transparent: true,
-        opacity: 0.95
-      });
-      const mesh = new THREE.Mesh(pGeo, pMat);
+      const pMat = this.sharedExplosionMats[Math.floor(Math.random() * this.sharedExplosionMats.length)];
+      const mesh = new THREE.Mesh(this.sharedExplosionGeo, pMat);
       mesh.position.set(
         pos.x + (Math.random() - 0.5) * 0.8,
         pos.y + 0.5 + (Math.random() - 0.5) * 0.8,
@@ -480,9 +514,8 @@ export class MobManager {
 
   private spawnBurnParticles(pos: THREE.Vector3) {
     if (Math.random() < 0.6) return;
-    const pGeo = new THREE.BoxGeometry(0.1, 0.1, 0.1);
-    const pMat = new THREE.MeshBasicMaterial({ color: 0xff6600 });
-    const mesh = new THREE.Mesh(pGeo, pMat);
+    this.particleEmitter?.('burn', pos);
+    const mesh = new THREE.Mesh(this.sharedBurnGeo, this.sharedBurnMat);
     mesh.position.set(
       pos.x + (Math.random() - 0.5) * 0.4,
       pos.y + 1.2 + Math.random() * 0.5,
@@ -507,7 +540,18 @@ export class MobManager {
 
       if (data.age >= data.maxAge) {
         this.particleGroup.remove(p);
-        p.geometry.dispose();
+        if (p.geometry && !this.sharedGeometriesSet.has(p.geometry)) {
+          p.geometry.dispose();
+        }
+        if (p.material) {
+          if (Array.isArray(p.material)) {
+            for (const m of p.material) {
+              if (!this.sharedMaterialsSet.has(m)) m.dispose();
+            }
+          } else if (!this.sharedMaterialsSet.has(p.material)) {
+            p.material.dispose();
+          }
+        }
       }
     }
   }
@@ -521,6 +565,24 @@ export class MobManager {
       fb.dispose();
     }
     this.fireballs = [];
+
+    for (let i = this.particleGroup.children.length - 1; i >= 0; i--) {
+      const p = this.particleGroup.children[i] as THREE.Mesh;
+      this.particleGroup.remove(p);
+      if (p.geometry && !this.sharedGeometriesSet.has(p.geometry)) {
+        p.geometry.dispose();
+      }
+      if (p.material && !Array.isArray(p.material) && !this.sharedMaterialsSet.has(p.material)) {
+        p.material.dispose();
+      }
+    }
     this.scene.remove(this.particleGroup);
+
+    for (const geo of this.sharedGeometriesSet) {
+      geo.dispose();
+    }
+    for (const mat of this.sharedMaterialsSet) {
+      mat.dispose();
+    }
   }
 }

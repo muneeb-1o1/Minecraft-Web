@@ -45,6 +45,8 @@ export enum Block {
   ENCHANTING_TABLE = 43,
   BREWING_STAND = 44,
   NETHER_WART_BLOCK = 45,
+  CHERRY_LOG = 46,
+  CHERRY_LEAVES = 47,
   CORAL_BRAIN = 48,
   CORAL_BUBBLE = 49,
   CORAL_FIRE = 50,
@@ -74,7 +76,26 @@ export enum Block {
   END_PORTAL_FRAME = 74,
   END_PORTAL = 75,
   END_CRYSTAL = 76,
-  END_PORTAL_FRAME_FILLED = 77
+  END_PORTAL_FRAME_FILLED = 77,
+  CHERRY_PLANKS = 78,
+  SPRUCE_LOG = 79,
+  SPRUCE_LEAVES = 80,
+  SPRUCE_PLANKS = 81,
+  DEEPSLATE = 82,
+  TERRACOTTA = 83,
+  RED_SAND = 84,
+  LANTERN = 85,
+  TALL_GRASS = 86,
+  BLUE_ORCHID = 87,
+  PINK_BLOSSOM = 88,
+  AMETHYST_CLUSTER = 89,
+  AMETHYST_BLOCK = 90,
+  MOSS_BLOCK = 91,
+  CAMPFIRE = 92,
+  COPPER_ORE = 93,
+  COPPER_BLOCK = 94,
+  PACKED_ICE = 95,
+  BASALT = 96
 }
 
 export enum ItemId {
@@ -172,6 +193,30 @@ export enum ItemId {
 
 export type SoundGroup = 'grass' | 'stone' | 'wood' | 'sand' | 'gravel' | 'glass';
 
+export type BlockRenderShape =
+  | 'cube'
+  | 'cross'
+  | 'flat'
+  | 'torch'
+  | 'lantern'
+  | 'fence'
+  | 'campfire'
+  | 'liquid';
+
+export type EnchantmentType =
+  | 'efficiency'
+  | 'sharpness'
+  | 'unbreaking'
+  | 'protection'
+  | 'power'
+  | 'fortune'
+  | 'fire_aspect';
+
+export interface ItemEnchantment {
+  type: EnchantmentType;
+  level: number;
+}
+
 export interface BlockDef {
   id: Block;
   name: string;
@@ -183,6 +228,12 @@ export interface BlockDef {
   soundType: SoundGroup;
   // Face atlas indices: [PX, NX, PY, NY, PZ, NZ] -> [Right, Left, Top, Bottom, Front, Back]
   textures: [number, number, number, number, number, number];
+  renderShape?: BlockRenderShape;
+  foliageTint?: boolean;
+  emissive?: number; // 0..1
+  roughness?: number; // 0..1
+  metalness?: number; // 0..1
+  flammable?: boolean;
 }
 
 export interface ItemDef {
@@ -190,15 +241,17 @@ export interface ItemDef {
   name: string;
   isBlock: boolean;
   maxStack: number;
-  toolType?: 'pickaxe' | 'axe' | 'shovel' | 'sword';
+  toolType?: 'pickaxe' | 'axe' | 'shovel' | 'sword' | 'hoe';
   toolTier?: number; // 1: wood, 2: stone, 3: iron, 4: diamond
   miningSpeedMultiplier?: number;
   maxDurability?: number;
   armorSlot?: 'helmet' | 'chestplate' | 'leggings' | 'boots';
   defensePoints?: number;
+  foodPoints?: number;
+  saturation?: number;
 }
 
-// Atlas Texture indices (16x16 grid on 256x256 atlas = 256 tiles)
+// Atlas Texture indices (16x16 grid on 512x512 atlas = 256 tiles)
 export const TextureIndex = {
   GRASS_TOP: 0,
   GRASS_SIDE: 1,
@@ -291,7 +344,32 @@ export const TextureIndex = {
   END_PORTAL_FRAME_SIDE: 88,
   END_PORTAL_FRAME_FILLED_TOP: 89,
   END_PORTAL: 90,
-  END_CRYSTAL: 91
+  END_CRYSTAL: 91,
+  CHERRY_LOG_SIDE: 92,
+  CHERRY_LOG_TOP: 93,
+  CHERRY_LEAVES: 94,
+  CHERRY_PLANKS: 95,
+  SPRUCE_LOG_SIDE: 96,
+  SPRUCE_LOG_TOP: 97,
+  SPRUCE_LEAVES: 98,
+  SPRUCE_PLANKS: 99,
+  DEEPSLATE: 100,
+  TERRACOTTA: 101,
+  RED_SAND: 102,
+  LANTERN: 103,
+  TALL_GRASS: 104,
+  BLUE_ORCHID: 105,
+  PINK_BLOSSOM: 106,
+  AMETHYST_CLUSTER: 107,
+  AMETHYST_BLOCK: 108,
+  MOSS_BLOCK: 109,
+  CAMPFIRE_SIDE: 110,
+  CAMPFIRE_TOP: 111,
+  COPPER_ORE: 112,
+  COPPER_BLOCK: 113,
+  PACKED_ICE: 114,
+  BASALT_SIDE: 115,
+  BASALT_TOP: 116
 };
 
 export const BLOCK_DEFS: Record<number, BlockDef> = {
@@ -312,6 +390,9 @@ export const BLOCK_DEFS: Record<number, BlockDef> = {
     hardness: 0.6,
     dropId: Block.DIRT,
     soundType: 'grass',
+    renderShape: 'cube',
+    foliageTint: true,
+    roughness: 0.9,
     // [PX, NX, PY, NY, PZ, NZ]
     textures: [
       TextureIndex.GRASS_SIDE,
@@ -330,6 +411,8 @@ export const BLOCK_DEFS: Record<number, BlockDef> = {
     hardness: 0.5,
     dropId: Block.DIRT,
     soundType: 'gravel',
+    renderShape: 'cube',
+    roughness: 0.94,
     textures: [TextureIndex.DIRT, TextureIndex.DIRT, TextureIndex.DIRT, TextureIndex.DIRT, TextureIndex.DIRT, TextureIndex.DIRT]
   },
   [Block.STONE]: {
@@ -340,6 +423,8 @@ export const BLOCK_DEFS: Record<number, BlockDef> = {
     hardness: 1.5,
     dropId: Block.COBBLESTONE,
     soundType: 'stone',
+    renderShape: 'cube',
+    roughness: 0.82,
     textures: [TextureIndex.STONE, TextureIndex.STONE, TextureIndex.STONE, TextureIndex.STONE, TextureIndex.STONE, TextureIndex.STONE]
   },
   [Block.COBBLESTONE]: {
@@ -350,6 +435,8 @@ export const BLOCK_DEFS: Record<number, BlockDef> = {
     hardness: 2.0,
     dropId: Block.COBBLESTONE,
     soundType: 'stone',
+    renderShape: 'cube',
+    roughness: 0.85,
     textures: [TextureIndex.COBBLESTONE, TextureIndex.COBBLESTONE, TextureIndex.COBBLESTONE, TextureIndex.COBBLESTONE, TextureIndex.COBBLESTONE, TextureIndex.COBBLESTONE]
   },
   [Block.BEDROCK]: {
@@ -359,6 +446,8 @@ export const BLOCK_DEFS: Record<number, BlockDef> = {
     transparent: false,
     hardness: Infinity,
     soundType: 'stone',
+    renderShape: 'cube',
+    roughness: 0.92,
     textures: [TextureIndex.BEDROCK, TextureIndex.BEDROCK, TextureIndex.BEDROCK, TextureIndex.BEDROCK, TextureIndex.BEDROCK, TextureIndex.BEDROCK]
   },
   [Block.OAK_LOG]: {
@@ -369,6 +458,9 @@ export const BLOCK_DEFS: Record<number, BlockDef> = {
     hardness: 2.0,
     dropId: Block.OAK_LOG,
     soundType: 'wood',
+    renderShape: 'cube',
+    roughness: 0.86,
+    flammable: true,
     textures: [
       TextureIndex.OAK_LOG_SIDE,
       TextureIndex.OAK_LOG_SIDE,
@@ -386,6 +478,10 @@ export const BLOCK_DEFS: Record<number, BlockDef> = {
     hardness: 0.2,
     dropId: ItemId.APPLE,
     soundType: 'grass',
+    renderShape: 'cube',
+    foliageTint: true,
+    roughness: 0.9,
+    flammable: true,
     textures: [TextureIndex.OAK_LEAVES, TextureIndex.OAK_LEAVES, TextureIndex.OAK_LEAVES, TextureIndex.OAK_LEAVES, TextureIndex.OAK_LEAVES, TextureIndex.OAK_LEAVES]
   },
   [Block.OAK_PLANKS]: {
@@ -396,6 +492,9 @@ export const BLOCK_DEFS: Record<number, BlockDef> = {
     hardness: 2.0,
     dropId: Block.OAK_PLANKS,
     soundType: 'wood',
+    renderShape: 'cube',
+    roughness: 0.78,
+    flammable: true,
     textures: [TextureIndex.OAK_PLANKS, TextureIndex.OAK_PLANKS, TextureIndex.OAK_PLANKS, TextureIndex.OAK_PLANKS, TextureIndex.OAK_PLANKS, TextureIndex.OAK_PLANKS]
   },
   [Block.BIRCH_LOG]: {
@@ -406,6 +505,9 @@ export const BLOCK_DEFS: Record<number, BlockDef> = {
     hardness: 2.0,
     dropId: Block.BIRCH_LOG,
     soundType: 'wood',
+    renderShape: 'cube',
+    roughness: 0.84,
+    flammable: true,
     textures: [
       TextureIndex.BIRCH_LOG_SIDE,
       TextureIndex.BIRCH_LOG_SIDE,
@@ -422,6 +524,10 @@ export const BLOCK_DEFS: Record<number, BlockDef> = {
     transparent: true,
     hardness: 0.2,
     soundType: 'grass',
+    renderShape: 'cube',
+    foliageTint: true,
+    roughness: 0.9,
+    flammable: true,
     textures: [TextureIndex.BIRCH_LEAVES, TextureIndex.BIRCH_LEAVES, TextureIndex.BIRCH_LEAVES, TextureIndex.BIRCH_LEAVES, TextureIndex.BIRCH_LEAVES, TextureIndex.BIRCH_LEAVES]
   },
   [Block.BIRCH_PLANKS]: {
@@ -432,6 +538,9 @@ export const BLOCK_DEFS: Record<number, BlockDef> = {
     hardness: 2.0,
     dropId: Block.BIRCH_PLANKS,
     soundType: 'wood',
+    renderShape: 'cube',
+    roughness: 0.78,
+    flammable: true,
     textures: [TextureIndex.BIRCH_PLANKS, TextureIndex.BIRCH_PLANKS, TextureIndex.BIRCH_PLANKS, TextureIndex.BIRCH_PLANKS, TextureIndex.BIRCH_PLANKS, TextureIndex.BIRCH_PLANKS]
   },
   [Block.SAND]: {
@@ -442,6 +551,8 @@ export const BLOCK_DEFS: Record<number, BlockDef> = {
     hardness: 0.5,
     dropId: Block.SAND,
     soundType: 'sand',
+    renderShape: 'cube',
+    roughness: 0.95,
     textures: [TextureIndex.SAND, TextureIndex.SAND, TextureIndex.SAND, TextureIndex.SAND, TextureIndex.SAND, TextureIndex.SAND]
   },
   [Block.SANDSTONE]: {
@@ -452,6 +563,8 @@ export const BLOCK_DEFS: Record<number, BlockDef> = {
     hardness: 0.8,
     dropId: Block.SANDSTONE,
     soundType: 'stone',
+    renderShape: 'cube',
+    roughness: 0.86,
     textures: [
       TextureIndex.SANDSTONE_SIDE,
       TextureIndex.SANDSTONE_SIDE,
@@ -469,6 +582,8 @@ export const BLOCK_DEFS: Record<number, BlockDef> = {
     hardness: 0.6,
     dropId: Block.GRAVEL,
     soundType: 'gravel',
+    renderShape: 'cube',
+    roughness: 0.92,
     textures: [TextureIndex.GRAVEL, TextureIndex.GRAVEL, TextureIndex.GRAVEL, TextureIndex.GRAVEL, TextureIndex.GRAVEL, TextureIndex.GRAVEL]
   },
   [Block.GLASS]: {
@@ -478,6 +593,9 @@ export const BLOCK_DEFS: Record<number, BlockDef> = {
     transparent: true,
     hardness: 0.3,
     soundType: 'glass',
+    renderShape: 'cube',
+    roughness: 0.12,
+    metalness: 0.05,
     textures: [TextureIndex.GLASS, TextureIndex.GLASS, TextureIndex.GLASS, TextureIndex.GLASS, TextureIndex.GLASS, TextureIndex.GLASS]
   },
   [Block.WATER]: {
@@ -487,6 +605,9 @@ export const BLOCK_DEFS: Record<number, BlockDef> = {
     transparent: true,
     hardness: Infinity,
     soundType: 'sand',
+    renderShape: 'liquid',
+    roughness: 0.08,
+    metalness: 0.15,
     textures: [TextureIndex.WATER, TextureIndex.WATER, TextureIndex.WATER, TextureIndex.WATER, TextureIndex.WATER, TextureIndex.WATER]
   },
   [Block.COAL_ORE]: {
@@ -497,6 +618,8 @@ export const BLOCK_DEFS: Record<number, BlockDef> = {
     hardness: 3.0,
     dropId: ItemId.COAL,
     soundType: 'stone',
+    renderShape: 'cube',
+    roughness: 0.82,
     textures: [TextureIndex.COAL_ORE, TextureIndex.COAL_ORE, TextureIndex.COAL_ORE, TextureIndex.COAL_ORE, TextureIndex.COAL_ORE, TextureIndex.COAL_ORE]
   },
   [Block.IRON_ORE]: {
@@ -507,6 +630,9 @@ export const BLOCK_DEFS: Record<number, BlockDef> = {
     hardness: 3.0,
     dropId: ItemId.IRON_INGOT,
     soundType: 'stone',
+    renderShape: 'cube',
+    roughness: 0.72,
+    metalness: 0.2,
     textures: [TextureIndex.IRON_ORE, TextureIndex.IRON_ORE, TextureIndex.IRON_ORE, TextureIndex.IRON_ORE, TextureIndex.IRON_ORE, TextureIndex.IRON_ORE]
   },
   [Block.GOLD_ORE]: {
@@ -517,6 +643,9 @@ export const BLOCK_DEFS: Record<number, BlockDef> = {
     hardness: 3.0,
     dropId: ItemId.GOLD_INGOT,
     soundType: 'stone',
+    renderShape: 'cube',
+    roughness: 0.65,
+    metalness: 0.35,
     textures: [TextureIndex.GOLD_ORE, TextureIndex.GOLD_ORE, TextureIndex.GOLD_ORE, TextureIndex.GOLD_ORE, TextureIndex.GOLD_ORE, TextureIndex.GOLD_ORE]
   },
   [Block.DIAMOND_ORE]: {
@@ -527,6 +656,9 @@ export const BLOCK_DEFS: Record<number, BlockDef> = {
     hardness: 3.5,
     dropId: ItemId.DIAMOND,
     soundType: 'stone',
+    renderShape: 'cube',
+    roughness: 0.6,
+    metalness: 0.25,
     textures: [TextureIndex.DIAMOND_ORE, TextureIndex.DIAMOND_ORE, TextureIndex.DIAMOND_ORE, TextureIndex.DIAMOND_ORE, TextureIndex.DIAMOND_ORE, TextureIndex.DIAMOND_ORE]
   },
   [Block.REDSTONE_ORE]: {
@@ -537,7 +669,10 @@ export const BLOCK_DEFS: Record<number, BlockDef> = {
     hardness: 3.0,
     dropId: ItemId.REDSTONE_DUST,
     luminance: 9,
+    emissive: 0.45,
     soundType: 'stone',
+    renderShape: 'cube',
+    roughness: 0.75,
     textures: [TextureIndex.REDSTONE_ORE, TextureIndex.REDSTONE_ORE, TextureIndex.REDSTONE_ORE, TextureIndex.REDSTONE_ORE, TextureIndex.REDSTONE_ORE, TextureIndex.REDSTONE_ORE]
   },
   [Block.CRAFTING_TABLE]: {
@@ -548,6 +683,9 @@ export const BLOCK_DEFS: Record<number, BlockDef> = {
     hardness: 2.5,
     dropId: Block.CRAFTING_TABLE,
     soundType: 'wood',
+    renderShape: 'cube',
+    roughness: 0.78,
+    flammable: true,
     textures: [
       TextureIndex.CRAFTING_TABLE_SIDE,
       TextureIndex.CRAFTING_TABLE_SIDE,
@@ -565,6 +703,8 @@ export const BLOCK_DEFS: Record<number, BlockDef> = {
     hardness: 3.5,
     dropId: Block.FURNACE,
     soundType: 'stone',
+    renderShape: 'cube',
+    roughness: 0.8,
     textures: [
       TextureIndex.FURNACE_SIDE,
       TextureIndex.FURNACE_SIDE,
@@ -582,6 +722,9 @@ export const BLOCK_DEFS: Record<number, BlockDef> = {
     hardness: 2.5,
     dropId: Block.CHEST,
     soundType: 'wood',
+    renderShape: 'cube',
+    roughness: 0.75,
+    flammable: true,
     textures: [
       TextureIndex.CHEST_SIDE,
       TextureIndex.CHEST_SIDE,
@@ -599,6 +742,8 @@ export const BLOCK_DEFS: Record<number, BlockDef> = {
     hardness: 2.0,
     dropId: Block.BRICKS,
     soundType: 'stone',
+    renderShape: 'cube',
+    roughness: 0.78,
     textures: [TextureIndex.BRICKS, TextureIndex.BRICKS, TextureIndex.BRICKS, TextureIndex.BRICKS, TextureIndex.BRICKS, TextureIndex.BRICKS]
   },
   [Block.BOOKSHELF]: {
@@ -609,6 +754,9 @@ export const BLOCK_DEFS: Record<number, BlockDef> = {
     hardness: 1.5,
     dropId: Block.BOOKSHELF,
     soundType: 'wood',
+    renderShape: 'cube',
+    roughness: 0.8,
+    flammable: true,
     textures: [
       TextureIndex.BOOKSHELF,
       TextureIndex.BOOKSHELF,
@@ -626,6 +774,9 @@ export const BLOCK_DEFS: Record<number, BlockDef> = {
     hardness: 0.0,
     dropId: Block.TNT,
     soundType: 'grass',
+    renderShape: 'cube',
+    roughness: 0.85,
+    flammable: true,
     textures: [
       TextureIndex.TNT_SIDE,
       TextureIndex.TNT_SIDE,
@@ -641,9 +792,11 @@ export const BLOCK_DEFS: Record<number, BlockDef> = {
     solid: false,
     transparent: true,
     luminance: 14,
+    emissive: 1.0,
     hardness: 0.0,
     dropId: Block.TORCH,
     soundType: 'wood',
+    renderShape: 'torch',
     textures: [TextureIndex.TORCH, TextureIndex.TORCH, TextureIndex.TORCH, TextureIndex.TORCH, TextureIndex.TORCH, TextureIndex.TORCH]
   },
   [Block.DANDELION]: {
@@ -654,6 +807,9 @@ export const BLOCK_DEFS: Record<number, BlockDef> = {
     hardness: 0.0,
     dropId: Block.DANDELION,
     soundType: 'grass',
+    renderShape: 'cross',
+    foliageTint: true,
+    flammable: true,
     textures: [TextureIndex.DANDELION, TextureIndex.DANDELION, TextureIndex.DANDELION, TextureIndex.DANDELION, TextureIndex.DANDELION, TextureIndex.DANDELION]
   },
   [Block.POPPY]: {
@@ -664,6 +820,9 @@ export const BLOCK_DEFS: Record<number, BlockDef> = {
     hardness: 0.0,
     dropId: Block.POPPY,
     soundType: 'grass',
+    renderShape: 'cross',
+    foliageTint: true,
+    flammable: true,
     textures: [TextureIndex.POPPY, TextureIndex.POPPY, TextureIndex.POPPY, TextureIndex.POPPY, TextureIndex.POPPY, TextureIndex.POPPY]
   },
   [Block.SNOW]: {
@@ -674,6 +833,8 @@ export const BLOCK_DEFS: Record<number, BlockDef> = {
     hardness: 0.3,
     dropId: Block.SNOW,
     soundType: 'sand',
+    renderShape: 'cube',
+    roughness: 0.72,
     textures: [TextureIndex.SNOW, TextureIndex.SNOW, TextureIndex.SNOW, TextureIndex.SNOW, TextureIndex.SNOW, TextureIndex.SNOW]
   },
   [Block.CACTUS]: {
@@ -684,6 +845,8 @@ export const BLOCK_DEFS: Record<number, BlockDef> = {
     hardness: 0.4,
     dropId: Block.CACTUS,
     soundType: 'wood',
+    renderShape: 'cube',
+    roughness: 0.88,
     textures: [
       TextureIndex.CACTUS_SIDE,
       TextureIndex.CACTUS_SIDE,
@@ -701,6 +864,8 @@ export const BLOCK_DEFS: Record<number, BlockDef> = {
     hardness: 0.0,
     dropId: ItemId.WHEAT,
     soundType: 'grass',
+    renderShape: 'cross',
+    foliageTint: true,
     textures: [
       TextureIndex.WHEAT_CROP,
       TextureIndex.WHEAT_CROP,
@@ -718,6 +883,8 @@ export const BLOCK_DEFS: Record<number, BlockDef> = {
     hardness: 0.2,
     dropId: Block.BED,
     soundType: 'wood',
+    renderShape: 'cube',
+    roughness: 0.85,
     textures: [
       TextureIndex.BED_SIDE,
       TextureIndex.BED_SIDE,
@@ -735,6 +902,9 @@ export const BLOCK_DEFS: Record<number, BlockDef> = {
     hardness: 15.0,
     dropId: Block.OBSIDIAN,
     soundType: 'stone',
+    renderShape: 'cube',
+    roughness: 0.22,
+    metalness: 0.15,
     textures: [
       TextureIndex.OBSIDIAN,
       TextureIndex.OBSIDIAN,
@@ -751,7 +921,10 @@ export const BLOCK_DEFS: Record<number, BlockDef> = {
     transparent: true,
     hardness: 0.0,
     luminance: 11,
+    emissive: 1.0,
     soundType: 'glass',
+    renderShape: 'cube',
+    roughness: 0.15,
     textures: [
       TextureIndex.PORTAL,
       TextureIndex.PORTAL,
@@ -769,6 +942,8 @@ export const BLOCK_DEFS: Record<number, BlockDef> = {
     hardness: 0.4,
     dropId: Block.NETHERRACK,
     soundType: 'stone',
+    renderShape: 'cube',
+    roughness: 0.9,
     textures: [
       TextureIndex.NETHERRACK,
       TextureIndex.NETHERRACK,
@@ -786,6 +961,8 @@ export const BLOCK_DEFS: Record<number, BlockDef> = {
     hardness: 0.5,
     dropId: Block.SOUL_SAND,
     soundType: 'sand',
+    renderShape: 'cube',
+    roughness: 0.95,
     textures: [
       TextureIndex.SOUL_SAND,
       TextureIndex.SOUL_SAND,
@@ -802,8 +979,11 @@ export const BLOCK_DEFS: Record<number, BlockDef> = {
     transparent: false,
     hardness: 0.3,
     luminance: 15,
+    emissive: 1.0,
     dropId: ItemId.GLOWSTONE_DUST,
     soundType: 'glass',
+    renderShape: 'cube',
+    roughness: 0.4,
     textures: [
       TextureIndex.GLOWSTONE,
       TextureIndex.GLOWSTONE,
@@ -821,6 +1001,8 @@ export const BLOCK_DEFS: Record<number, BlockDef> = {
     hardness: 2.0,
     dropId: Block.NETHER_BRICKS,
     soundType: 'stone',
+    renderShape: 'cube',
+    roughness: 0.72,
     textures: [
       TextureIndex.NETHER_BRICKS,
       TextureIndex.NETHER_BRICKS,
@@ -838,6 +1020,8 @@ export const BLOCK_DEFS: Record<number, BlockDef> = {
     hardness: 3.0,
     dropId: ItemId.QUARTZ,
     soundType: 'stone',
+    renderShape: 'cube',
+    roughness: 0.76,
     textures: [
       TextureIndex.NETHER_QUARTZ_ORE,
       TextureIndex.NETHER_QUARTZ_ORE,
@@ -854,7 +1038,10 @@ export const BLOCK_DEFS: Record<number, BlockDef> = {
     transparent: true,
     hardness: 100.0,
     luminance: 15,
+    emissive: 1.0,
     soundType: 'stone',
+    renderShape: 'liquid',
+    roughness: 0.25,
     textures: [
       TextureIndex.LAVA,
       TextureIndex.LAVA,
@@ -872,7 +1059,11 @@ export const BLOCK_DEFS: Record<number, BlockDef> = {
     hardness: 5.0,
     dropId: Block.ENCHANTING_TABLE,
     luminance: 7,
+    emissive: 0.55,
     soundType: 'stone',
+    renderShape: 'cube',
+    roughness: 0.35,
+    metalness: 0.15,
     textures: [
       TextureIndex.ENCHANTING_TABLE_SIDE,
       TextureIndex.ENCHANTING_TABLE_SIDE,
@@ -890,6 +1081,9 @@ export const BLOCK_DEFS: Record<number, BlockDef> = {
     hardness: 0.8,
     dropId: Block.BREWING_STAND,
     soundType: 'stone',
+    renderShape: 'cube',
+    roughness: 0.6,
+    metalness: 0.35,
     textures: [
       TextureIndex.BREWING_STAND_SIDE,
       TextureIndex.BREWING_STAND_SIDE,
@@ -907,6 +1101,8 @@ export const BLOCK_DEFS: Record<number, BlockDef> = {
     hardness: 0.7,
     dropId: ItemId.NETHER_WART,
     soundType: 'wood',
+    renderShape: 'cube',
+    roughness: 0.88,
     textures: [
       TextureIndex.NETHER_WART_BLOCK,
       TextureIndex.NETHER_WART_BLOCK,
@@ -916,6 +1112,40 @@ export const BLOCK_DEFS: Record<number, BlockDef> = {
       TextureIndex.NETHER_WART_BLOCK
     ]
   },
+  [Block.CHERRY_LOG]: {
+    id: Block.CHERRY_LOG,
+    name: 'Cherry Log',
+    solid: true,
+    transparent: false,
+    hardness: 2.0,
+    dropId: Block.CHERRY_LOG,
+    soundType: 'wood',
+    renderShape: 'cube',
+    roughness: 0.84,
+    flammable: true,
+    textures: [
+      TextureIndex.CHERRY_LOG_SIDE,
+      TextureIndex.CHERRY_LOG_SIDE,
+      TextureIndex.CHERRY_LOG_TOP,
+      TextureIndex.CHERRY_LOG_TOP,
+      TextureIndex.CHERRY_LOG_SIDE,
+      TextureIndex.CHERRY_LOG_SIDE
+    ]
+  },
+  [Block.CHERRY_LEAVES]: {
+    id: Block.CHERRY_LEAVES,
+    name: 'Cherry Leaves',
+    solid: true,
+    transparent: true,
+    hardness: 0.2,
+    dropId: Block.CHERRY_LEAVES,
+    soundType: 'grass',
+    renderShape: 'cube',
+    foliageTint: true,
+    roughness: 0.88,
+    flammable: true,
+    textures: [TextureIndex.CHERRY_LEAVES, TextureIndex.CHERRY_LEAVES, TextureIndex.CHERRY_LEAVES, TextureIndex.CHERRY_LEAVES, TextureIndex.CHERRY_LEAVES, TextureIndex.CHERRY_LEAVES]
+  },
   [Block.CORAL_BRAIN]: {
     id: Block.CORAL_BRAIN,
     name: 'Brain Coral Block',
@@ -924,6 +1154,8 @@ export const BLOCK_DEFS: Record<number, BlockDef> = {
     hardness: 0.8,
     dropId: Block.CORAL_BRAIN,
     soundType: 'stone',
+    renderShape: 'cube',
+    roughness: 0.8,
     textures: [TextureIndex.CORAL_BRAIN, TextureIndex.CORAL_BRAIN, TextureIndex.CORAL_BRAIN, TextureIndex.CORAL_BRAIN, TextureIndex.CORAL_BRAIN, TextureIndex.CORAL_BRAIN]
   },
   [Block.CORAL_BUBBLE]: {
@@ -934,6 +1166,8 @@ export const BLOCK_DEFS: Record<number, BlockDef> = {
     hardness: 0.8,
     dropId: Block.CORAL_BUBBLE,
     soundType: 'stone',
+    renderShape: 'cube',
+    roughness: 0.78,
     textures: [TextureIndex.CORAL_BUBBLE, TextureIndex.CORAL_BUBBLE, TextureIndex.CORAL_BUBBLE, TextureIndex.CORAL_BUBBLE, TextureIndex.CORAL_BUBBLE, TextureIndex.CORAL_BUBBLE]
   },
   [Block.CORAL_FIRE]: {
@@ -944,6 +1178,8 @@ export const BLOCK_DEFS: Record<number, BlockDef> = {
     hardness: 0.8,
     dropId: Block.CORAL_FIRE,
     soundType: 'stone',
+    renderShape: 'cube',
+    roughness: 0.8,
     textures: [TextureIndex.CORAL_FIRE, TextureIndex.CORAL_FIRE, TextureIndex.CORAL_FIRE, TextureIndex.CORAL_FIRE, TextureIndex.CORAL_FIRE, TextureIndex.CORAL_FIRE]
   },
   [Block.CORAL_HORN]: {
@@ -954,6 +1190,8 @@ export const BLOCK_DEFS: Record<number, BlockDef> = {
     hardness: 0.8,
     dropId: Block.CORAL_HORN,
     soundType: 'stone',
+    renderShape: 'cube',
+    roughness: 0.8,
     textures: [TextureIndex.CORAL_HORN, TextureIndex.CORAL_HORN, TextureIndex.CORAL_HORN, TextureIndex.CORAL_HORN, TextureIndex.CORAL_HORN, TextureIndex.CORAL_HORN]
   },
   [Block.CORAL_TUBE]: {
@@ -964,6 +1202,8 @@ export const BLOCK_DEFS: Record<number, BlockDef> = {
     hardness: 0.8,
     dropId: Block.CORAL_TUBE,
     soundType: 'stone',
+    renderShape: 'cube',
+    roughness: 0.8,
     textures: [TextureIndex.CORAL_TUBE, TextureIndex.CORAL_TUBE, TextureIndex.CORAL_TUBE, TextureIndex.CORAL_TUBE, TextureIndex.CORAL_TUBE, TextureIndex.CORAL_TUBE]
   },
   [Block.SEAGRASS]: {
@@ -974,6 +1214,8 @@ export const BLOCK_DEFS: Record<number, BlockDef> = {
     hardness: 0.1,
     dropId: Block.SEAGRASS,
     soundType: 'grass',
+    renderShape: 'cross',
+    foliageTint: true,
     textures: [TextureIndex.SEAGRASS, TextureIndex.SEAGRASS, TextureIndex.SEAGRASS, TextureIndex.SEAGRASS, TextureIndex.SEAGRASS, TextureIndex.SEAGRASS]
   },
   [Block.KELP]: {
@@ -984,6 +1226,8 @@ export const BLOCK_DEFS: Record<number, BlockDef> = {
     hardness: 0.1,
     dropId: Block.KELP,
     soundType: 'grass',
+    renderShape: 'cross',
+    foliageTint: true,
     textures: [TextureIndex.KELP_STEM, TextureIndex.KELP_STEM, TextureIndex.KELP_TOP, TextureIndex.KELP_STEM, TextureIndex.KELP_STEM, TextureIndex.KELP_STEM]
   },
   [Block.SEA_LANTERN]: {
@@ -993,8 +1237,11 @@ export const BLOCK_DEFS: Record<number, BlockDef> = {
     transparent: false,
     hardness: 0.3,
     luminance: 15,
+    emissive: 1.0,
     dropId: Block.SEA_LANTERN,
     soundType: 'glass',
+    renderShape: 'cube',
+    roughness: 0.25,
     textures: [TextureIndex.SEA_LANTERN, TextureIndex.SEA_LANTERN, TextureIndex.SEA_LANTERN, TextureIndex.SEA_LANTERN, TextureIndex.SEA_LANTERN, TextureIndex.SEA_LANTERN]
   },
   [Block.REDSTONE_WIRE]: {
@@ -1005,6 +1252,7 @@ export const BLOCK_DEFS: Record<number, BlockDef> = {
     hardness: 0.0,
     dropId: ItemId.REDSTONE_DUST,
     soundType: 'stone',
+    renderShape: 'flat',
     textures: [TextureIndex.REDSTONE_WIRE, TextureIndex.REDSTONE_WIRE, TextureIndex.REDSTONE_WIRE, TextureIndex.REDSTONE_WIRE, TextureIndex.REDSTONE_WIRE, TextureIndex.REDSTONE_WIRE]
   },
   [Block.REDSTONE_TORCH]: {
@@ -1014,8 +1262,10 @@ export const BLOCK_DEFS: Record<number, BlockDef> = {
     transparent: true,
     hardness: 0.0,
     luminance: 7,
+    emissive: 0.85,
     dropId: Block.REDSTONE_TORCH,
     soundType: 'wood',
+    renderShape: 'torch',
     textures: [TextureIndex.REDSTONE_TORCH, TextureIndex.REDSTONE_TORCH, TextureIndex.REDSTONE_TORCH, TextureIndex.REDSTONE_TORCH, TextureIndex.REDSTONE_TORCH, TextureIndex.REDSTONE_TORCH]
   },
   [Block.LEVER]: {
@@ -1026,6 +1276,7 @@ export const BLOCK_DEFS: Record<number, BlockDef> = {
     hardness: 0.5,
     dropId: Block.LEVER,
     soundType: 'wood',
+    renderShape: 'cross',
     textures: [TextureIndex.LEVER, TextureIndex.LEVER, TextureIndex.LEVER, TextureIndex.LEVER, TextureIndex.LEVER, TextureIndex.LEVER]
   },
   [Block.REDSTONE_LAMP]: {
@@ -1036,6 +1287,8 @@ export const BLOCK_DEFS: Record<number, BlockDef> = {
     hardness: 0.3,
     dropId: Block.REDSTONE_LAMP,
     soundType: 'glass',
+    renderShape: 'cube',
+    roughness: 0.4,
     textures: [TextureIndex.REDSTONE_LAMP, TextureIndex.REDSTONE_LAMP, TextureIndex.REDSTONE_LAMP, TextureIndex.REDSTONE_LAMP, TextureIndex.REDSTONE_LAMP, TextureIndex.REDSTONE_LAMP]
   },
   [Block.REDSTONE_LAMP_LIT]: {
@@ -1045,8 +1298,11 @@ export const BLOCK_DEFS: Record<number, BlockDef> = {
     transparent: false,
     hardness: 0.3,
     luminance: 15,
+    emissive: 1.0,
     dropId: Block.REDSTONE_LAMP,
     soundType: 'glass',
+    renderShape: 'cube',
+    roughness: 0.3,
     textures: [TextureIndex.REDSTONE_LAMP_LIT, TextureIndex.REDSTONE_LAMP_LIT, TextureIndex.REDSTONE_LAMP_LIT, TextureIndex.REDSTONE_LAMP_LIT, TextureIndex.REDSTONE_LAMP_LIT, TextureIndex.REDSTONE_LAMP_LIT]
   },
   [Block.FARMLAND]: {
@@ -1057,6 +1313,8 @@ export const BLOCK_DEFS: Record<number, BlockDef> = {
     hardness: 0.6,
     dropId: Block.DIRT,
     soundType: 'gravel',
+    renderShape: 'cube',
+    roughness: 0.92,
     textures: [TextureIndex.FARMLAND_SIDE, TextureIndex.FARMLAND_SIDE, TextureIndex.FARMLAND_TOP, TextureIndex.DIRT, TextureIndex.FARMLAND_SIDE, TextureIndex.FARMLAND_SIDE]
   },
   [Block.COBWEB]: {
@@ -1067,6 +1325,7 @@ export const BLOCK_DEFS: Record<number, BlockDef> = {
     hardness: 4.0,
     dropId: Block.COBWEB,
     soundType: 'stone',
+    renderShape: 'cross',
     textures: [TextureIndex.COBWEB, TextureIndex.COBWEB, TextureIndex.COBWEB, TextureIndex.COBWEB, TextureIndex.COBWEB, TextureIndex.COBWEB]
   },
   [Block.RAIL]: {
@@ -1077,6 +1336,9 @@ export const BLOCK_DEFS: Record<number, BlockDef> = {
     hardness: 0.7,
     dropId: Block.RAIL,
     soundType: 'stone',
+    renderShape: 'flat',
+    roughness: 0.45,
+    metalness: 0.5,
     textures: [TextureIndex.RAIL, TextureIndex.RAIL, TextureIndex.RAIL, TextureIndex.RAIL, TextureIndex.RAIL, TextureIndex.RAIL]
   },
   [Block.SUGAR_CANE]: {
@@ -1087,6 +1349,8 @@ export const BLOCK_DEFS: Record<number, BlockDef> = {
     hardness: 0.0,
     dropId: Block.SUGAR_CANE,
     soundType: 'grass',
+    renderShape: 'cross',
+    foliageTint: true,
     textures: [TextureIndex.SUGAR_CANE, TextureIndex.SUGAR_CANE, TextureIndex.SUGAR_CANE, TextureIndex.SUGAR_CANE, TextureIndex.SUGAR_CANE, TextureIndex.SUGAR_CANE]
   },
   [Block.RED_MUSHROOM]: {
@@ -1098,6 +1362,8 @@ export const BLOCK_DEFS: Record<number, BlockDef> = {
     dropId: Block.RED_MUSHROOM,
     soundType: 'grass',
     luminance: 1,
+    renderShape: 'cross',
+    foliageTint: true,
     textures: [TextureIndex.RED_MUSHROOM, TextureIndex.RED_MUSHROOM, TextureIndex.RED_MUSHROOM, TextureIndex.RED_MUSHROOM, TextureIndex.RED_MUSHROOM, TextureIndex.RED_MUSHROOM]
   },
   [Block.BROWN_MUSHROOM]: {
@@ -1109,6 +1375,8 @@ export const BLOCK_DEFS: Record<number, BlockDef> = {
     dropId: Block.BROWN_MUSHROOM,
     soundType: 'grass',
     luminance: 1,
+    renderShape: 'cross',
+    foliageTint: true,
     textures: [TextureIndex.BROWN_MUSHROOM, TextureIndex.BROWN_MUSHROOM, TextureIndex.BROWN_MUSHROOM, TextureIndex.BROWN_MUSHROOM, TextureIndex.BROWN_MUSHROOM, TextureIndex.BROWN_MUSHROOM]
   },
   [Block.LILY_PAD]: {
@@ -1119,6 +1387,8 @@ export const BLOCK_DEFS: Record<number, BlockDef> = {
     hardness: 0.0,
     dropId: Block.LILY_PAD,
     soundType: 'grass',
+    renderShape: 'flat',
+    foliageTint: true,
     textures: [TextureIndex.LILY_PAD, TextureIndex.LILY_PAD, TextureIndex.LILY_PAD, TextureIndex.LILY_PAD, TextureIndex.LILY_PAD, TextureIndex.LILY_PAD]
   },
   [Block.OAK_FENCE]: {
@@ -1129,6 +1399,9 @@ export const BLOCK_DEFS: Record<number, BlockDef> = {
     hardness: 2.0,
     dropId: Block.OAK_FENCE,
     soundType: 'wood',
+    renderShape: 'fence',
+    roughness: 0.8,
+    flammable: true,
     textures: [TextureIndex.OAK_PLANKS, TextureIndex.OAK_PLANKS, TextureIndex.OAK_PLANKS, TextureIndex.OAK_PLANKS, TextureIndex.OAK_PLANKS, TextureIndex.OAK_PLANKS]
   },
   [Block.DRIPSTONE_BLOCK]: {
@@ -1139,6 +1412,8 @@ export const BLOCK_DEFS: Record<number, BlockDef> = {
     hardness: 1.5,
     dropId: Block.DRIPSTONE_BLOCK,
     soundType: 'stone',
+    renderShape: 'cube',
+    roughness: 0.86,
     textures: [TextureIndex.DRIPSTONE_BLOCK, TextureIndex.DRIPSTONE_BLOCK, TextureIndex.DRIPSTONE_BLOCK, TextureIndex.DRIPSTONE_BLOCK, TextureIndex.DRIPSTONE_BLOCK, TextureIndex.DRIPSTONE_BLOCK]
   },
   [Block.ICE]: {
@@ -1149,6 +1424,8 @@ export const BLOCK_DEFS: Record<number, BlockDef> = {
     hardness: 0.5,
     dropId: Block.AIR,
     soundType: 'glass',
+    renderShape: 'cube',
+    roughness: 0.14,
     textures: [TextureIndex.ICE, TextureIndex.ICE, TextureIndex.ICE, TextureIndex.ICE, TextureIndex.ICE, TextureIndex.ICE]
   },
   [Block.NETHER_BRICK_FENCE]: {
@@ -1159,6 +1436,8 @@ export const BLOCK_DEFS: Record<number, BlockDef> = {
     hardness: 2.0,
     dropId: Block.NETHER_BRICK_FENCE,
     soundType: 'stone',
+    renderShape: 'fence',
+    roughness: 0.72,
     textures: [TextureIndex.NETHER_BRICKS, TextureIndex.NETHER_BRICKS, TextureIndex.NETHER_BRICKS, TextureIndex.NETHER_BRICKS, TextureIndex.NETHER_BRICKS, TextureIndex.NETHER_BRICKS]
   },
   [Block.SPAWNER]: {
@@ -1168,8 +1447,12 @@ export const BLOCK_DEFS: Record<number, BlockDef> = {
     transparent: true,
     hardness: 5.0,
     luminance: 3,
+    emissive: 0.65,
     dropId: Block.AIR,
     soundType: 'stone',
+    renderShape: 'cube',
+    roughness: 0.45,
+    metalness: 0.6,
     textures: [TextureIndex.SPAWNER, TextureIndex.SPAWNER, TextureIndex.SPAWNER, TextureIndex.SPAWNER, TextureIndex.SPAWNER, TextureIndex.SPAWNER]
   },
   [Block.END_STONE]: {
@@ -1180,6 +1463,8 @@ export const BLOCK_DEFS: Record<number, BlockDef> = {
     hardness: 3.0,
     dropId: Block.END_STONE,
     soundType: 'stone',
+    renderShape: 'cube',
+    roughness: 0.85,
     textures: [TextureIndex.END_STONE, TextureIndex.END_STONE, TextureIndex.END_STONE, TextureIndex.END_STONE, TextureIndex.END_STONE, TextureIndex.END_STONE]
   },
   [Block.END_PORTAL_FRAME]: {
@@ -1190,6 +1475,8 @@ export const BLOCK_DEFS: Record<number, BlockDef> = {
     hardness: 100.0,
     dropId: Block.END_PORTAL_FRAME,
     soundType: 'stone',
+    renderShape: 'cube',
+    roughness: 0.65,
     textures: [
       TextureIndex.END_PORTAL_FRAME_SIDE,
       TextureIndex.END_PORTAL_FRAME_SIDE,
@@ -1206,8 +1493,11 @@ export const BLOCK_DEFS: Record<number, BlockDef> = {
     transparent: false,
     hardness: 100.0,
     luminance: 1,
+    emissive: 0.4,
     dropId: Block.END_PORTAL_FRAME,
     soundType: 'stone',
+    renderShape: 'cube',
+    roughness: 0.55,
     textures: [
       TextureIndex.END_PORTAL_FRAME_SIDE,
       TextureIndex.END_PORTAL_FRAME_SIDE,
@@ -1224,7 +1514,10 @@ export const BLOCK_DEFS: Record<number, BlockDef> = {
     transparent: true,
     hardness: 100.0,
     luminance: 15,
+    emissive: 1.0,
     soundType: 'glass',
+    renderShape: 'flat',
+    roughness: 0.1,
     textures: [TextureIndex.END_PORTAL, TextureIndex.END_PORTAL, TextureIndex.END_PORTAL, TextureIndex.END_PORTAL, TextureIndex.END_PORTAL, TextureIndex.END_PORTAL]
   },
   [Block.END_CRYSTAL]: {
@@ -1234,9 +1527,282 @@ export const BLOCK_DEFS: Record<number, BlockDef> = {
     transparent: true,
     hardness: 0.1,
     luminance: 10,
+    emissive: 1.0,
     dropId: Block.AIR,
     soundType: 'glass',
+    renderShape: 'cross',
+    roughness: 0.15,
     textures: [TextureIndex.END_CRYSTAL, TextureIndex.END_CRYSTAL, TextureIndex.END_CRYSTAL, TextureIndex.END_CRYSTAL, TextureIndex.END_CRYSTAL, TextureIndex.END_CRYSTAL]
+  },
+  [Block.CHERRY_PLANKS]: {
+    id: Block.CHERRY_PLANKS,
+    name: 'Cherry Planks',
+    solid: true,
+    transparent: false,
+    hardness: 2.0,
+    dropId: Block.CHERRY_PLANKS,
+    soundType: 'wood',
+    renderShape: 'cube',
+    roughness: 0.76,
+    flammable: true,
+    textures: [TextureIndex.CHERRY_PLANKS, TextureIndex.CHERRY_PLANKS, TextureIndex.CHERRY_PLANKS, TextureIndex.CHERRY_PLANKS, TextureIndex.CHERRY_PLANKS, TextureIndex.CHERRY_PLANKS]
+  },
+  [Block.SPRUCE_LOG]: {
+    id: Block.SPRUCE_LOG,
+    name: 'Spruce Log',
+    solid: true,
+    transparent: false,
+    hardness: 2.0,
+    dropId: Block.SPRUCE_LOG,
+    soundType: 'wood',
+    renderShape: 'cube',
+    roughness: 0.88,
+    flammable: true,
+    textures: [
+      TextureIndex.SPRUCE_LOG_SIDE,
+      TextureIndex.SPRUCE_LOG_SIDE,
+      TextureIndex.SPRUCE_LOG_TOP,
+      TextureIndex.SPRUCE_LOG_TOP,
+      TextureIndex.SPRUCE_LOG_SIDE,
+      TextureIndex.SPRUCE_LOG_SIDE
+    ]
+  },
+  [Block.SPRUCE_LEAVES]: {
+    id: Block.SPRUCE_LEAVES,
+    name: 'Spruce Leaves',
+    solid: true,
+    transparent: true,
+    hardness: 0.2,
+    dropId: Block.SPRUCE_LEAVES,
+    soundType: 'grass',
+    renderShape: 'cube',
+    foliageTint: true,
+    roughness: 0.9,
+    flammable: true,
+    textures: [TextureIndex.SPRUCE_LEAVES, TextureIndex.SPRUCE_LEAVES, TextureIndex.SPRUCE_LEAVES, TextureIndex.SPRUCE_LEAVES, TextureIndex.SPRUCE_LEAVES, TextureIndex.SPRUCE_LEAVES]
+  },
+  [Block.SPRUCE_PLANKS]: {
+    id: Block.SPRUCE_PLANKS,
+    name: 'Spruce Planks',
+    solid: true,
+    transparent: false,
+    hardness: 2.0,
+    dropId: Block.SPRUCE_PLANKS,
+    soundType: 'wood',
+    renderShape: 'cube',
+    roughness: 0.8,
+    flammable: true,
+    textures: [TextureIndex.SPRUCE_PLANKS, TextureIndex.SPRUCE_PLANKS, TextureIndex.SPRUCE_PLANKS, TextureIndex.SPRUCE_PLANKS, TextureIndex.SPRUCE_PLANKS, TextureIndex.SPRUCE_PLANKS]
+  },
+  [Block.DEEPSLATE]: {
+    id: Block.DEEPSLATE,
+    name: 'Deepslate',
+    solid: true,
+    transparent: false,
+    hardness: 3.0,
+    dropId: Block.DEEPSLATE,
+    soundType: 'stone',
+    renderShape: 'cube',
+    roughness: 0.78,
+    textures: [TextureIndex.DEEPSLATE, TextureIndex.DEEPSLATE, TextureIndex.DEEPSLATE, TextureIndex.DEEPSLATE, TextureIndex.DEEPSLATE, TextureIndex.DEEPSLATE]
+  },
+  [Block.TERRACOTTA]: {
+    id: Block.TERRACOTTA,
+    name: 'Terracotta',
+    solid: true,
+    transparent: false,
+    hardness: 1.25,
+    dropId: Block.TERRACOTTA,
+    soundType: 'stone',
+    renderShape: 'cube',
+    roughness: 0.86,
+    textures: [TextureIndex.TERRACOTTA, TextureIndex.TERRACOTTA, TextureIndex.TERRACOTTA, TextureIndex.TERRACOTTA, TextureIndex.TERRACOTTA, TextureIndex.TERRACOTTA]
+  },
+  [Block.RED_SAND]: {
+    id: Block.RED_SAND,
+    name: 'Red Sand',
+    solid: true,
+    transparent: false,
+    hardness: 0.5,
+    dropId: Block.RED_SAND,
+    soundType: 'sand',
+    renderShape: 'cube',
+    roughness: 0.95,
+    textures: [TextureIndex.RED_SAND, TextureIndex.RED_SAND, TextureIndex.RED_SAND, TextureIndex.RED_SAND, TextureIndex.RED_SAND, TextureIndex.RED_SAND]
+  },
+  [Block.LANTERN]: {
+    id: Block.LANTERN,
+    name: 'Lantern',
+    solid: false,
+    transparent: true,
+    luminance: 15,
+    emissive: 1.0,
+    hardness: 3.5,
+    dropId: Block.LANTERN,
+    soundType: 'stone',
+    renderShape: 'lantern',
+    roughness: 0.35,
+    metalness: 0.7,
+    textures: [TextureIndex.LANTERN, TextureIndex.LANTERN, TextureIndex.LANTERN, TextureIndex.LANTERN, TextureIndex.LANTERN, TextureIndex.LANTERN]
+  },
+  [Block.TALL_GRASS]: {
+    id: Block.TALL_GRASS,
+    name: 'Tall Grass',
+    solid: false,
+    transparent: true,
+    hardness: 0.0,
+    dropId: ItemId.WHEAT_SEEDS,
+    soundType: 'grass',
+    renderShape: 'cross',
+    foliageTint: true,
+    roughness: 0.92,
+    flammable: true,
+    textures: [TextureIndex.TALL_GRASS, TextureIndex.TALL_GRASS, TextureIndex.TALL_GRASS, TextureIndex.TALL_GRASS, TextureIndex.TALL_GRASS, TextureIndex.TALL_GRASS]
+  },
+  [Block.BLUE_ORCHID]: {
+    id: Block.BLUE_ORCHID,
+    name: 'Blue Orchid',
+    solid: false,
+    transparent: true,
+    hardness: 0.0,
+    dropId: Block.BLUE_ORCHID,
+    soundType: 'grass',
+    renderShape: 'cross',
+    foliageTint: true,
+    flammable: true,
+    textures: [TextureIndex.BLUE_ORCHID, TextureIndex.BLUE_ORCHID, TextureIndex.BLUE_ORCHID, TextureIndex.BLUE_ORCHID, TextureIndex.BLUE_ORCHID, TextureIndex.BLUE_ORCHID]
+  },
+  [Block.PINK_BLOSSOM]: {
+    id: Block.PINK_BLOSSOM,
+    name: 'Pink Petals',
+    solid: false,
+    transparent: true,
+    hardness: 0.0,
+    dropId: Block.PINK_BLOSSOM,
+    soundType: 'grass',
+    renderShape: 'cross',
+    foliageTint: true,
+    flammable: true,
+    textures: [TextureIndex.PINK_BLOSSOM, TextureIndex.PINK_BLOSSOM, TextureIndex.PINK_BLOSSOM, TextureIndex.PINK_BLOSSOM, TextureIndex.PINK_BLOSSOM, TextureIndex.PINK_BLOSSOM]
+  },
+  [Block.AMETHYST_CLUSTER]: {
+    id: Block.AMETHYST_CLUSTER,
+    name: 'Amethyst Cluster',
+    solid: false,
+    transparent: true,
+    luminance: 11,
+    emissive: 0.75,
+    hardness: 1.5,
+    dropId: Block.AMETHYST_CLUSTER,
+    soundType: 'glass',
+    renderShape: 'cross',
+    roughness: 0.14,
+    metalness: 0.2,
+    textures: [TextureIndex.AMETHYST_CLUSTER, TextureIndex.AMETHYST_CLUSTER, TextureIndex.AMETHYST_CLUSTER, TextureIndex.AMETHYST_CLUSTER, TextureIndex.AMETHYST_CLUSTER, TextureIndex.AMETHYST_CLUSTER]
+  },
+  [Block.AMETHYST_BLOCK]: {
+    id: Block.AMETHYST_BLOCK,
+    name: 'Block of Amethyst',
+    solid: true,
+    transparent: false,
+    hardness: 1.5,
+    dropId: Block.AMETHYST_BLOCK,
+    soundType: 'glass',
+    renderShape: 'cube',
+    roughness: 0.16,
+    metalness: 0.25,
+    textures: [TextureIndex.AMETHYST_BLOCK, TextureIndex.AMETHYST_BLOCK, TextureIndex.AMETHYST_BLOCK, TextureIndex.AMETHYST_BLOCK, TextureIndex.AMETHYST_BLOCK, TextureIndex.AMETHYST_BLOCK]
+  },
+  [Block.MOSS_BLOCK]: {
+    id: Block.MOSS_BLOCK,
+    name: 'Moss Block',
+    solid: true,
+    transparent: false,
+    hardness: 0.1,
+    dropId: Block.MOSS_BLOCK,
+    soundType: 'grass',
+    renderShape: 'cube',
+    foliageTint: true,
+    roughness: 0.94,
+    textures: [TextureIndex.MOSS_BLOCK, TextureIndex.MOSS_BLOCK, TextureIndex.MOSS_BLOCK, TextureIndex.MOSS_BLOCK, TextureIndex.MOSS_BLOCK, TextureIndex.MOSS_BLOCK]
+  },
+  [Block.CAMPFIRE]: {
+    id: Block.CAMPFIRE,
+    name: 'Campfire',
+    solid: true,
+    transparent: true,
+    luminance: 15,
+    emissive: 1.0,
+    hardness: 2.0,
+    dropId: ItemId.COAL,
+    soundType: 'wood',
+    renderShape: 'campfire',
+    roughness: 0.8,
+    textures: [
+      TextureIndex.CAMPFIRE_SIDE,
+      TextureIndex.CAMPFIRE_SIDE,
+      TextureIndex.CAMPFIRE_TOP,
+      TextureIndex.OAK_LOG_TOP,
+      TextureIndex.CAMPFIRE_SIDE,
+      TextureIndex.CAMPFIRE_SIDE
+    ]
+  },
+  [Block.COPPER_ORE]: {
+    id: Block.COPPER_ORE,
+    name: 'Copper Ore',
+    solid: true,
+    transparent: false,
+    hardness: 3.0,
+    dropId: Block.COPPER_ORE,
+    soundType: 'stone',
+    renderShape: 'cube',
+    roughness: 0.72,
+    metalness: 0.22,
+    textures: [TextureIndex.COPPER_ORE, TextureIndex.COPPER_ORE, TextureIndex.COPPER_ORE, TextureIndex.COPPER_ORE, TextureIndex.COPPER_ORE, TextureIndex.COPPER_ORE]
+  },
+  [Block.COPPER_BLOCK]: {
+    id: Block.COPPER_BLOCK,
+    name: 'Block of Copper',
+    solid: true,
+    transparent: false,
+    hardness: 3.0,
+    dropId: Block.COPPER_BLOCK,
+    soundType: 'stone',
+    renderShape: 'cube',
+    roughness: 0.28,
+    metalness: 0.85,
+    textures: [TextureIndex.COPPER_BLOCK, TextureIndex.COPPER_BLOCK, TextureIndex.COPPER_BLOCK, TextureIndex.COPPER_BLOCK, TextureIndex.COPPER_BLOCK, TextureIndex.COPPER_BLOCK]
+  },
+  [Block.PACKED_ICE]: {
+    id: Block.PACKED_ICE,
+    name: 'Packed Ice',
+    solid: true,
+    transparent: false,
+    hardness: 0.5,
+    dropId: Block.PACKED_ICE,
+    soundType: 'glass',
+    renderShape: 'cube',
+    roughness: 0.22,
+    textures: [TextureIndex.PACKED_ICE, TextureIndex.PACKED_ICE, TextureIndex.PACKED_ICE, TextureIndex.PACKED_ICE, TextureIndex.PACKED_ICE, TextureIndex.PACKED_ICE]
+  },
+  [Block.BASALT]: {
+    id: Block.BASALT,
+    name: 'Basalt',
+    solid: true,
+    transparent: false,
+    hardness: 1.25,
+    dropId: Block.BASALT,
+    soundType: 'stone',
+    renderShape: 'cube',
+    roughness: 0.8,
+    textures: [
+      TextureIndex.BASALT_SIDE,
+      TextureIndex.BASALT_SIDE,
+      TextureIndex.BASALT_TOP,
+      TextureIndex.BASALT_TOP,
+      TextureIndex.BASALT_SIDE,
+      TextureIndex.BASALT_SIDE
+    ]
   }
 };
 
@@ -1262,17 +1828,17 @@ export const ITEM_DEFS: Record<number, ItemDef> = {
   [ItemId.IRON_INGOT]: { id: ItemId.IRON_INGOT, name: 'Iron Ingot', isBlock: false, maxStack: 64 },
   [ItemId.GOLD_INGOT]: { id: ItemId.GOLD_INGOT, name: 'Gold Ingot', isBlock: false, maxStack: 64 },
   [ItemId.DIAMOND]: { id: ItemId.DIAMOND, name: 'Diamond', isBlock: false, maxStack: 64 },
-  [ItemId.APPLE]: { id: ItemId.APPLE, name: 'Apple', isBlock: false, maxStack: 64 },
+  [ItemId.APPLE]: { id: ItemId.APPLE, name: 'Apple', isBlock: false, maxStack: 64, foodPoints: 4, saturation: 2.4 },
   [ItemId.EMERALD]: { id: ItemId.EMERALD, name: 'Emerald', isBlock: false, maxStack: 64 },
-  [ItemId.BREAD]: { id: ItemId.BREAD, name: 'Bread', isBlock: false, maxStack: 64 },
-  [ItemId.RAW_BEEF]: { id: ItemId.RAW_BEEF, name: 'Raw Beef', isBlock: false, maxStack: 64 },
-  [ItemId.COOKED_BEEF]: { id: ItemId.COOKED_BEEF, name: 'Steak', isBlock: false, maxStack: 64 },
-  [ItemId.PORKCHOP]: { id: ItemId.PORKCHOP, name: 'Raw Porkchop', isBlock: false, maxStack: 64 },
+  [ItemId.BREAD]: { id: ItemId.BREAD, name: 'Bread', isBlock: false, maxStack: 64, foodPoints: 5, saturation: 6.0 },
+  [ItemId.RAW_BEEF]: { id: ItemId.RAW_BEEF, name: 'Raw Beef', isBlock: false, maxStack: 64, foodPoints: 3, saturation: 1.8 },
+  [ItemId.COOKED_BEEF]: { id: ItemId.COOKED_BEEF, name: 'Steak', isBlock: false, maxStack: 64, foodPoints: 8, saturation: 12.8 },
+  [ItemId.PORKCHOP]: { id: ItemId.PORKCHOP, name: 'Raw Porkchop', isBlock: false, maxStack: 64, foodPoints: 3, saturation: 1.8 },
   [ItemId.FEATHER]: { id: ItemId.FEATHER, name: 'Feather', isBlock: false, maxStack: 64 },
-  [ItemId.RAW_CHICKEN]: { id: ItemId.RAW_CHICKEN, name: 'Raw Chicken', isBlock: false, maxStack: 64 },
+  [ItemId.RAW_CHICKEN]: { id: ItemId.RAW_CHICKEN, name: 'Raw Chicken', isBlock: false, maxStack: 64, foodPoints: 2, saturation: 1.2 },
   [ItemId.LEATHER]: { id: ItemId.LEATHER, name: 'Leather', isBlock: false, maxStack: 64 },
   [ItemId.GUNPOWDER]: { id: ItemId.GUNPOWDER, name: 'Gunpowder', isBlock: false, maxStack: 64 },
-  [ItemId.ROTTEN_FLESH]: { id: ItemId.ROTTEN_FLESH, name: 'Rotten Flesh', isBlock: false, maxStack: 64 },
+  [ItemId.ROTTEN_FLESH]: { id: ItemId.ROTTEN_FLESH, name: 'Rotten Flesh', isBlock: false, maxStack: 64, foodPoints: 4, saturation: 0.8 },
   [ItemId.WOOL]: { id: ItemId.WOOL, name: 'Wool', isBlock: false, maxStack: 64 },
   [ItemId.WHEAT]: { id: ItemId.WHEAT, name: 'Wheat', isBlock: false, maxStack: 64 },
   [ItemId.BOW]: { id: ItemId.BOW, name: 'Bow', isBlock: false, maxStack: 1, maxDurability: 384 },
@@ -1301,8 +1867,8 @@ export const ITEM_DEFS: Record<number, ItemDef> = {
   [ItemId.POTION_FIRE_RESISTANCE]: { id: ItemId.POTION_FIRE_RESISTANCE, name: 'Potion of Fire Resistance', isBlock: false, maxStack: 1 },
   [ItemId.POTION_NIGHT_VISION]: { id: ItemId.POTION_NIGHT_VISION, name: 'Potion of Night Vision', isBlock: false, maxStack: 1 },
   [ItemId.POTION_STRENGTH]: { id: ItemId.POTION_STRENGTH, name: 'Potion of Strength', isBlock: false, maxStack: 1 },
-  [ItemId.RAW_FISH]: { id: ItemId.RAW_FISH, name: 'Raw Fish', isBlock: false, maxStack: 64 },
-  [ItemId.COOKED_FISH]: { id: ItemId.COOKED_FISH, name: 'Cooked Fish', isBlock: false, maxStack: 64 },
+  [ItemId.RAW_FISH]: { id: ItemId.RAW_FISH, name: 'Raw Fish', isBlock: false, maxStack: 64, foodPoints: 2, saturation: 0.4 },
+  [ItemId.COOKED_FISH]: { id: ItemId.COOKED_FISH, name: 'Cooked Fish', isBlock: false, maxStack: 64, foodPoints: 5, saturation: 6.0 },
   [ItemId.REDSTONE_DUST]: { id: ItemId.REDSTONE_DUST, name: 'Redstone Dust', isBlock: false, maxStack: 64 },
   [ItemId.LAPIS_LAZULI]: { id: ItemId.LAPIS_LAZULI, name: 'Lapis Lazuli', isBlock: false, maxStack: 64 },
   [ItemId.BUCKET]: { id: ItemId.BUCKET, name: 'Bucket', isBlock: false, maxStack: 16 },
@@ -1310,10 +1876,10 @@ export const ITEM_DEFS: Record<number, ItemDef> = {
   [ItemId.LAVA_BUCKET]: { id: ItemId.LAVA_BUCKET, name: 'Lava Bucket', isBlock: false, maxStack: 1 },
   [ItemId.MILK_BUCKET]: { id: ItemId.MILK_BUCKET, name: 'Milk Bucket', isBlock: false, maxStack: 1 },
   [ItemId.WHEAT_SEEDS]: { id: ItemId.WHEAT_SEEDS, name: 'Wheat Seeds', isBlock: false, maxStack: 64 },
-  [ItemId.WOODEN_HOE]: { id: ItemId.WOODEN_HOE, name: 'Wooden Hoe', isBlock: false, maxStack: 1, toolType: 'hoe' as any, toolTier: 1, maxDurability: 59 },
-  [ItemId.STONE_HOE]: { id: ItemId.STONE_HOE, name: 'Stone Hoe', isBlock: false, maxStack: 1, toolType: 'hoe' as any, toolTier: 2, maxDurability: 131 },
-  [ItemId.IRON_HOE]: { id: ItemId.IRON_HOE, name: 'Iron Hoe', isBlock: false, maxStack: 1, toolType: 'hoe' as any, toolTier: 3, maxDurability: 250 },
-  [ItemId.DIAMOND_HOE]: { id: ItemId.DIAMOND_HOE, name: 'Diamond Hoe', isBlock: false, maxStack: 1, toolType: 'hoe' as any, toolTier: 4, maxDurability: 1561 },
+  [ItemId.WOODEN_HOE]: { id: ItemId.WOODEN_HOE, name: 'Wooden Hoe', isBlock: false, maxStack: 1, toolType: 'hoe', toolTier: 1, maxDurability: 59 },
+  [ItemId.STONE_HOE]: { id: ItemId.STONE_HOE, name: 'Stone Hoe', isBlock: false, maxStack: 1, toolType: 'hoe', toolTier: 2, maxDurability: 131 },
+  [ItemId.IRON_HOE]: { id: ItemId.IRON_HOE, name: 'Iron Hoe', isBlock: false, maxStack: 1, toolType: 'hoe', toolTier: 3, maxDurability: 250 },
+  [ItemId.DIAMOND_HOE]: { id: ItemId.DIAMOND_HOE, name: 'Diamond Hoe', isBlock: false, maxStack: 1, toolType: 'hoe', toolTier: 4, maxDurability: 1561 },
   [ItemId.BOAT]: { id: ItemId.BOAT, name: 'Oak Boat', isBlock: false, maxStack: 1 },
   [ItemId.MINECART]: { id: ItemId.MINECART, name: 'Minecart', isBlock: false, maxStack: 1 },
   [ItemId.ENDER_PEARL]: { id: ItemId.ENDER_PEARL, name: 'Ender Pearl', isBlock: false, maxStack: 16 },
@@ -1332,6 +1898,34 @@ export const ITEM_DEFS: Record<number, ItemDef> = {
   [ItemId.NETHERITE_BOOTS]: { id: ItemId.NETHERITE_BOOTS, name: 'Netherite Boots', isBlock: false, maxStack: 1, maxDurability: 481, armorSlot: 'boots', defensePoints: 3 },
   [ItemId.NETHERITE_INGOT]: { id: ItemId.NETHERITE_INGOT, name: 'Netherite Ingot', isBlock: false, maxStack: 64 }
 };
+
+const NON_PLACEABLE_CREATIVE_BLOCKS = new Set<number>([
+  Block.AIR,
+  Block.WATER,
+  Block.LAVA,
+  Block.PORTAL,
+  Block.END_PORTAL
+]);
+
+export function getAllCreativeItems(): number[] {
+  const items: number[] = [];
+
+  for (const key of Object.keys(BLOCK_DEFS)) {
+    const id = Number(key);
+    if (!Number.isNaN(id) && !NON_PLACEABLE_CREATIVE_BLOCKS.has(id)) {
+      items.push(id);
+    }
+  }
+
+  for (const key of Object.keys(ITEM_DEFS)) {
+    const id = Number(key);
+    if (!Number.isNaN(id)) {
+      items.push(id);
+    }
+  }
+
+  return items;
+}
 
 export function getItemName(id: number): string {
   if (BLOCK_DEFS[id]) return BLOCK_DEFS[id].name;
