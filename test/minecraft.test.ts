@@ -20,8 +20,11 @@ import {
   calculateRenderDimensions,
   detectRecommendedPreset,
   GRAPHICS_PRESET_ORDER,
+  GRAPHICS_VARIANT_CONFIGS,
+  GRAPHICS_VARIANT_ORDER,
   MAX_RENDER_HEIGHT,
   MAX_RENDER_WIDTH,
+  normalizeGraphicsVariant,
   normalizeRenderScale,
   RESOLUTION_PRESETS
 } from '../src/config/GraphicsSettings.ts';
@@ -30,6 +33,8 @@ import { DayNightCycle, MOON_PHASE_NAMES } from '../src/gameplay/DayNightCycle.t
 import { TextureAtlas } from '../src/textures/TextureAtlas.ts';
 import { WeatherSystem } from '../src/gameplay/WeatherSystem.ts';
 import { World } from '../src/world/World.ts';
+import { SkyDome } from '../src/shaders/SkyDome.ts';
+import { RTXPipeline } from '../src/shaders/RTXPipeline.ts';
 import {
   extractNeighborBoundarySlabs,
   meshChunkSections,
@@ -3977,6 +3982,161 @@ test('RenderBackendCapabilities: computes GPU capability telemetry and preset ad
   );
   assert.equal(webgpuMockCaps.webgpuAvailable, true);
 });
+
+// 99. GraphicsVariants & ShareLink Variant Round-Trip
+test('GraphicsVariants: normalizes aliases, exposes 4 curated visual styles, and round-trips ShareLink ?variant= / ?style=', () => {
+  assert.deepEqual(Array.from(GRAPHICS_VARIANT_ORDER), [
+    'photoreal',
+    'vibrant',
+    'vanilla-plus',
+    'filmic'
+  ]);
+
+  assert.equal(normalizeGraphicsVariant('realistic'), 'photoreal');
+  assert.equal(normalizeGraphicsVariant('pbr'), 'photoreal');
+  assert.equal(normalizeGraphicsVariant('bsl'), 'vibrant');
+  assert.equal(normalizeGraphicsVariant('fantasy'), 'vibrant');
+  assert.equal(normalizeGraphicsVariant('classic'), 'vanilla-plus');
+  assert.equal(normalizeGraphicsVariant('cinema'), 'filmic');
+  assert.equal(normalizeGraphicsVariant('unknown-style'), 'photoreal');
+
+  const styleAlias = parseLaunchParams('?style=bsl&preset=high');
+  assert.equal(styleAlias.variant, 'vibrant');
+  assert.equal(styleAlias.preset, 'high');
+
+  const shareUrl = buildShareUrl(
+    'https://minecraft-web.pages.dev/',
+    { seed: 2026, worldType: 'default', gameMode: 'survival', name: 'Alpine Lake' },
+    'ultra',
+    'filmic'
+  );
+  const parsedBack = parseLaunchParams(new URL(shareUrl).search);
+  assert.equal(parsedBack.preset, 'ultra');
+  assert.equal(parsedBack.variant, 'filmic');
+  assert.equal(parsedBack.seed, 2026);
+});
+
+// 100. TextureAtlas Height/Metalness PBR Channels & SkyDome Volumetric Cloud Uniforms
+test('PBR Atlas & SkyDome: generates metalness texture, height-packed normals, and volumetric sky cloud uniforms', () => {
+  const atlas = new TextureAtlas();
+  assert.ok(atlas.normalTexture instanceof THREE.Texture, 'TextureAtlas must provide normalTexture');
+  assert.ok(atlas.metalnessTexture instanceof THREE.Texture, 'TextureAtlas must provide metalnessTexture');
+
+  const scene = new THREE.Scene();
+  const sky = new SkyDome(scene);
+  try {
+    assert.ok('uRealisticClouds' in sky.material.uniforms);
+    assert.ok('uCloudOffset' in sky.material.uniforms);
+    const sunDir = new THREE.Vector3(0.4, 0.7, 0.5).normalize();
+    sky.update({
+      center: new THREE.Vector3(0, 64, 0),
+      sunDir,
+      sunColor: new THREE.Color(0xffffff),
+      zenithColor: new THREE.Color(0x3a7be0),
+      horizonColor: new THREE.Color(0xaed8ff),
+      nightFactor: 0.0,
+      rainFactor: 0.0,
+      lightning: 0.0,
+      timeSeconds: 1.5,
+      dimension: 'overworld',
+      auroraStrength: 0.5,
+      realisticClouds: 1.0,
+      cloudOffset: new THREE.Vector2(12.5, -4.0)
+    });
+    assert.equal(sky.material.uniforms.uRealisticClouds.value, 1.0);
+    assert.equal(sky.material.uniforms.uCloudOffset.value.x, 12.5);
+    sky.update({
+      center: new THREE.Vector3(0, 64, 0),
+      sunDir,
+      sunColor: new THREE.Color(0xffffff),
+      zenithColor: new THREE.Color(0x3a7be0),
+      horizonColor: new THREE.Color(0xaed8ff),
+      nightFactor: 0.0,
+      rainFactor: 0.0,
+      lightning: 0.0,
+      timeSeconds: 2.0,
+      dimension: 'overworld',
+      auroraStrength: 0.5,
+      realisticClouds: 0.0,
+      cloudOffset: new THREE.Vector2(2.0, 3.0)
+    });
+    assert.equal(sky.material.uniforms.uRealisticClouds.value, 0.0);
+  } finally {
+    sky.dispose();
+  }
+});
+
+// 101. World GraphicsVariant Live Uniform Switching & Midnight Moonlight Shadow Rig
+test('World & DayNightCycle: switches visual variants live, binds metalnessMap on shader tiers, and keeps moonlight shadow rig overhead at midnight', () => {
+  const scene = new THREE.Scene();
+  const world = new World(scene, new TextureAtlas(), 2026, 'default');
+  const dayNight = new DayNightCycle(scene);
+  try {
+    world.setGraphicsPreset('high');
+    assert.ok(world.terrainMaterial.metalnessMap !== null, 'High preset must bind metallic ore/metal PBR map');
+    assert.ok(world.terrainUniforms.uParallaxStrength.value > 0, 'Photoreal high tier enables parallax relief');
+    assert.ok(world.terrainUniforms.uSkyIblStrength.value > 0, 'Photoreal high tier enables sky IBL reflections');
+    assert.equal(world.waterUniforms.uRealisticClouds.value, 1.0);
+
+    world.setGraphicsVariant('vanilla-plus', 'high');
+    assert.equal(world.terrainUniforms.uParallaxStrength.value, 0.0, 'Vanilla+ disables parallax relief');
+    assert.equal(world.waterUniforms.uRealisticClouds.value, 0.0, 'Vanilla+ uses classic clouds over volumetric');
+    assert.equal(world.terrainUniforms.uShadowCoolness.value, GRAPHICS_VARIANT_CONFIGS['vanilla-plus'].shadowCoolness);
+
+    world.setGraphicsVariant('filmic', 'cinematic');
+    assert.equal(
+      world.lodManager.uniforms.uWaterDeepColor.value.getHex(),
+      GRAPHICS_VARIANT_CONFIGS.filmic.waterDeepHex
+    );
+
+    // Advance straight to midnight (tick 18000): moon shadow rig should illuminate softly from overhead
+    dayNight.time = 18000;
+    dayNight.isTimeAdvancing = false;
+    dayNight.update(0.016, new THREE.Vector3(0, 68, 0), 1.0, 'overworld', 0.8);
+    assert.ok(dayNight.sunLight.intensity >= 0.14, `Expected moonlit directional fill >= 0.14, got ${dayNight.sunLight.intensity}`);
+    assert.ok(dayNight.sunLight.position.y > 68, 'Midnight shadow rig must be positioned overhead tracking moon arc');
+  } finally {
+    world.dispose();
+  }
+});
+
+// 102. RTXPipeline GraphicsVariant Grading & Contact AO Uniform Synchronization
+test('RTXPipeline: synchronizes SSAO contact AO, sharpening, and grading uniforms across all 4 graphics variants', () => {
+  const scene = new THREE.Scene();
+  const camera = new THREE.PerspectiveCamera(75, 16 / 9, 0.1, 1000);
+  const mockRenderer = {
+    capabilities: { isWebGL2: false },
+    toneMapping: THREE.ACESFilmicToneMapping,
+    toneMappingExposure: 1.05,
+    getSize: (v: THREE.Vector2) => v.set(1280, 720),
+    getPixelRatio: () => 1,
+    setSize: () => {},
+    render: () => {}
+  };
+
+  const pipe = new RTXPipeline(mockRenderer as any, scene, camera);
+  try {
+    pipe.setGraphicsPreset('ultra');
+    pipe.setGraphicsVariant('filmic');
+    assert.ok(pipe.atmospherePass !== null);
+    assert.ok(pipe.gradingPass !== null);
+    assert.ok(
+      pipe.gradingPass!.uniforms.sharpenStrength.value > 0.3,
+      'Filmic on ultra must enable CAS-Lite sharpening'
+    );
+    assert.ok(
+      pipe.atmospherePass!.uniforms.ssaoStrength.value > 0.8,
+      'Filmic on ultra must enable strong screen-space contact AO'
+    );
+    assert.equal(pipe.gradingPass!.uniforms.shadowCoolness.value, GRAPHICS_VARIANT_CONFIGS.filmic.shadowCoolness);
+
+    pipe.setGraphicsVariant('vibrant');
+    assert.equal(pipe.gradingPass!.uniforms.warmth.value, GRAPHICS_VARIANT_CONFIGS.vibrant.warmth);
+  } finally {
+    pipe.dispose();
+  }
+});
+
 
 
 

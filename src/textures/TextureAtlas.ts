@@ -63,11 +63,14 @@ export class TextureAtlas {
   private roughnessCtx: CanvasRenderingContext2D;
   private emissiveCanvas: HTMLCanvasElement;
   private emissiveCtx: CanvasRenderingContext2D;
+  private metalnessCanvas: HTMLCanvasElement;
+  private metalnessCtx: CanvasRenderingContext2D;
 
   public texture: THREE.CanvasTexture;
   public normalTexture: THREE.CanvasTexture;
   public roughnessTexture: THREE.CanvasTexture;
   public emissiveTexture: THREE.CanvasTexture;
+  public metalnessTexture: THREE.CanvasTexture;
   public crackTexture: THREE.CanvasTexture;
 
   private iconCache: Map<number, string> = new Map();
@@ -75,6 +78,9 @@ export class TextureAtlas {
     TextureAtlas.ATLAS_SIZE * TextureAtlas.ATLAS_SIZE
   );
   private roughnessBuffer: Float32Array = new Float32Array(
+    TextureAtlas.ATLAS_SIZE * TextureAtlas.ATLAS_SIZE
+  );
+  private metalnessBuffer: Float32Array = new Float32Array(
     TextureAtlas.ATLAS_SIZE * TextureAtlas.ATLAS_SIZE
   );
   private emissiveBuffer: Uint8ClampedArray = new Uint8ClampedArray(
@@ -94,11 +100,14 @@ export class TextureAtlas {
       this.roughnessCtx = {} as CanvasRenderingContext2D;
       this.emissiveCanvas = {} as HTMLCanvasElement;
       this.emissiveCtx = {} as CanvasRenderingContext2D;
+      this.metalnessCanvas = {} as HTMLCanvasElement;
+      this.metalnessCtx = {} as CanvasRenderingContext2D;
 
       this.texture = new THREE.CanvasTexture(this.canvas);
       this.normalTexture = new THREE.CanvasTexture(this.normalCanvas);
       this.roughnessTexture = new THREE.CanvasTexture(this.roughnessCanvas);
       this.emissiveTexture = new THREE.CanvasTexture(this.emissiveCanvas);
+      this.metalnessTexture = new THREE.CanvasTexture(this.metalnessCanvas);
       this.crackTexture = new THREE.CanvasTexture(this.canvas);
       return;
     }
@@ -128,8 +137,15 @@ export class TextureAtlas {
     this.emissiveCtx = this.emissiveCanvas.getContext('2d', { willReadFrequently: true })!;
     this.emissiveCtx.imageSmoothingEnabled = false;
 
+    this.metalnessCanvas = document.createElement('canvas');
+    this.metalnessCanvas.width = size;
+    this.metalnessCanvas.height = size;
+    this.metalnessCtx = this.metalnessCanvas.getContext('2d', { willReadFrequently: true })!;
+    this.metalnessCtx.imageSmoothingEnabled = false;
+
     this.heightBuffer.fill(0.5);
     this.roughnessBuffer.fill(0.85);
+    this.metalnessBuffer.fill(0.0);
     this.emissiveBuffer.fill(0);
 
     this.generateAllTextures();
@@ -162,6 +178,13 @@ export class TextureAtlas {
     this.emissiveTexture.generateMipmaps = true;
     this.emissiveTexture.colorSpace = THREE.SRGBColorSpace;
     this.emissiveTexture.needsUpdate = true;
+
+    this.metalnessTexture = new THREE.CanvasTexture(this.metalnessCanvas);
+    this.metalnessTexture.magFilter = THREE.NearestFilter;
+    this.metalnessTexture.minFilter = THREE.NearestMipmapLinearFilter;
+    this.metalnessTexture.generateMipmaps = true;
+    this.metalnessTexture.colorSpace = THREE.NoColorSpace;
+    this.metalnessTexture.needsUpdate = true;
 
     this.crackTexture = this.createCrackTexture();
   }
@@ -226,6 +249,25 @@ export class TextureAtlas {
       const rowOffset = (oy + py) * TextureAtlas.ATLAS_SIZE + ox;
       for (let px = 0; px < 32; px++) {
         this.roughnessBuffer[rowOffset + px] = v;
+      }
+    }
+  }
+
+  private setTileMetalness(tileIndex: number, px: number, py: number, m: number) {
+    if (px < 0 || px >= 32 || py < 0 || py >= 32) return;
+    const ox = (tileIndex % TextureAtlas.TILES_PER_ROW) * TextureAtlas.TILE_SIZE;
+    const oy = Math.floor(tileIndex / TextureAtlas.TILES_PER_ROW) * TextureAtlas.TILE_SIZE;
+    this.metalnessBuffer[(oy + py) * TextureAtlas.ATLAS_SIZE + (ox + px)] = clamp01(m);
+  }
+
+  private fillTileMetalness(tileIndex: number, m: number) {
+    const ox = (tileIndex % TextureAtlas.TILES_PER_ROW) * TextureAtlas.TILE_SIZE;
+    const oy = Math.floor(tileIndex / TextureAtlas.TILES_PER_ROW) * TextureAtlas.TILE_SIZE;
+    const v = clamp01(m);
+    for (let py = 0; py < 32; py++) {
+      const rowOffset = (oy + py) * TextureAtlas.ATLAS_SIZE + ox;
+      for (let px = 0; px < 32; px++) {
+        this.metalnessBuffer[rowOffset + px] = v;
       }
     }
   }
@@ -621,7 +663,8 @@ export class TextureAtlas {
       oreDark: string,
       seed: number,
       rough: number = 0.28,
-      emissiveRGB?: [number, number, number]
+      emissiveRGB?: [number, number, number],
+      metalness: number = 0.0
     ) => {
       this.drawTile(tileIndex, (ctx, x, y) => {
         paintStone(ctx, x, y, tileIndex, seed * 19, false);
@@ -642,21 +685,24 @@ export class TextureAtlas {
               const px = ox + dx;
               const py = oy + dy;
               let col = oreMid;
-              let h = 0.75;
+              let h = 0.78;
               let facetRough = rough;
               if (dx === 0 || dy === 0 || r > 0.72) {
                 col = oreBright;
-                h = 0.88;
-                facetRough = Math.max(0.08, rough * 0.68);
+                h = 0.90;
+                facetRough = Math.max(0.06, rough * 0.62);
               } else if (dx === pw - 1 || dy === ph - 1 || r < 0.36) {
                 col = oreDark;
-                h = 0.58;
-                facetRough = Math.min(0.88, rough * 1.35);
+                h = 0.60;
+                facetRough = Math.min(0.88, rough * 1.3);
               }
               ctx.fillStyle = col;
               ctx.fillRect(x + px, y + py, 1, 1);
               this.setTileHeight(tileIndex, px, py, h);
               this.setTileRoughness(tileIndex, px, py, facetRough);
+              if (metalness > 0) {
+                this.setTileMetalness(tileIndex, px, py, metalness);
+              }
               if (emissiveRGB && r > 0.45) {
                 this.setTileEmissive(tileIndex, px, py, emissiveRGB[0], emissiveRGB[1], emissiveRGB[2], 255);
               }
@@ -981,11 +1027,11 @@ export class TextureAtlas {
     });
 
     // --- 20..24: ORES ---
-    paintOre(TextureIndex.COAL_ORE, '#37393f', '#212226', '#111214', 1, 0.75);
-    paintOre(TextureIndex.IRON_ORE, '#f0cbb1', '#d8ab8c', '#9c7155', 2, 0.34);
-    paintOre(TextureIndex.GOLD_ORE, '#fff773', '#f5d436', '#bd9212', 3, 0.22);
-    paintOre(TextureIndex.DIAMOND_ORE, '#9afbff', '#4ae3ea', '#1b9aa4', 4, 0.14);
-    paintOre(TextureIndex.REDSTONE_ORE, '#ff5940', '#df1800', '#8b0900', 5, 0.3, [235, 35, 18]);
+    paintOre(TextureIndex.COAL_ORE, '#37393f', '#212226', '#111214', 1, 0.75, undefined, 0.08);
+    paintOre(TextureIndex.IRON_ORE, '#f0cbb1', '#d8ab8c', '#9c7155', 2, 0.30, undefined, 0.82);
+    paintOre(TextureIndex.GOLD_ORE, '#fff773', '#f5d436', '#bd9212', 3, 0.18, undefined, 0.94);
+    paintOre(TextureIndex.DIAMOND_ORE, '#9afbff', '#4ae3ea', '#1b9aa4', 4, 0.10, undefined, 0.36);
+    paintOre(TextureIndex.REDSTONE_ORE, '#ff5940', '#df1800', '#8b0900', 5, 0.28, [235, 35, 18], 0.22);
 
     // --- 25..27: CRAFTING TABLE ---
     this.drawTile(TextureIndex.CRAFTING_TABLE_TOP, (ctx, x, y) => {
@@ -1131,6 +1177,7 @@ export class TextureAtlas {
             for (let px = 13; px < 19; px++) {
               this.setTileHeight(tileIndex, px, py, 0.85);
               this.setTileRoughness(tileIndex, px, py, 0.22);
+              this.setTileMetalness(tileIndex, px, py, 0.85);
             }
           }
         }
@@ -1941,8 +1988,9 @@ export class TextureAtlas {
         ctx.fillRect(x + rx + 3, y, 1, T);
         for (let py = 0; py < T; py++) {
           for (let dx = 0; dx < 4; dx++) {
-            this.setTileRoughness(TextureIndex.RAIL, rx + dx, py, 0.24);
+            this.setTileRoughness(TextureIndex.RAIL, rx + dx, py, 0.22);
             this.setTileHeight(TextureIndex.RAIL, rx + dx, py, 0.75);
+            this.setTileMetalness(TextureIndex.RAIL, rx + dx, py, 0.88);
           }
         }
       }
@@ -2078,7 +2126,8 @@ export class TextureAtlas {
           if (isBar) {
             this.setTileEmissive(TextureIndex.SPAWNER, px, py, 0, 0, 0, 0);
             this.setTileHeight(TextureIndex.SPAWNER, px, py, 0.78);
-            this.setTileRoughness(TextureIndex.SPAWNER, px, py, 0.35);
+            this.setTileRoughness(TextureIndex.SPAWNER, px, py, 0.32);
+            this.setTileMetalness(TextureIndex.SPAWNER, px, py, 0.78);
           }
         }
       }
@@ -2227,6 +2276,7 @@ export class TextureAtlas {
     this.drawTile(TextureIndex.LANTERN, (ctx, x, y) => {
       ctx.clearRect(x, y, T, T);
       this.fillTileRoughness(TextureIndex.LANTERN, 0.35);
+      this.fillTileMetalness(TextureIndex.LANTERN, 0.86);
       // Chain link
       ctx.fillStyle = '#4e5864';
       ctx.fillRect(x + 14, y + 1, 4, 6);
@@ -2249,6 +2299,7 @@ export class TextureAtlas {
         for (let px = 10; px < 22; px++) {
           this.setTileEmissive(TextureIndex.LANTERN, px, py, 255, 195, 75, 255);
           this.setTileRoughness(TextureIndex.LANTERN, px, py, 0.14);
+          this.setTileMetalness(TextureIndex.LANTERN, px, py, 0.0);
         }
       }
     });
@@ -2426,9 +2477,10 @@ export class TextureAtlas {
     });
 
     // --- 112..113: COPPER ---
-    paintOre(TextureIndex.COPPER_ORE, '#f0946c', '#d16d45', '#3e9278', 112, 0.34);
+    paintOre(TextureIndex.COPPER_ORE, '#f0946c', '#d16d45', '#3e9278', 112, 0.30, undefined, 0.88);
     this.drawTile(TextureIndex.COPPER_BLOCK, (ctx, x, y) => {
       this.fillTileRoughness(TextureIndex.COPPER_BLOCK, 0.26);
+      this.fillTileMetalness(TextureIndex.COPPER_BLOCK, 0.88);
       for (let py = 0; py < T; py++) {
         for (let px = 0; px < T; px++) {
           const border = px < 2 || py < 2 || px >= 30 || py >= 30;
@@ -2438,26 +2490,32 @@ export class TextureAtlas {
           let col = n > 0.72 ? '#b65d3c' : n < 0.2 ? '#de805a' : '#d2734e';
           let h = 0.56;
           let rough = 0.28;
+          let metal = 0.88;
           if (border) {
             col = px < 2 || py < 2 ? '#f0a07c' : '#853e24';
             h = 0.74;
             rough = px < 2 || py < 2 ? 0.16 : 0.34;
+            metal = 0.90;
           } else if (inner) {
             col = '#94472b';
             h = 0.38;
             rough = 0.38;
+            metal = 0.75;
           } else if (quadSeam) {
             col = n > 0.7 ? '#4aa387' : '#8c4227';
             h = 0.34;
             rough = n > 0.7 ? 0.56 : 0.42;
+            metal = n > 0.7 ? 0.25 : 0.72;
           } else if ((px < 4 || py < 4) && n > 0.88) {
             col = '#57b094';
             rough = 0.52;
+            metal = 0.28;
           }
           ctx.fillStyle = col;
           ctx.fillRect(x + px, y + py, 1, 1);
           this.setTileHeight(TextureIndex.COPPER_BLOCK, px, py, h);
           this.setTileRoughness(TextureIndex.COPPER_BLOCK, px, py, rough);
+          this.setTileMetalness(TextureIndex.COPPER_BLOCK, px, py, metal);
         }
       }
     });
@@ -2511,13 +2569,15 @@ export class TextureAtlas {
     const normalImg = this.normalCtx.createImageData(S, S);
     const roughImg = this.roughnessCtx.createImageData(S, S);
     const emissiveImg = this.emissiveCtx.createImageData(S, S);
+    const metalImg = this.metalnessCtx.createImageData(S, S);
 
     const nd = normalImg.data;
     const rd = roughImg.data;
     const ed = emissiveImg.data;
+    const md = metalImg.data;
 
     // Tile-local clamped Sobel-like derivative avoids normal bleeding across neighbor tiles
-    const strength = 3.0;
+    const strength = 3.4;
     for (let ty = 0; ty < TextureAtlas.TILES_PER_ROW; ty++) {
       for (let tx = 0; tx < TextureAtlas.TILES_PER_ROW; tx++) {
         const ox = tx * T;
@@ -2541,18 +2601,26 @@ export class TextureAtlas {
 
             const gx = ox + px;
             const gy = oy + py;
-            const idx = (gy * S + gx) * 4;
+            const bufIdx = gy * S + gx;
+            const idx = bufIdx * 4;
 
             nd[idx] = clampByte((dx * invLen * 0.5 + 0.5) * 255);
             nd[idx + 1] = clampByte((dy * invLen * 0.5 + 0.5) * 255);
             nd[idx + 2] = clampByte((dz * invLen * 0.5 + 0.5) * 255);
-            nd[idx + 3] = 255;
+            // Pack height into normalTexture.a so parallax relief + puddle crevice pooling share zero extra samplers
+            nd[idx + 3] = clampByte(this.heightBuffer[bufIdx] * 255);
 
-            const rByte = clampByte(this.roughnessBuffer[gy * S + gx] * 255);
+            const rByte = clampByte(this.roughnessBuffer[bufIdx] * 255);
             rd[idx] = rByte;
             rd[idx + 1] = rByte;
             rd[idx + 2] = rByte;
             rd[idx + 3] = 255;
+
+            const mByte = clampByte(this.metalnessBuffer[bufIdx] * 255);
+            md[idx] = mByte;
+            md[idx + 1] = mByte;
+            md[idx + 2] = mByte;
+            md[idx + 3] = 255;
 
             ed[idx] = this.emissiveBuffer[idx];
             ed[idx + 1] = this.emissiveBuffer[idx + 1];
@@ -2566,6 +2634,7 @@ export class TextureAtlas {
     this.normalCtx.putImageData(normalImg, 0, 0);
     this.roughnessCtx.putImageData(roughImg, 0, 0);
     this.emissiveCtx.putImageData(emissiveImg, 0, 0);
+    this.metalnessCtx.putImageData(metalImg, 0, 0);
   }
 
   // Create 10 progressive mining crack stages (0-9)

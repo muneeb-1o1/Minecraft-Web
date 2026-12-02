@@ -50,6 +50,7 @@ export class DebugScreen {
   private cachedMaxFrameMs: number = 16.6;
 
   public preset: string = '1080p';
+  public variantLabel: string = 'Photoreal';
   public renderScale: number = 1.0;
   public bufferWidth: number = 1920;
   public bufferHeight: number = 1080;
@@ -211,7 +212,7 @@ export class DebugScreen {
       Display: ${screenPhysW}x${screenPhysH} (${scrW}x${scrH} @ ${dpr}x DPR)<br>
       Window: ${winW}x${winH} (${physW}x${physH} Px)<br>
       Render Resolution: ${this.bufferWidth}x${this.bufferHeight} (${this.preset.toUpperCase()} @ ${Math.round(this.renderScale * 100)}%)<br>
-      Backend: ${this.renderBackendLabel}<br>
+      Backend: ${this.renderBackendLabel} &bull; Style: ${this.variantLabel}<br>
       Dimension: ${this.world.currentDimension.toUpperCase()}<br>
       Camera: ${this.player.perspective === 0 ? 'FIRST_PERSON' : (this.player.perspective === 1 ? 'THIRD_PERSON_BACK' : (this.player.perspective === 2 ? 'THIRD_PERSON_FRONT' : 'THIRD_PERSON_ISOMETRIC'))}<br>
       Chunks: ${snap.loadedChunks} (Sections: ${snap.activeSections}, LOD Tiles: ${snap.lodTiles})<br>

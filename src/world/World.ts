@@ -21,7 +21,10 @@ import { DistantLodManager } from './DistantLodManager';
 import {
   AnyGraphicsPreset,
   GRAPHICS_PRESET_CONFIGS,
-  normalizeGraphicsPreset
+  GRAPHICS_VARIANT_CONFIGS,
+  GraphicsVariant,
+  normalizeGraphicsPreset,
+  normalizeGraphicsVariant
 } from '../config/GraphicsSettings';
 
 export interface RaycastHit {
@@ -120,6 +123,7 @@ export class World {
   public terrainMaterial: THREE.MeshStandardMaterial;
   public cutoutMaterial: THREE.MeshStandardMaterial;
   public waterMaterial: THREE.MeshStandardMaterial;
+  public currentGraphicsVariant: GraphicsVariant = 'photoreal';
 
   public waterUniforms: {
     uTime: { value: number };
@@ -140,6 +144,9 @@ export class World {
     uSeaLevel: { value: number };
     uWaterShimmer: { value: number };
     uUnderwater: { value: number };
+    uWaterClarity: { value: number };
+    uRealisticClouds: { value: number };
+    uCloudOffset: { value: THREE.Vector2 };
   };
 
   public terrainUniforms: {
@@ -160,6 +167,10 @@ export class World {
     uDetailLevel: { value: number };
     uSeaLevel: { value: number };
     uUnderwater: { value: number };
+    uParallaxStrength: { value: number };
+    uSkyIblStrength: { value: number };
+    uSssStrength: { value: number };
+    uShadowCoolness: { value: number };
     uWaterTileRect: { value: THREE.Vector4 };
     uLavaTileRect: { value: THREE.Vector4 };
     uPortalTileRect: { value: THREE.Vector4 };
@@ -186,8 +197,8 @@ export class World {
 
     this.waterUniforms = {
       uTime: { value: 0.0 },
-      uShallowColor: { value: new THREE.Color(0x28d6e8) }, // crystal turquoise shallows
-      uDeepColor: { value: new THREE.Color(0x0b397f) },    // deep sapphire ocean
+      uShallowColor: { value: new THREE.Color(0x38e2eb) }, // crystal turquoise shallows
+      uDeepColor: { value: new THREE.Color(0x0a3b7a) },    // deep sapphire ocean
       uFresnelColor: { value: new THREE.Color(0xd2edff) },  // glancing sky sheen
       uCausticsIntensity: { value: 1.0 },
       uSunDirection: { value: new THREE.Vector3(0.45, 0.85, 0.25).normalize() },
@@ -202,7 +213,10 @@ export class World {
       uDetailLevel: { value: 1.0 },
       uSeaLevel: { value: TerrainGenerator.SEA_LEVEL },
       uWaterShimmer: { value: 1.0 },
-      uUnderwater: { value: 0.0 }
+      uUnderwater: { value: 0.0 },
+      uWaterClarity: { value: 1.0 },
+      uRealisticClouds: { value: 1.0 },
+      uCloudOffset: { value: new THREE.Vector2(0, 0) }
     };
 
     this.terrainUniforms = {
@@ -223,24 +237,29 @@ export class World {
       uDetailLevel: { value: 1.0 },
       uSeaLevel: { value: TerrainGenerator.SEA_LEVEL },
       uUnderwater: { value: 0.0 },
+      uParallaxStrength: { value: 0.65 },
+      uSkyIblStrength: { value: 0.85 },
+      uSssStrength: { value: 1.0 },
+      uShadowCoolness: { value: 0.16 },
       uWaterTileRect: { value: tileRectVec(TextureIndex.WATER) },
       uLavaTileRect: { value: tileRectVec(TextureIndex.LAVA) },
       uPortalTileRect: { value: tileRectVec(TextureIndex.PORTAL) },
       uEndPortalTileRect: { value: tileRectVec(TextureIndex.END_PORTAL) }
     };
 
-    // Opaque terrain material with PBR normal/roughness/emissive maps
+    // Opaque terrain material with PBR normal/roughness/metalness/emissive maps
     this.terrainMaterial = new THREE.MeshStandardMaterial({
       map: this.atlas.texture,
       normalMap: this.atlas.normalTexture,
-      normalScale: new THREE.Vector2(0.75, 0.75),
+      normalScale: new THREE.Vector2(0.85, 0.85),
       roughnessMap: this.atlas.roughnessTexture,
+      metalnessMap: this.atlas.metalnessTexture,
       emissiveMap: this.atlas.emissiveTexture,
       emissive: new THREE.Color(0xffffff),
       emissiveIntensity: 1.35,
       vertexColors: true,
       roughness: 0.88,
-      metalness: 0.04,
+      metalness: 1.0,
       alphaTest: 0.35,
       side: THREE.FrontSide
     });
@@ -249,14 +268,15 @@ export class World {
     this.cutoutMaterial = new THREE.MeshStandardMaterial({
       map: this.atlas.texture,
       normalMap: this.atlas.normalTexture,
-      normalScale: new THREE.Vector2(0.55, 0.55),
+      normalScale: new THREE.Vector2(0.62, 0.62),
       roughnessMap: this.atlas.roughnessTexture,
+      metalnessMap: this.atlas.metalnessTexture,
       emissiveMap: this.atlas.emissiveTexture,
       emissive: new THREE.Color(0xffffff),
       emissiveIntensity: 1.45,
       vertexColors: true,
       roughness: 0.86,
-      metalness: 0.02,
+      metalness: 1.0,
       alphaTest: 0.4,
       side: THREE.DoubleSide
     });
@@ -494,7 +514,7 @@ export class World {
   }
 
   private setupWaterMaterialShader() {
-    this.waterMaterial.customProgramCacheKey = () => 'voxel_water_v4';
+    this.waterMaterial.customProgramCacheKey = () => 'voxel_water_v6';
     this.waterMaterial.onBeforeCompile = (shader) => {
       shader.uniforms.uTime = this.waterUniforms.uTime;
       shader.uniforms.uShallowColor = this.waterUniforms.uShallowColor;
@@ -514,6 +534,9 @@ export class World {
       shader.uniforms.uSeaLevel = this.waterUniforms.uSeaLevel;
       shader.uniforms.uWaterShimmer = this.waterUniforms.uWaterShimmer;
       shader.uniforms.uUnderwater = this.waterUniforms.uUnderwater;
+      shader.uniforms.uWaterClarity = this.waterUniforms.uWaterClarity;
+      shader.uniforms.uRealisticClouds = this.waterUniforms.uRealisticClouds;
+      shader.uniforms.uCloudOffset = this.waterUniforms.uCloudOffset;
       shader.uniforms.uWaterTileRect = this.terrainUniforms.uWaterTileRect;
       shader.uniforms.uPortalTileRect = this.terrainUniforms.uPortalTileRect;
 
@@ -539,7 +562,7 @@ export class World {
             float wave1 = sin(position.x * 1.35 + uTime * 2.1) * cos(position.z * 1.25 + uTime * 1.7);
             float wave2 = sin((position.x * 0.85 - position.z * 1.15) * 2.1 - uTime * 2.7);
             float wave3 = sin((position.x * 0.6 + position.z * 0.8) * 3.4 + uTime * 3.3);
-            transformed.y += (wave1 * 0.026 + wave2 * 0.013 + wave3 * 0.006);
+            transformed.y += (wave1 * 0.024 + wave2 * 0.012 + wave3 * 0.006);
           }
           `
         )
@@ -571,6 +594,9 @@ export class World {
         uniform float uSeaLevel;
         uniform float uWaterShimmer;
         uniform float uUnderwater;
+        uniform float uWaterClarity;
+        uniform float uRealisticClouds;
+        uniform vec2 uCloudOffset;
         uniform vec4 uWaterTileRect;
         uniform vec4 uPortalTileRect;
         varying vec3 vCustomWorldPosition;
@@ -582,6 +608,17 @@ export class World {
           vec3 p3 = fract(vec3(p.xyx) * vec3(0.1031, 0.1030, 0.0973));
           p3 += dot(p3, p3.yzx + 33.33);
           return fract((p3.xx + p3.yz) * p3.zy);
+        }
+
+        float waterNoise2(vec2 p) {
+          vec2 i = floor(p);
+          vec2 f = fract(p);
+          vec2 u = f * f * (3.0 - 2.0 * f);
+          float a = waterHash22(i).x;
+          float b = waterHash22(i + vec2(1.0, 0.0)).x;
+          float c = waterHash22(i + vec2(0.0, 1.0)).x;
+          float d = waterHash22(i + vec2(1.0, 1.0)).x;
+          return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
         }
 
         float waterVoronoi(vec2 x, float t) {
@@ -690,115 +727,152 @@ export class World {
           #include <dithering_fragment>
           if (vWaterDepth > 0.001) {
             vec3 V = normalize(cameraPosition - vCustomWorldPosition);
+            float viewDist = length(cameraPosition - vCustomWorldPosition);
             vec3 N = normalize(vCustomWorldNormal);
             vec3 sunD = normalize(uSunDirection);
+            vec3 moonD = normalize(-uSunDirection);
             bool isWaterfallFace = abs(N.y) < 0.5;
 
-            // Beer-Lambert depth tint from crystal turquoise shallows to sapphire ocean depth
-            float depthFactor = clamp(vWaterDepth * 1.15 + max(0.0, uSeaLevel - vCustomWorldPosition.y) * 0.08, 0.0, 1.0);
+            // Physical Beer-Lambert exponential depth absorption (crystal shallows -> sapphire deep water)
+            float depthMeter = vWaterDepth * 2.2 + max(0.0, uSeaLevel - vCustomWorldPosition.y) * 0.85;
+            float absorbK = mix(1.45, 0.72, clamp(uWaterClarity - 0.35, 0.0, 1.0));
+            float depthFactor = clamp(1.0 - exp(-depthMeter * absorbK), 0.0, 1.0);
             vec3 depthWaterCol = mix(uShallowColor, uDeepColor, depthFactor);
-            float skyFade = mix(0.22, 1.0, vVoxelLight.x);
+            float skyFade = mix(0.24, 1.0, vVoxelLight.x);
 
             if (uWaterShimmer < 0.05 && uUnderwater < 0.5) {
-              // Fast lightweight water tint + Fresnel horizon reflection
               float cosTheta = clamp(dot(V, N), 0.0, 1.0);
-              float fresnel = pow(1.0 - cosTheta, 3.2);
-              vec3 litWater = mix(gl_FragColor.rgb, linearToOutputTexel(vec4(depthWaterCol * skyFade, 1.0)).rgb, 0.58);
+              float fresnel = 0.02 + 0.98 * pow(1.0 - cosTheta, 4.2);
+              vec3 litWater = mix(gl_FragColor.rgb, linearToOutputTexel(vec4(depthWaterCol * skyFade, 1.0)).rgb, 0.72);
               vec3 skyRefl = linearToOutputTexel(vec4(mix(uHorizonColor, uSkyColor, 0.45), 1.0)).rgb;
-              litWater = mix(litWater, skyRefl, fresnel * 0.42);
+              litWater = mix(litWater, skyRefl, fresnel * 0.50);
               litWater += vec3(1.0, 0.58, 0.24) * (vVoxelLight.y * 0.35);
 
               gl_FragColor.rgb = litWater;
-              gl_FragColor.a = clamp(0.46 + depthFactor * 0.26 + fresnel * 0.22, 0.45, 0.92);
+              gl_FragColor.a = clamp(0.18 + depthFactor * 0.58 + fresnel * 0.32, 0.22, 0.90);
             } else {
-              // 5-wave directional Gerstner analytic wave normal perturbation + raindrop rings
+              // 5 golden-angle multi-directional capillary waves (eliminates orthogonal X/Z stripes)
               vec2 wp = vCustomWorldPosition.xz;
-              float gx =
-                cos(wp.x * 1.6 + wp.y * 0.7 + uTime * 2.1) * 0.042 +
-                cos(wp.x * -2.9 + wp.y * 1.9 - uTime * 2.7) * 0.032 +
-                cos(wp.x * 4.7 + wp.y * -3.3 + uTime * 3.4) * 0.024 +
-                cos(wp.x * -6.4 + wp.y * -4.8 - uTime * 4.1) * 0.016 +
-                cos(wp.x * 8.9 + wp.y * 2.1 + uTime * 4.8) * 0.010;
-              float gz =
-                sin(wp.y * 1.8 - wp.x * 0.6 + uTime * 1.9) * 0.042 +
-                sin(wp.y * 3.1 + wp.x * 2.2 - uTime * 2.6) * 0.032 +
-                sin(wp.y * -4.4 + wp.x * 3.5 + uTime * 3.2) * 0.024 +
-                sin(wp.y * 6.8 + wp.x * -4.2 - uTime * 3.9) * 0.016 +
-                sin(wp.y * -9.1 + wp.x * 2.7 + uTime * 4.6) * 0.010;
+              float distAtten = clamp(1.0 - smoothstep(26.0, 88.0, viewDist), 0.14, 1.0);
+              float w1 = sin(dot(wp, vec2(0.89, 0.45)) * 1.45 + uTime * 2.0) * 0.036;
+              float w2 = sin(dot(wp, vec2(-0.62, 0.78)) * 2.35 - uTime * 2.5) * 0.028;
+              float w3 = sin(dot(wp, vec2(0.35, -0.94)) * 3.85 + uTime * 3.1) * 0.020;
+              float w4 = sin(dot(wp, vec2(-0.96, -0.27)) * 6.20 - uTime * 3.7) * 0.013;
+              float w5 = sin(dot(wp, vec2(0.74, -0.67)) * 9.50 + uTime * 4.3) * 0.008;
+
+              float gradX =
+                cos(dot(wp, vec2(0.89, 0.45)) * 1.45 + uTime * 2.0) * 0.89 * 0.034 +
+                cos(dot(wp, vec2(-0.62, 0.78)) * 2.35 - uTime * 2.5) * -0.62 * 0.028 +
+                cos(dot(wp, vec2(0.35, -0.94)) * 3.85 + uTime * 3.1) * 0.35 * 0.021 +
+                cos(dot(wp, vec2(-0.96, -0.27)) * 6.20 - uTime * 3.7) * -0.96 * 0.014 +
+                cos(dot(wp, vec2(0.74, -0.67)) * 9.50 + uTime * 4.3) * 0.74 * 0.009;
+              float gradZ =
+                cos(dot(wp, vec2(0.89, 0.45)) * 1.45 + uTime * 2.0) * 0.45 * 0.034 +
+                cos(dot(wp, vec2(-0.62, 0.78)) * 2.35 - uTime * 2.5) * 0.78 * 0.028 +
+                cos(dot(wp, vec2(0.35, -0.94)) * 3.85 + uTime * 3.1) * -0.94 * 0.021 +
+                cos(dot(wp, vec2(-0.96, -0.27)) * 6.20 - uTime * 3.7) * -0.27 * 0.014 +
+                cos(dot(wp, vec2(0.74, -0.67)) * 9.50 + uTime * 4.3) * -0.67 * 0.009;
+              float waveAmpSum = w1 + w2 + w3 + w4 + w5;
 
               float rainRip = (!isWaterfallFace && uDetailLevel > 0.5)
                 ? waterRainRipples(wp, uTime, uRainIntensity)
                 : 0.0;
               vec3 wavePerturb = isWaterfallFace
-                ? vec3(0.0, gz * 0.6, gx * 0.6)
-                : vec3(gx + rainRip * 0.14, 0.0, gz - rainRip * 0.14);
+                ? vec3(0.0, gradZ * 0.65, gradX * 0.65)
+                : vec3((gradX * 1.35 + rainRip * 0.16) * distAtten, 0.0, (gradZ * 1.35 - rainRip * 0.16) * distAtten);
               vec3 waveNormal = normalize(N + wavePerturb);
 
-              // Analytic Sky-Horizon Fresnel reflection + warm sunset sheen along solar azimuth
+              // Physical Schlick Fresnel (F0 = 0.022): see-through downward, crisp mirror at grazing angles
               float cosTheta = clamp(dot(V, waveNormal), 0.0, 1.0);
-              float fresnel = pow(1.0 - cosTheta, 3.6);
+              float fresnel = 0.022 + 0.978 * pow(1.0 - cosTheta, 4.6);
               vec3 reflDir = reflect(-V, waveNormal);
               float reflElev = clamp(reflDir.y, 0.0, 1.0);
-              vec3 gradSky = mix(uHorizonColor, uZenithColor, pow(reflElev, 0.65));
-              float sunAzimuthGlow = pow(max(dot(reflDir, sunD), 0.0), 10.0) * smoothstep(-0.18, 0.35, sunD.y);
-              vec3 skyRefl = mix(gradSky, uSunColor, clamp(sunAzimuthGlow * 0.72 * (1.0 - uRainIntensity * 0.65), 0.0, 0.85));
+              vec3 gradSky = mix(uHorizonColor, uZenithColor, pow(reflElev, 0.64));
 
-              // Sharp solar path glitter & specular glint across surface ripples
+              // Mirror sky cloud deck across ripples (day sunlight & silver moonlight)
+              float nightVis = smoothstep(-0.02, -0.24, sunD.y);
+              if (uRealisticClouds > 0.1 && reflDir.y > 0.02 && uDetailLevel > 0.5) {
+                vec2 rCloudUv = (reflDir.xz / (reflDir.y + 0.10)) * 1.40 + uCloudOffset * 0.0085 + vec2(uTime * 0.006, 0.0);
+                float c0 = waterNoise2(rCloudUv) * 0.65 + waterNoise2(rCloudUv * 2.1) * 0.35;
+                float cMask = smoothstep(0.45, 0.74, c0) * smoothstep(0.02, 0.16, reflDir.y) * uRealisticClouds;
+                vec3 dayCloudRefl = mix(vec3(0.92, 0.96, 1.0), uSunColor * 1.15, 0.38 * smoothstep(-0.1, 0.3, sunD.y));
+                vec3 nightCloudRefl = vec3(0.14, 0.22, 0.38);
+                vec3 cCol = mix(dayCloudRefl, nightCloudRefl, nightVis);
+                gradSky = mix(gradSky, cCol, cMask * 0.68 * (1.0 - uRainIntensity * 0.55));
+              }
+
+              // Sun & Moon water glitter paths
+              float sunAzimuthGlow = pow(max(dot(reflDir, sunD), 0.0), 14.0) * smoothstep(-0.16, 0.35, sunD.y);
+              vec3 skyRefl = mix(gradSky, uSunColor, clamp(sunAzimuthGlow * 0.80 * (1.0 - uRainIntensity * 0.68), 0.0, 0.90));
+
               vec3 H = normalize(sunD + V);
-              float sunSpec = pow(max(dot(waveNormal, H), 0.0), 96.0) * max(0.0, sunD.y) * uWaterShimmer * (1.0 - uRainIntensity * 0.72);
+              float sunSpec = pow(max(dot(waveNormal, H), 0.0), 190.0) * smoothstep(-0.08, 0.25, sunD.y) * uWaterShimmer * (1.0 - uRainIntensity * 0.78);
 
-              // Voronoi Cellular Caustics projected along sun direction (single-octave on Balanced, dual-octave on High/Ultra)
+              vec3 Hmoon = normalize(moonD + V);
+              float moonVis = smoothstep(-0.04, -0.22, sunD.y) * (1.0 - uRainIntensity * 0.80);
+              float moonSpec = pow(max(dot(waveNormal, Hmoon), 0.0), 110.0) * smoothstep(0.02, 0.35, moonD.y) * moonVis * uWaterShimmer;
+
+              // Subsurface turquoise wave-crest scattering toward the sun
+              float waveCrest = clamp(waveAmpSum * 11.0, 0.0, 1.0);
+              float sssBack = pow(max(dot(-V, sunD), 0.0), 3.0) * waveCrest * smoothstep(0.0, 0.45, sunD.y);
+              vec3 sssCol = mix(uShallowColor, vec3(0.24, 0.98, 0.90), 0.55) * sssBack * 0.54 * uWaterClarity;
+
+              // Crisp Solar Refracted Caustics visible through shallow crystal water
               float caustics = 0.0;
               float cStr = max(uCausticsIntensity, uUnderwater * 0.85);
               if (cStr > 0.02) {
                 vec2 cProj = wp + vCustomWorldPosition.y * (sunD.xz / max(abs(sunD.y), 0.35)) * 0.45;
-                float vc1 = waterVoronoi(cProj * 0.68 + vec2(uTime * 0.12, uTime * 0.08), uTime * 1.35);
+                float vc1 = waterVoronoi(cProj * 0.72 + vec2(uTime * 0.12, uTime * 0.08), uTime * 1.35);
                 if (uDetailLevel > 1.5) {
-                  float vc2 = waterVoronoi(cProj * 1.15 - vec2(uTime * 0.16, -uTime * 0.11), uTime * 1.05);
+                  float vc2 = waterVoronoi(cProj * 1.22 - vec2(uTime * 0.16, -uTime * 0.11), uTime * 1.05);
                   caustics = clamp(vc1 * 0.62 + vc2 * 0.48, 0.0, 1.0) * cStr;
                 } else {
                   caustics = vc1 * cStr;
                 }
               }
 
-              // Delicate animated dual-octave shoreline contact foam + cascading waterfall aeration foam
-              float shoreCrestA = 0.55 + 0.45 * sin(wp.x * 4.2 + wp.y * 3.8 + uTime * 2.8);
-              float shoreCrestB = 0.5 + 0.5 * cos(wp.x * 8.6 - wp.y * 7.4 - uTime * 3.6);
-              float shoreLace = mix(shoreCrestA, shoreCrestA * shoreCrestB, 0.55);
+              // Delicate organic foam meniscus strictly hugging shallow shoreline block edges
+              float foamNoise = waterNoise2(wp * 4.2 + vec2(uTime * 0.42, -uTime * 0.34)) * 0.62 +
+                                waterNoise2(wp * 8.8 - vec2(uTime * 0.55, uTime * 0.42)) * 0.38;
               float shoreFoam = !isWaterfallFace
-                ? (smoothstep(0.36, 0.03, vWaterDepth) * (0.26 + 0.48 * shoreLace))
+                ? (smoothstep(0.085, 0.015, vWaterDepth) * smoothstep(0.42, 0.78, foamNoise) * 0.56)
                 : 0.0;
               float waterfallFoam = isWaterfallFace
-                ? (0.24 + 0.42 * pow(clamp(0.5 + 0.5 * sin(vCustomWorldPosition.y * 4.8 + uTime * 9.5 + (wp.x + wp.y) * 3.2), 0.0, 1.0), 1.8))
+                ? (0.24 + 0.46 * pow(clamp(0.5 + 0.5 * sin(vCustomWorldPosition.y * 4.8 + uTime * 9.5 + (wp.x + wp.y) * 3.2), 0.0, 1.0), 1.8))
                 : 0.0;
-              float totalFoam = clamp(shoreFoam + waterfallFoam, 0.0, 0.72);
+              float totalFoam = clamp(shoreFoam + waterfallFoam, 0.0, 0.68);
 
-              // Convert physical water tint / reflections / glow cleanly into active output space
               vec3 outWaterTint = linearToOutputTexel(vec4(depthWaterCol * skyFade, 1.0)).rgb;
               vec3 outSkyRefl = linearToOutputTexel(vec4(skyRefl, 1.0)).rgb;
-              vec3 outSunGlint = linearToOutputTexel(vec4(uSunColor * sunSpec * 0.95, 1.0)).rgb;
-              vec3 litWater = mix(gl_FragColor.rgb, outWaterTint, 0.62);
-              litWater = mix(litWater, outSkyRefl, fresnel * (0.48 + 0.24 * uWaterShimmer) * skyFade);
-              litWater += vec3(0.42, 0.86, 1.0) * caustics * 0.20 * skyFade;
-              litWater += outSunGlint;
-              litWater += vec3(0.86, 0.94, 1.0) * max(rainRip, 0.0) * 0.28 * skyFade;
-              litWater = mix(litWater, vec3(0.92, 0.97, 1.0), totalFoam * skyFade);
-              litWater += vec3(1.0, 0.58, 0.24) * (vVoxelLight.y * 0.35);
+              vec3 outSunGlint = linearToOutputTexel(vec4(uSunColor * sunSpec * 1.35, 1.0)).rgb;
+              vec3 outMoonGlint = linearToOutputTexel(vec4(vec3(0.76, 0.88, 1.0) * moonSpec * 0.68, 1.0)).rgb;
+
+              // Pure liquid glass in clear variants vs subtle classic tile hint in Vanilla+
+              float tileMix = clamp(mix(0.76, 0.96, clamp(uWaterClarity - 0.5, 0.0, 1.0)), 0.72, 0.97);
+              vec3 litWater = mix(gl_FragColor.rgb, outWaterTint, tileMix);
+              litWater += linearToOutputTexel(vec4(sssCol * skyFade, 1.0)).rgb;
+              litWater = mix(litWater, outSkyRefl, clamp(fresnel * (0.72 + 0.24 * uWaterShimmer) * skyFade + 0.06, 0.0, 0.95));
+              litWater += vec3(0.42, 0.90, 1.0) * caustics * 0.24 * skyFade * (1.0 - depthFactor * 0.45);
+              litWater += outSunGlint + outMoonGlint;
+              litWater += vec3(0.86, 0.94, 1.0) * max(rainRip, 0.0) * 0.34 * skyFade;
+              litWater = mix(litWater, vec3(0.94, 0.98, 1.0), totalFoam * skyFade);
+              litWater += vec3(1.0, 0.58, 0.24) * (vVoxelLight.y * 0.38);
 
               if (uUnderwater > 0.5) {
-                float viewDist = distance(cameraPosition, vCustomWorldPosition);
                 float absorb = 1.0 - exp(-viewDist * 0.055);
-                litWater = mix(litWater * vec3(0.75, 0.95, 1.05), vec3(0.07, 0.38, 0.52) * skyFade, absorb * 0.72);
+                litWater = mix(litWater * vec3(0.75, 0.95, 1.05), vec3(0.06, 0.34, 0.50) * skyFade, absorb * 0.72);
                 litWater += vec3(0.32, 0.84, 0.98) * caustics * 0.24 * skyFade;
-                // Volumetric underwater diagonal sunbeams
                 vec2 beamProj = wp - sunD.xz * ((uSeaLevel - vCustomWorldPosition.y) / max(abs(sunD.y), 0.35));
                 float shaft = pow(clamp(0.5 + 0.28 * sin(beamProj.x * 0.58 + uTime * 0.42) + 0.22 * cos(beamProj.y * 0.64 - uTime * 0.36), 0.0, 1.0), 2.6);
                 float beamAtten = exp(-viewDist * 0.025) * clamp(sunD.y + 0.2, 0.0, 1.0);
-                litWater += vec3(0.28, 0.72, 0.90) * shaft * beamAtten * 0.24 * skyFade;
+                litWater += vec3(0.28, 0.72, 0.90) * shaft * beamAtten * 0.26 * skyFade;
               }
 
               gl_FragColor.rgb = litWater;
-              gl_FragColor.a = clamp(0.46 + depthFactor * 0.26 + fresnel * 0.26 + totalFoam * 0.28, 0.45, 0.95);
+              // Crystal see-through in shallow 1-block pools, rich sapphire absorption at ocean depths
+              float baseShallowAlpha = mix(0.38, 0.16, clamp(uWaterClarity - 0.5, 0.0, 1.0));
+              float computedAlpha = baseShallowAlpha + depthFactor * 0.52 + fresnel * 0.68 + totalFoam * 0.42;
+              gl_FragColor.a = clamp(computedAlpha, 0.16, 0.95);
             }
 
             // Directional aerial perspective + valley mist on above-water water surfaces
@@ -826,7 +900,7 @@ export class World {
   }
 
   private setupTerrainMaterialShader(mat: THREE.MeshStandardMaterial, variant: 'terrain' | 'cutout') {
-    mat.customProgramCacheKey = () => `voxel_pbr_${variant}_v4`;
+    mat.customProgramCacheKey = () => `voxel_pbr_${variant}_v5`;
     mat.onBeforeCompile = (shader) => {
       shader.uniforms.uTime = this.terrainUniforms.uTime;
       shader.uniforms.uCausticsIntensity = this.terrainUniforms.uCausticsIntensity;
@@ -845,6 +919,10 @@ export class World {
       shader.uniforms.uDetailLevel = this.terrainUniforms.uDetailLevel;
       shader.uniforms.uSeaLevel = this.terrainUniforms.uSeaLevel;
       shader.uniforms.uUnderwater = this.terrainUniforms.uUnderwater;
+      shader.uniforms.uParallaxStrength = this.terrainUniforms.uParallaxStrength;
+      shader.uniforms.uSkyIblStrength = this.terrainUniforms.uSkyIblStrength;
+      shader.uniforms.uSssStrength = this.terrainUniforms.uSssStrength;
+      shader.uniforms.uShadowCoolness = this.terrainUniforms.uShadowCoolness;
       shader.uniforms.uLavaTileRect = this.terrainUniforms.uLavaTileRect;
 
       shader.vertexShader = `
@@ -879,6 +957,9 @@ export class World {
             #endif
             #ifdef USE_ROUGHNESSMAP
               vRoughnessMapUv = contAtlasUv;
+            #endif
+            #ifdef USE_METALNESSMAP
+              vMetalnessMapUv = contAtlasUv;
             #endif
             #ifdef USE_EMISSIVEMAP
               vEmissiveMapUv = contAtlasUv;
@@ -927,6 +1008,10 @@ export class World {
         uniform float uDetailLevel;
         uniform float uSeaLevel;
         uniform float uUnderwater;
+        uniform float uParallaxStrength;
+        uniform float uSkyIblStrength;
+        uniform float uSssStrength;
+        uniform float uShadowCoolness;
         uniform vec4 uLavaTileRect;
         varying vec2 vVoxelLight;
         varying vec4 vTileRect;
@@ -1001,7 +1086,7 @@ export class World {
 
         vec2 resolveAtlasUv(vec2 baseUv) {
           if (vTileRect.z > 0.001) {
-            vec2 local = clamp(fract(vTiledUv), vec2(0.0015), vec2(0.9985));
+            vec2 local = clamp(fract(vTiledUv), vec2(0.002), vec2(0.998));
             return vTileRect.xy + local * vTileRect.zw;
           }
           // Animate Lava tile UVs smoothly on GPU
@@ -1019,14 +1104,62 @@ export class World {
         .replace(
           '#include <map_fragment>',
           `
+          vec2 pbrParallaxUv = vec2(0.0);
+          bool useParallaxUv = false;
+          float terrainSurfaceHeight = 0.5;
           #ifdef USE_MAP
-            vec2 resolvedMapUv = resolveAtlasUv(vMapUv);
+            vec2 baseResolvedUv = resolveAtlasUv(vMapUv);
+            pbrParallaxUv = baseResolvedUv;
+
+            #ifdef USE_NORMALMAP
+              // 3-step Parallax Relief Offset using height stored in normalMap.a (0 extra samplers!)
+              if (uParallaxStrength > 0.01 && uDetailLevel > 1.5 && vFoliage < 0.5) {
+                float pCamDist = distance(cameraPosition, vTerrainWorldPos);
+                float pWeight = (1.0 - smoothstep(10.0, 22.0, pCamDist)) * uParallaxStrength;
+                vec3 pNorm = normalize(vTerrainWorldNormal);
+                float isAxisCube = max(abs(pNorm.x), max(abs(pNorm.y), abs(pNorm.z)));
+                bool isLavaBase =
+                  uLavaTileRect.z > 0.001 &&
+                  vMapUv.x >= uLavaTileRect.x - 0.0005 && vMapUv.x <= uLavaTileRect.x + uLavaTileRect.z + 0.0005 &&
+                  vMapUv.y >= uLavaTileRect.y - 0.0005 && vMapUv.y <= uLavaTileRect.y + uLavaTileRect.w + 0.0005;
+
+                if (pWeight > 0.01 && isAxisCube > 0.96 && !isLavaBase) {
+                  vec4 activeRect = vTileRect.z > 0.001
+                    ? vTileRect
+                    : vec4(floor(vMapUv * 16.0) / 16.0, vec2(1.0 / 16.0));
+                  vec2 tileLocal = vTileRect.z > 0.001 ? fract(vTiledUv) : fract(vMapUv * 16.0);
+
+                  vec3 pTan = normalize(vec3(pNorm.z + abs(pNorm.y), 0.0, -pNorm.x));
+                  vec3 pBit = normalize(vec3(0.0, abs(pNorm.x) + abs(pNorm.z), -pNorm.y));
+                  vec3 pEye = (vTerrainWorldPos - cameraPosition) / max(pCamDist, 0.001);
+                  float nDotE = max(abs(dot(pEye, pNorm)), 0.36);
+                  vec2 maxStep = vec2(dot(pEye, pTan), dot(pEye, pBit)) / nDotE * (0.044 * pWeight);
+
+                  vec2 curLoc = tileLocal;
+                  float sampledH = 0.5;
+                  for (int pi = 0; pi < 3; pi++) {
+                    vec2 probeUv = activeRect.xy + clamp(curLoc, vec2(0.002), vec2(0.998)) * activeRect.zw;
+                    #if __VERSION__ >= 300
+                      sampledH = textureGrad(normalMap, probeUv, dFdx(vMapUv), dFdy(vMapUv)).a;
+                    #else
+                      sampledH = texture2D(normalMap, probeUv).a;
+                    #endif
+                    curLoc = mix(curLoc, tileLocal + maxStep * (0.56 - sampledH), 0.68);
+                  }
+                  terrainSurfaceHeight = sampledH;
+                  pbrParallaxUv = activeRect.xy + clamp(curLoc, vec2(0.002), vec2(0.998)) * activeRect.zw;
+                  useParallaxUv = true;
+                }
+              }
+            #endif
+
+            vec2 resolvedMapUv = pbrParallaxUv;
             #if __VERSION__ >= 300
-              vec4 sampledDiffuseColor = vTileRect.z > 0.001
+              vec4 sampledDiffuseColor = (vTileRect.z > 0.001 || useParallaxUv)
                 ? textureGrad( map, resolvedMapUv, dFdx(vMapUv), dFdy(vMapUv) )
                 : texture2D( map, resolvedMapUv );
             #elif defined(texture2DGradEXT)
-              vec4 sampledDiffuseColor = vTileRect.z > 0.001
+              vec4 sampledDiffuseColor = (vTileRect.z > 0.001 || useParallaxUv)
                 ? texture2DGradEXT( map, resolvedMapUv, dFdx(vMapUv), dFdy(vMapUv) )
                 : texture2D( map, resolvedMapUv );
             #else
@@ -1035,7 +1168,7 @@ export class World {
             diffuseColor *= sampledDiffuseColor;
           #endif
 
-          // Zero-sampler Balanced micro-relief block edge bevel + world-space rain wetness & puddles
+          // Micro-relief crevice AO & block edge bevel + physically darkened crevice-hugging rain wetness & puddles
           float terrainPuddle = 0.0;
           bool terrainUpward = vTerrainWorldNormal.y > 0.65;
           float terrainSkyExposure = clamp(vVoxelLight.x, 0.0, 1.0);
@@ -1043,13 +1176,10 @@ export class World {
             vec3 bFract = fract(vTerrainWorldPos + 0.0005);
             vec3 tanDist = min(bFract, 1.0 - bFract) + abs(vTerrainWorldNormal);
             float edgeDist = min(tanDist.x, min(tanDist.y, tanDist.z));
-            diffuseColor.rgb *= mix(0.92, 1.0, smoothstep(0.0, 0.052, edgeDist));
+            diffuseColor.rgb *= mix(0.91, 1.0, smoothstep(0.0, 0.052, edgeDist));
 
-            if (uWetness > 0.01 && terrainUpward && terrainSkyExposure > 0.68 && vTerrainWorldPos.y >= uSeaLevel - 0.1) {
-              float pNoise = terrainFbm2(vTerrainWorldPos.xz * 0.22);
-              terrainPuddle = smoothstep(0.51, 0.74, pNoise) * uWetness * smoothstep(0.68, 0.90, terrainSkyExposure);
-              float dampDarken = mix(1.0, 0.75, clamp(uWetness * 0.85, 0.0, 1.0));
-              diffuseColor.rgb *= mix(dampDarken, dampDarken * 0.85, terrainPuddle);
+            if (useParallaxUv) {
+              diffuseColor.rgb *= mix(0.86, 1.03, smoothstep(0.18, 0.78, terrainSurfaceHeight));
             }
           }
           `
@@ -1059,13 +1189,13 @@ export class World {
           `
           float roughnessFactor = roughness;
           #ifdef USE_ROUGHNESSMAP
-            vec2 resolvedRoughUv = resolveAtlasUv(vRoughnessMapUv);
+            vec2 resolvedRoughUv = useParallaxUv ? pbrParallaxUv : resolveAtlasUv(vRoughnessMapUv);
             #if __VERSION__ >= 300
-              vec4 texelRoughness = vTileRect.z > 0.001
+              vec4 texelRoughness = (vTileRect.z > 0.001 || useParallaxUv)
                 ? textureGrad( roughnessMap, resolvedRoughUv, dFdx(vRoughnessMapUv), dFdy(vRoughnessMapUv) )
                 : texture2D( roughnessMap, resolvedRoughUv );
             #elif defined(texture2DGradEXT)
-              vec4 texelRoughness = vTileRect.z > 0.001
+              vec4 texelRoughness = (vTileRect.z > 0.001 || useParallaxUv)
                 ? texture2DGradEXT( roughnessMap, resolvedRoughUv, dFdx(vRoughnessMapUv), dFdy(vRoughnessMapUv) )
                 : texture2D( roughnessMap, resolvedRoughUv );
             #else
@@ -1073,18 +1203,34 @@ export class World {
             #endif
             roughnessFactor *= texelRoughness.g;
           #endif
-          if (terrainPuddle > 0.01) {
-            roughnessFactor = mix(roughnessFactor, 0.055, terrainPuddle);
-          } else if (uWetness > 0.02 && uDetailLevel > 0.5 && terrainUpward && terrainSkyExposure > 0.68 && vFoliage < 0.5) {
-            roughnessFactor = mix(roughnessFactor, min(roughnessFactor, 0.42), uWetness * 0.55);
-          }
+          `
+        )
+        .replace(
+          '#include <metalnessmap_fragment>',
+          `
+          float metalnessFactor = metalness;
+          #ifdef USE_METALNESSMAP
+            vec2 resolvedMetalUv = useParallaxUv ? pbrParallaxUv : resolveAtlasUv(vMetalnessMapUv);
+            #if __VERSION__ >= 300
+              vec4 texelMetalness = (vTileRect.z > 0.001 || useParallaxUv)
+                ? textureGrad( metalnessMap, resolvedMetalUv, dFdx(vMetalnessMapUv), dFdy(vMetalnessMapUv) )
+                : texture2D( metalnessMap, resolvedMetalUv );
+            #elif defined(texture2DGradEXT)
+              vec4 texelMetalness = (vTileRect.z > 0.001 || useParallaxUv)
+                ? texture2DGradEXT( metalnessMap, resolvedMetalUv, dFdx(vMetalnessMapUv), dFdy(vMetalnessMapUv) )
+                : texture2D( metalnessMap, resolvedMetalUv );
+            #else
+              vec4 texelMetalness = texture2D( metalnessMap, resolvedMetalUv );
+            #endif
+            metalnessFactor *= texelMetalness.b;
+          #endif
           `
         )
         .replace(
           '#include <normal_fragment_maps>',
           `
           #ifdef USE_NORMALMAP_OBJECTSPACE
-            normal = texture2D( normalMap, resolveAtlasUv(vNormalMapUv) ).xyz * 2.0 - 1.0;
+            normal = texture2D( normalMap, useParallaxUv ? pbrParallaxUv : resolveAtlasUv(vNormalMapUv) ).xyz * 2.0 - 1.0;
             #ifdef FLIP_SIDED
               normal = - normal;
             #endif
@@ -1093,32 +1239,44 @@ export class World {
             #endif
             normal = normalize( normalMatrix * normal );
           #elif defined( USE_NORMALMAP_TANGENTSPACE )
-            vec2 resolvedNormUv = resolveAtlasUv(vNormalMapUv);
+            vec2 resolvedNormUv = useParallaxUv ? pbrParallaxUv : resolveAtlasUv(vNormalMapUv);
             #if __VERSION__ >= 300
-              vec3 mapN = (vTileRect.z > 0.001
+              vec4 mapNSample = (vTileRect.z > 0.001 || useParallaxUv)
                 ? textureGrad( normalMap, resolvedNormUv, dFdx(vNormalMapUv), dFdy(vNormalMapUv) )
-                : texture2D( normalMap, resolvedNormUv )).xyz * 2.0 - 1.0;
+                : texture2D( normalMap, resolvedNormUv );
             #elif defined(texture2DGradEXT)
-              vec3 mapN = (vTileRect.z > 0.001
+              vec4 mapNSample = (vTileRect.z > 0.001 || useParallaxUv)
                 ? texture2DGradEXT( normalMap, resolvedNormUv, dFdx(vNormalMapUv), dFdy(vNormalMapUv) )
-                : texture2D( normalMap, resolvedNormUv )).xyz * 2.0 - 1.0;
+                : texture2D( normalMap, resolvedNormUv );
             #else
-              vec3 mapN = texture2D( normalMap, resolvedNormUv ).xyz * 2.0 - 1.0;
+              vec4 mapNSample = texture2D( normalMap, resolvedNormUv );
             #endif
+            terrainSurfaceHeight = mapNSample.a;
+            vec3 mapN = mapNSample.xyz * 2.0 - 1.0;
             mapN.xy *= normalScale;
             normal = normalize( tbn * mapN );
           #elif defined( USE_BUMPMAP )
             normal = perturbNormalArb( - vViewPosition, normal, dHdxy_fwd(), faceDirection );
           #endif
 
-          // Animated raindrop ripple ring normals on specular puddles + smooth flattening in puddle pools
-          if (terrainPuddle > 0.02) {
-            vec3 flatUpView = normalize((viewMatrix * vec4(0.0, 1.0, 0.0, 0.0)).xyz);
-            normal = normalize(mix(normal, flatUpView, terrainPuddle * 0.85));
-            if (uRainIntensity > 0.04) {
-              vec2 rGrad = terrainPuddleRippleGrad(vTerrainWorldPos.xz, uTime, uRainIntensity) * terrainPuddle;
-              vec3 ripView = (viewMatrix * vec4(rGrad.x, 0.0, rGrad.y, 0.0)).xyz;
-              normal = normalize(normal + ripView);
+          // Crevice-pooling rainwater puddles + wet albedo absorption + mirror ripple normals
+          if (uWetness > 0.01 && uDetailLevel > 0.5 && terrainUpward && terrainSkyExposure > 0.65 && vFoliage < 0.5 && vTerrainWorldPos.y >= uSeaLevel - 0.1) {
+            float pNoise = terrainFbm2(vTerrainWorldPos.xz * 0.24);
+            float creviceMask = clamp((0.66 - terrainSurfaceHeight) * 2.0, 0.0, 1.0);
+            terrainPuddle = smoothstep(0.47, 0.74, pNoise + creviceMask * 0.22) * uWetness * smoothstep(0.65, 0.88, terrainSkyExposure);
+            float dampDarken = mix(1.0, 0.70, clamp(uWetness * 0.85, 0.0, 1.0));
+            diffuseColor.rgb *= mix(dampDarken, dampDarken * 0.80, terrainPuddle);
+            if (terrainPuddle > 0.01) {
+              roughnessFactor = mix(roughnessFactor, 0.045, terrainPuddle);
+              vec3 flatUpView = normalize((viewMatrix * vec4(0.0, 1.0, 0.0, 0.0)).xyz);
+              normal = normalize(mix(normal, flatUpView, terrainPuddle * 0.88));
+              if (uRainIntensity > 0.04) {
+                vec2 rGrad = terrainPuddleRippleGrad(vTerrainWorldPos.xz, uTime, uRainIntensity) * terrainPuddle;
+                vec3 ripView = (viewMatrix * vec4(rGrad.x, 0.0, rGrad.y, 0.0)).xyz;
+                normal = normalize(normal + ripView);
+              }
+            } else {
+              roughnessFactor = mix(roughnessFactor, min(roughnessFactor, 0.38), uWetness * 0.58);
             }
           }
           `
@@ -1127,13 +1285,13 @@ export class World {
           '#include <emissivemap_fragment>',
           `
           #ifdef USE_EMISSIVEMAP
-            vec2 resolvedEmissUv = resolveAtlasUv(vEmissiveMapUv);
+            vec2 resolvedEmissUv = useParallaxUv ? pbrParallaxUv : resolveAtlasUv(vEmissiveMapUv);
             #if __VERSION__ >= 300
-              vec4 emissiveColor = vTileRect.z > 0.001
+              vec4 emissiveColor = (vTileRect.z > 0.001 || useParallaxUv)
                 ? textureGrad( emissiveMap, resolvedEmissUv, dFdx(vEmissiveMapUv), dFdy(vEmissiveMapUv) )
                 : texture2D( emissiveMap, resolvedEmissUv );
             #elif defined(texture2DGradEXT)
-              vec4 emissiveColor = vTileRect.z > 0.001
+              vec4 emissiveColor = (vTileRect.z > 0.001 || useParallaxUv)
                 ? texture2DGradEXT( emissiveMap, resolvedEmissUv, dFdx(vEmissiveMapUv), dFdy(vEmissiveMapUv) )
                 : texture2D( emissiveMap, resolvedEmissUv );
             #else
@@ -1154,38 +1312,54 @@ export class World {
           float tCamDist = length(tViewVec);
           vec3 tViewDir = tViewVec / max(tCamDist, 0.0001);
 
-          // Drifting overhead cloud shadows synchronized with DayNightCycle cloud plane
+          // Drifting overhead cloud shadows synchronized with SkyDome / DayNightCycle clouds
           float cloudShadow = 1.0;
           if (skyAtten > 0.42 && uDetailLevel > 0.5 && uUnderwater < 0.5 && litSunD.y > 0.14) {
             vec2 cloudProj = (vTerrainWorldPos.xz - litSunD.xz * ((104.0 - vTerrainWorldPos.y) / max(litSunD.y, 0.25)) + uCloudOffset) * 0.018;
             float cloudRaw = uDetailLevel > 1.5 ? terrainFbm2(cloudProj) : terrainNoise2(cloudProj);
-            float cloudCov = smoothstep(0.47, 0.78, cloudRaw);
-            cloudShadow = 1.0 - cloudCov * 0.34 * smoothstep(0.14, 0.38, litSunD.y) * (1.0 - uRainIntensity * 0.7);
+            float cloudCov = smoothstep(0.48, 0.78, cloudRaw);
+            cloudShadow = 1.0 - cloudCov * 0.30 * smoothstep(0.14, 0.38, litSunD.y) * (1.0 - uRainIntensity * 0.7);
           }
 
           reflectedLight.directDiffuse *= skyAtten * cloudShadow;
           reflectedLight.directSpecular *= skyAtten * cloudShadow;
-          reflectedLight.indirectDiffuse *= mix(0.14, 1.0, skyAtten);
+          reflectedLight.indirectDiffuse *= mix(0.15, 1.0, skyAtten);
 
-          // Sky-tinted shadow fill on outdoor shaded faces (replacing dead neutral grey shadows)
+          // Cool Rayleigh sky bounce fill on outdoor shaded faces (prevents flat/maroon shadow crush)
           if (skyAtten > 0.14 && uDetailLevel > 0.5) {
-            vec3 shadowBounceCol = mix(uSkyColor, uHorizonColor, 0.35);
-            reflectedLight.indirectDiffuse += diffuseColor.rgb * shadowBounceCol * 0.075 * skyAtten;
+            vec3 shadowBounceCol = mix(uSkyColor, uHorizonColor, 0.38);
+            reflectedLight.indirectDiffuse += diffuseColor.rgb * shadowBounceCol * uShadowCoolness * skyAtten;
+          }
+
+          // Analytical Sky-Dome IBL Environment Reflection (metals, ores, obsidian, ice, glass, & wet puddles)
+          if (uDetailLevel > 0.5 && uSkyIblStrength > 0.01) {
+            vec3 worldBumpN = normalize((vec4(normal, 0.0) * viewMatrix).xyz);
+            vec3 worldR = reflect(tViewDir, worldBumpN);
+            float rElev = clamp(worldR.y, 0.0, 1.0);
+            vec3 envSky = mix(uHorizonColor, uZenithColor, pow(rElev, 0.58));
+            float envSpecPow = mix(10.0, 96.0, 1.0 - clamp(roughnessFactor, 0.0, 1.0));
+            float envSun = pow(max(dot(worldR, litSunD), 0.0), envSpecPow) * smoothstep(-0.10, 0.35, litSunD.y) * (1.0 - uRainIntensity * 0.72);
+            envSky += uSunColor * envSun * mix(0.32, 1.45, 1.0 - roughnessFactor);
+
+            float fresnelEnv = pow(1.0 - max(dot(-tViewDir, worldBumpN), 0.0), 4.0);
+            vec3 envF0 = mix(vec3(0.04), diffuseColor.rgb, clamp(metalnessFactor, 0.0, 1.0));
+            vec3 specWeight = mix(envF0, vec3(1.0), fresnelEnv) * (1.0 - roughnessFactor * 0.86);
+            reflectedLight.indirectSpecular += envSky * specWeight * skyAtten * uSkyIblStrength * mix(0.35, 1.0, max(metalnessFactor, terrainPuddle));
           }
 
           // Backlit foliage subsurface scattering (leaves, grass blades, cherry blossoms glow warmly against sun)
-          if (vFoliage > 0.5 && uDetailLevel > 0.5) {
+          if (vFoliage > 0.5 && uDetailLevel > 0.5 && uSssStrength > 0.01) {
             float backLight = pow(max(dot(tViewDir, litSunD), 0.0), 3.0);
             float wrapSun = clamp(dot(normalize(vTerrainWorldNormal), litSunD) * 0.5 + 0.5, 0.0, 1.0);
-            vec3 sssTint = mix(diffuseColor.rgb, diffuseColor.rgb * vec3(1.18, 1.24, 0.72), 0.55);
-            reflectedLight.indirectDiffuse += sssTint * uSunColor * (backLight * 0.58 + wrapSun * 0.14) * skyAtten * cloudShadow * clamp(uSunIntensity, 0.0, 1.2) * (1.0 - uRainIntensity * 0.65);
+            vec3 sssTint = mix(diffuseColor.rgb, diffuseColor.rgb * vec3(1.16, 1.22, 0.74), 0.52);
+            reflectedLight.indirectDiffuse += sssTint * uSunColor * (backLight * 0.52 + wrapSun * 0.13) * uSssStrength * skyAtten * cloudShadow * clamp(uSunIntensity, 0.0, 1.2) * (1.0 - uRainIntensity * 0.65);
           }
 
-          // Specular Fresnel sky & sun reflections inside wet rain puddles
+          // Crisp mirror sky reflection inside wet rain puddles
           if (terrainPuddle > 0.02) {
-            float pFresnel = pow(1.0 - max(-tViewDir.y, 0.0), 3.4);
-            vec3 pSkyRefl = mix(uHorizonColor, uZenithColor, 0.42);
-            reflectedLight.indirectSpecular += pSkyRefl * pFresnel * terrainPuddle * 0.68 * skyAtten;
+            float pFresnel = pow(1.0 - max(-tViewDir.y, 0.0), 3.2);
+            vec3 pSkyRefl = mix(uHorizonColor, uZenithColor, 0.45);
+            reflectedLight.indirectSpecular += pSkyRefl * pFresnel * terrainPuddle * 0.82 * skyAtten;
           }
 
           // Add warm flickering torch / lantern / lava / amethyst block light
@@ -1308,49 +1482,61 @@ export class World {
       const isCin = normalized === 'cinematic';
       this.terrainMaterial.normalMap = this.atlas.normalTexture;
       this.terrainMaterial.roughnessMap = this.atlas.roughnessTexture;
+      this.terrainMaterial.metalnessMap = this.atlas.metalnessTexture;
       this.cutoutMaterial.normalMap = this.atlas.normalTexture;
       this.cutoutMaterial.roughnessMap = this.atlas.roughnessTexture;
+      this.cutoutMaterial.metalnessMap = this.atlas.metalnessTexture;
       this.waterMaterial.roughness = isCin ? 0.03 : 0.04;
       this.waterMaterial.metalness = isCin ? 0.26 : 0.24;
       this.waterMaterial.opacity = 0.74;
-      this.terrainMaterial.roughness = isCin ? 0.82 : 0.84;
-      this.terrainMaterial.metalness = isCin ? 0.05 : 0.04;
-      this.terrainMaterial.normalScale.set(isCin ? 0.90 : 0.85, isCin ? 0.90 : 0.85);
-      this.cutoutMaterial.normalScale.set(isCin ? 0.70 : 0.65, isCin ? 0.70 : 0.65);
+      this.terrainMaterial.roughness = isCin ? 0.84 : 0.86;
+      this.terrainMaterial.metalness = 1.0;
+      this.cutoutMaterial.metalness = 1.0;
+      this.terrainMaterial.normalScale.set(isCin ? 0.95 : 0.88, isCin ? 0.95 : 0.88);
+      this.cutoutMaterial.normalScale.set(isCin ? 0.72 : 0.66, isCin ? 0.72 : 0.66);
     } else if (normalized === 'high') {
       this.terrainMaterial.normalMap = this.atlas.normalTexture;
       this.terrainMaterial.roughnessMap = this.atlas.roughnessTexture;
+      this.terrainMaterial.metalnessMap = this.atlas.metalnessTexture;
       this.cutoutMaterial.normalMap = this.atlas.normalTexture;
       this.cutoutMaterial.roughnessMap = this.atlas.roughnessTexture;
+      this.cutoutMaterial.metalnessMap = this.atlas.metalnessTexture;
       this.waterMaterial.roughness = 0.08;
       this.waterMaterial.metalness = 0.18;
       this.waterMaterial.opacity = 0.72;
       this.terrainMaterial.roughness = 0.88;
-      this.terrainMaterial.metalness = 0.03;
-      this.terrainMaterial.normalScale.set(0.75, 0.75);
-      this.cutoutMaterial.normalScale.set(0.55, 0.55);
+      this.terrainMaterial.metalness = 1.0;
+      this.cutoutMaterial.metalness = 1.0;
+      this.terrainMaterial.normalScale.set(0.78, 0.78);
+      this.cutoutMaterial.normalScale.set(0.58, 0.58);
     } else if (normalized === 'medium') {
       this.terrainMaterial.normalMap = null;
       this.terrainMaterial.roughnessMap = null;
+      this.terrainMaterial.metalnessMap = null;
       this.cutoutMaterial.normalMap = null;
       this.cutoutMaterial.roughnessMap = null;
+      this.cutoutMaterial.metalnessMap = null;
       this.waterMaterial.roughness = 0.14;
       this.waterMaterial.metalness = 0.08;
       this.waterMaterial.opacity = 0.68;
       this.terrainMaterial.roughness = 0.90;
-      this.terrainMaterial.metalness = 0.01;
+      this.terrainMaterial.metalness = 0.02;
+      this.cutoutMaterial.metalness = 0.01;
       this.terrainMaterial.normalScale.set(0.0, 0.0);
       this.cutoutMaterial.normalScale.set(0.0, 0.0);
     } else {
       this.terrainMaterial.normalMap = null;
       this.terrainMaterial.roughnessMap = null;
+      this.terrainMaterial.metalnessMap = null;
       this.cutoutMaterial.normalMap = null;
       this.cutoutMaterial.roughnessMap = null;
+      this.cutoutMaterial.metalnessMap = null;
       this.waterMaterial.roughness = 0.24;
       this.waterMaterial.metalness = 0.0;
       this.waterMaterial.opacity = 0.64;
       this.terrainMaterial.roughness = 0.95;
       this.terrainMaterial.metalness = 0.0;
+      this.cutoutMaterial.metalness = 0.0;
       this.terrainMaterial.normalScale.set(0.0, 0.0);
       this.cutoutMaterial.normalScale.set(0.0, 0.0);
     }
@@ -1371,9 +1557,40 @@ export class World {
     this.waterUniforms.uCausticsIntensity.value = cfg.waterShimmer ? 1.0 : 0.25;
     this.terrainUniforms.uCausticsIntensity.value = cfg.waterShimmer ? 1.0 : 0.25;
 
+    const vCfg = GRAPHICS_VARIANT_CONFIGS[this.currentGraphicsVariant];
+    this.terrainUniforms.uParallaxStrength.value = cfg.parallaxStrength * vCfg.parallaxMult;
+    this.terrainUniforms.uSkyIblStrength.value = cfg.skyIblStrength;
+    this.terrainUniforms.uSssStrength.value = vCfg.sssMult;
+    this.terrainUniforms.uShadowCoolness.value = vCfg.shadowCoolness;
+    this.waterUniforms.uWaterClarity.value = vCfg.waterClarity;
+    this.waterUniforms.uRealisticClouds.value =
+      vCfg.realisticClouds && normalized !== 'potato' && normalized !== 'low' ? 1.0 : 0.0;
+    this.waterUniforms.uShallowColor.value.setHex(vCfg.waterShallowHex);
+    this.waterUniforms.uDeepColor.value.setHex(vCfg.waterDeepHex);
+    this.lodManager.uniforms.uWaterShallowColor.value.setHex(vCfg.waterShallowHex);
+    this.lodManager.uniforms.uWaterDeepColor.value.setHex(vCfg.waterDeepHex);
+
     this.waterMaterial.needsUpdate = true;
     this.terrainMaterial.needsUpdate = true;
     this.cutoutMaterial.needsUpdate = true;
+  }
+
+  public setGraphicsVariant(variant: GraphicsVariant | string, activePreset: AnyGraphicsPreset = 'medium') {
+    const normalizedVar = normalizeGraphicsVariant(variant);
+    this.currentGraphicsVariant = normalizedVar;
+    const pCfg = GRAPHICS_PRESET_CONFIGS[normalizeGraphicsPreset(activePreset)];
+    const vCfg = GRAPHICS_VARIANT_CONFIGS[normalizedVar];
+
+    this.terrainUniforms.uParallaxStrength.value = pCfg.parallaxStrength * vCfg.parallaxMult;
+    this.terrainUniforms.uSssStrength.value = vCfg.sssMult;
+    this.terrainUniforms.uShadowCoolness.value = vCfg.shadowCoolness;
+    this.waterUniforms.uWaterClarity.value = vCfg.waterClarity;
+    this.waterUniforms.uRealisticClouds.value =
+      vCfg.realisticClouds && pCfg.id !== 'potato' && pCfg.id !== 'low' ? 1.0 : 0.0;
+    this.waterUniforms.uShallowColor.value.setHex(vCfg.waterShallowHex);
+    this.waterUniforms.uDeepColor.value.setHex(vCfg.waterDeepHex);
+    this.lodManager.uniforms.uWaterShallowColor.value.setHex(vCfg.waterShallowHex);
+    this.lodManager.uniforms.uWaterDeepColor.value.setHex(vCfg.waterDeepHex);
   }
 
   public setSmoothLighting(v: boolean) {
@@ -1460,6 +1677,7 @@ export class World {
         this.terrainUniforms.uWetness.value = extra.wetness;
       }
       if (extra.cloudOffset) {
+        this.waterUniforms.uCloudOffset.value.copy(extra.cloudOffset);
         this.terrainUniforms.uCloudOffset.value.copy(extra.cloudOffset);
       }
       if (extra.windStrength !== undefined) {
