@@ -1,3 +1,35 @@
+export interface SerializedMob {
+  type: string;
+  dimension: 'overworld' | 'nether' | 'end';
+  pos: [number, number, number];
+  health: number;
+  isBaby?: boolean;
+  isAngry?: boolean;
+}
+
+export interface SerializedDroppedItem {
+  id: number;
+  count: number;
+  pos: [number, number, number];
+  age: number;
+  durability?: number;
+  maxDurability?: number;
+  enchantments?: any[];
+}
+
+export interface SerializedVehicle {
+  kind: 'boat' | 'minecart';
+  dimension?: 'overworld' | 'nether' | 'end';
+  pos: [number, number, number];
+  yaw: number;
+}
+
+export interface SerializedPotionEffect {
+  type: string;
+  duration: number;
+  maxDuration: number;
+}
+
 export interface SerializedModifiedChunk {
   cx: number;
   cz: number;
@@ -40,9 +72,56 @@ export interface SerializedWorldState {
   chests: any;
   furnaces: any;
   brewing?: any;
+  brewingStands?: any;
   dragonDefeated?: boolean;
+  endState?: { dragonDefeated: boolean };
+  mobs?: SerializedMob[];
+  droppedItems?: SerializedDroppedItem[];
+  vehicles?: SerializedVehicle[];
+  activePotions?: SerializedPotionEffect[];
   redstoneLevers: [string, boolean][];
   advancements: string[];
+}
+
+export interface PackedWorldArchive {
+  format: 'mcweb';
+  version: number;
+  meta: {
+    id: string;
+    name: string;
+    seed: number;
+    gameMode: 'survival' | 'creative';
+    worldType: 'default' | 'flat' | 'amplified';
+    lastPlayed: number;
+  };
+  state: SerializedWorldState;
+}
+
+export function migrateWorldState(raw: SerializedWorldState): SerializedWorldState {
+  const brewingData = raw.brewingStands ?? raw.brewing ?? [];
+  const defeated = Boolean(raw.endState?.dragonDefeated ?? raw.dragonDefeated);
+  return {
+    ...raw,
+    version: 2,
+    dimension: raw.dimension || 'overworld',
+    modifiedChunks: {
+      overworld: Array.isArray(raw.modifiedChunks?.overworld) ? raw.modifiedChunks.overworld : [],
+      nether: Array.isArray(raw.modifiedChunks?.nether) ? raw.modifiedChunks.nether : [],
+      end: Array.isArray(raw.modifiedChunks?.end) ? raw.modifiedChunks.end : []
+    },
+    chests: raw.chests ?? {},
+    furnaces: raw.furnaces ?? [],
+    brewing: brewingData,
+    brewingStands: brewingData,
+    dragonDefeated: defeated,
+    endState: { dragonDefeated: defeated },
+    mobs: Array.isArray(raw.mobs) ? raw.mobs : [],
+    droppedItems: Array.isArray(raw.droppedItems) ? raw.droppedItems : [],
+    vehicles: Array.isArray(raw.vehicles) ? raw.vehicles : [],
+    activePotions: Array.isArray(raw.activePotions) ? raw.activePotions : [],
+    redstoneLevers: Array.isArray(raw.redstoneLevers) ? raw.redstoneLevers : [],
+    advancements: Array.isArray(raw.advancements) ? raw.advancements : []
+  };
 }
 
 /**
@@ -122,8 +201,9 @@ export class WorldStorage {
   }
 
   public static async saveWorld(worldId: string, state: SerializedWorldState): Promise<void> {
+    const normalized = migrateWorldState(state);
     if (typeof indexedDB === 'undefined') {
-      this.memoryWorlds.set(worldId, JSON.parse(JSON.stringify(state)));
+      this.memoryWorlds.set(worldId, JSON.parse(JSON.stringify(normalized)));
       return;
     }
 
@@ -132,7 +212,7 @@ export class WorldStorage {
       await new Promise<void>((resolve, reject) => {
         const tx = db.transaction(STORE_NAME, 'readwrite');
         const store = tx.objectStore(STORE_NAME);
-        store.put(state, worldId);
+        store.put(normalized, worldId);
         tx.oncomplete = () => resolve();
         tx.onerror = () => reject(tx.error || new Error('Failed to save world'));
         tx.onabort = () => reject(tx.error || new Error('Save transaction aborted'));
@@ -145,12 +225,12 @@ export class WorldStorage {
   public static async loadWorld(worldId: string): Promise<SerializedWorldState | null> {
     if (typeof indexedDB === 'undefined') {
       const saved = this.memoryWorlds.get(worldId);
-      return saved ? JSON.parse(JSON.stringify(saved)) : null;
+      return saved ? migrateWorldState(JSON.parse(JSON.stringify(saved))) : null;
     }
 
     const db = await this.openDatabase();
     try {
-      return await new Promise<SerializedWorldState | null>((resolve, reject) => {
+      const loaded = await new Promise<SerializedWorldState | null>((resolve, reject) => {
         const tx = db.transaction(STORE_NAME, 'readonly');
         const store = tx.objectStore(STORE_NAME);
         const req = store.get(worldId);
@@ -159,9 +239,58 @@ export class WorldStorage {
         };
         req.onerror = () => reject(req.error || new Error('Failed to load world'));
       });
+      return loaded ? migrateWorldState(loaded) : null;
     } finally {
       db.close();
     }
+  }
+
+  public static async packWorldArchive(
+    meta: PackedWorldArchive['meta'],
+    state: SerializedWorldState
+  ): Promise<Uint8Array> {
+    const payload: PackedWorldArchive = {
+      format: 'mcweb',
+      version: 2,
+      meta: { ...meta },
+      state: migrateWorldState(state)
+    };
+    const jsonBytes = new TextEncoder().encode(JSON.stringify(payload));
+    if (typeof CompressionStream === 'function') {
+      const cs = new CompressionStream('gzip');
+      const writer = cs.writable.getWriter();
+      void writer.write(jsonBytes);
+      void writer.close();
+      const buf = await new Response(cs.readable).arrayBuffer();
+      return new Uint8Array(buf);
+    }
+    return jsonBytes;
+  }
+
+  public static async unpackWorldArchive(
+    bytes: Uint8Array
+  ): Promise<{ meta: PackedWorldArchive['meta']; state: SerializedWorldState }> {
+    let rawBytes = bytes;
+    if (bytes.length >= 2 && bytes[0] === 0x1f && bytes[1] === 0x8b && typeof DecompressionStream === 'function') {
+      const ds = new DecompressionStream('gzip');
+      const writer = ds.writable.getWriter();
+      const copy = new Uint8Array(bytes.byteLength);
+      copy.set(bytes);
+      void writer.write(copy);
+      void writer.close();
+      const buf = await new Response(ds.readable).arrayBuffer();
+      rawBytes = new Uint8Array(buf);
+    }
+
+    const text = new TextDecoder().decode(rawBytes);
+    const parsed = JSON.parse(text) as PackedWorldArchive;
+    if (!parsed || parsed.format !== 'mcweb' || !parsed.meta || !parsed.state) {
+      throw new Error('Invalid .mcweb archive');
+    }
+    return {
+      meta: { ...parsed.meta },
+      state: migrateWorldState(parsed.state)
+    };
   }
 
   public static async deleteWorld(worldId: string): Promise<void> {

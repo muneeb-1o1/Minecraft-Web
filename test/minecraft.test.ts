@@ -44,6 +44,9 @@ import { MainMenu } from '../src/ui/MainMenu.ts';
 import { ArrowEntity, getSharedArrowAssets } from '../src/entities/ArrowEntity.ts';
 import { GhastFireball, getSharedFireballAssets } from '../src/entities/GhastFireball.ts';
 import { ExperienceOrb, getSharedExperienceOrbAssets } from '../src/gameplay/ExperienceOrb.ts';
+import { migrateWorldState } from '../src/persistence/WorldStorage.ts';
+import { buildShareUrl, hashSeedString, parseLaunchParams } from '../src/config/ShareLink.ts';
+import { detectRenderCapabilities } from '../src/render/RenderBackend.ts';
 import { DebugScreen } from '../src/ui/DebugScreen.ts';
 
 // 1. Noise Generator Tests
@@ -3811,6 +3814,170 @@ test('Cross-Chunk Structures: generates Monster Dungeons, Desert Temples, Nether
   }
   assert.ok(foundTemple, 'Desert biome grid cell generates Sandstone Desert Temple with Terracotta emblem, TNT trap & vault chests');
 });
+
+// 95. WorldStorageV2Migration: losslessly upgrades v1 saves to v2 defaults
+test('WorldStorageV2Migration: migrateWorldState upgrades legacy v1 saves without dropping data', () => {
+  const legacyV1: any = {
+    version: 1,
+    savedAt: 1700000000000,
+    seed: 98765,
+    worldType: 'amplified',
+    dimension: 'overworld',
+    time: 6400,
+    dayCount: 3,
+    weather: 'rain',
+    player: {
+      pos: [12, 74, -8],
+      yaw: 1.2,
+      pitch: -0.1,
+      health: 18,
+      hunger: 16,
+      saturation: 4,
+      air: 300,
+      xp: 12,
+      level: 2,
+      gameMode: 'survival',
+      isFlying: false,
+      respawnPoint: [0, 70, 0]
+    },
+    inventory: { slots: [{ id: ItemId.DIAMOND, count: 5 }], armorSlots: [], selectedHotbarIndex: 0 },
+    modifiedChunks: { overworld: [{ cx: 0, cz: 0, rle: [0, 3, Block.STONE] }], nether: [], end: [] },
+    chests: { '1,64,1': [{ id: ItemId.IRON_INGOT, count: 3 }] },
+    furnaces: [],
+    redstoneLevers: [['5,64,5', true]],
+    advancements: ['getting_wood']
+  };
+
+  const migrated = migrateWorldState(legacyV1);
+  assert.equal(migrated.version, 2);
+  assert.equal(migrated.seed, 98765);
+  assert.equal(migrated.modifiedChunks.overworld.length, 1);
+  assert.equal(migrated.inventory.slots[0].count, 5);
+  assert.equal(migrated.redstoneLevers.length, 1);
+  assert.deepEqual(migrated.mobs, []);
+  assert.deepEqual(migrated.droppedItems, []);
+  assert.deepEqual(migrated.vehicles, []);
+  assert.deepEqual(migrated.activePotions, []);
+  assert.deepEqual(migrated.endState, { dragonDefeated: false });
+});
+
+// 96. WorldStorageV2RoundTripAndArchive: persists v2 entities/potions/brewing and packs/unpacks gzip .mcweb archives
+test('WorldStorageV2RoundTripAndArchive: round-trips v2 state and packs/unpacks gzip .mcweb archive cleanly', async () => {
+  const id = 'test_v2_archive_world';
+  const state = migrateWorldState({
+    version: 2,
+    savedAt: Date.now(),
+    seed: 2026,
+    worldType: 'default',
+    dimension: 'overworld',
+    time: 4800,
+    dayCount: 1,
+    weather: 'clear',
+    player: {
+      pos: [4, 70, -6],
+      yaw: 0.5,
+      pitch: 0,
+      health: 20,
+      hunger: 19,
+      saturation: 5,
+      air: 300,
+      xp: 3,
+      level: 1,
+      gameMode: 'survival',
+      isFlying: false,
+      respawnPoint: null
+    },
+    inventory: { slots: [], armorSlots: [], selectedHotbarIndex: 0 },
+    modifiedChunks: { overworld: [], nether: [], end: [] },
+    chests: {},
+    furnaces: [],
+    brewingStands: [{ x: 2, y: 68, z: 3, ingredient: null, fuel: null, bottles: [null, null, null], fuelCharges: 19, brewTime: 0 }],
+    endState: { dragonDefeated: true },
+    mobs: [{ type: MobType.VILLAGER, dimension: 'overworld', pos: [10, 68, 10], health: 20 }],
+    droppedItems: [{ id: ItemId.ENDER_PEARL, count: 2, pos: [6, 68, 6], age: 4.5 }],
+    vehicles: [{ kind: 'boat', dimension: 'overworld', pos: [20, 62, 20], yaw: 1.57 }],
+    activePotions: [{ type: 'speed', duration: 95, maxDuration: 180 }],
+    redstoneLevers: [],
+    advancements: ['free_the_end']
+  });
+
+  await WorldStorage.saveWorld(id, state);
+  const loaded = await WorldStorage.loadWorld(id);
+  assert.ok(loaded);
+  assert.equal(loaded!.version, 2);
+  assert.equal(loaded!.mobs?.length, 1);
+  assert.equal(loaded!.droppedItems?.[0]?.id, ItemId.ENDER_PEARL);
+  assert.equal(loaded!.vehicles?.[0]?.kind, 'boat');
+  assert.equal(loaded!.activePotions?.[0]?.type, 'speed');
+  assert.equal(loaded!.endState?.dragonDefeated, true);
+
+  const meta = {
+    id,
+    name: 'Horizon Archive Test',
+    seed: 2026,
+    gameMode: 'survival' as const,
+    worldType: 'default' as const,
+    lastPlayed: Date.now()
+  };
+  const archive = await WorldStorage.packWorldArchive(meta, state);
+  if (typeof CompressionStream === 'function') {
+    assert.equal(archive[0], 0x1f);
+    assert.equal(archive[1], 0x8b);
+  }
+  const unpacked = await WorldStorage.unpackWorldArchive(archive);
+  assert.equal(unpacked.meta.name, 'Horizon Archive Test');
+  assert.equal(unpacked.state.version, 2);
+  assert.equal(unpacked.state.endState?.dragonDefeated, true);
+  assert.equal(unpacked.state.mobs?.[0]?.type, MobType.VILLAGER);
+  assert.equal(unpacked.state.droppedItems?.[0]?.count, 2);
+
+  await WorldStorage.deleteWorld(id);
+});
+
+// 97. ShareLinkParser: parses numeric/string seeds, validates modes/types, normalizes presets & strips bench params
+test('ShareLinkParser: parses deep links safely, hashes string seeds deterministically, and builds clean URLs', () => {
+  const numParams = parseLaunchParams('?seed=4242&mode=creative&type=amplified&preset=fast&name=SkyIsland');
+  assert.equal(numParams.seed, 4242);
+  assert.equal(numParams.gameMode, 'creative');
+  assert.equal(numParams.worldType, 'amplified');
+  assert.equal(numParams.preset, 'low');
+  assert.equal(numParams.name, 'SkyIsland');
+
+  const strParams = parseLaunchParams('?seed=horizon2026&mode=invalid&type=bogus&preset=nope');
+  assert.equal(strParams.seed, hashSeedString('horizon2026'));
+  assert.equal(strParams.gameMode, undefined);
+  assert.equal(strParams.worldType, undefined);
+  assert.equal(strParams.preset, undefined);
+
+  const built = buildShareUrl(
+    'https://minecraft-web.pages.dev/?bench=1&seed=old',
+    { seed: 777, worldType: 'default', gameMode: 'survival', name: 'Cozy Peak' },
+    'cinematic'
+  );
+  assert.ok(!built.includes('bench='), 'Transient bench parameter must be stripped from share URL');
+  const reparsed = parseLaunchParams(new URL(built).search);
+  assert.equal(reparsed.seed, 777);
+  assert.equal(reparsed.gameMode, 'survival');
+  assert.equal(reparsed.worldType, 'default');
+  assert.equal(reparsed.preset, 'cinematic');
+  assert.equal(reparsed.name, 'Cozy Peak');
+});
+
+// 98. RenderBackendCapabilities: detects WebGL/WebGPU readiness and falls back cleanly in Node
+test('RenderBackendCapabilities: computes GPU capability telemetry and preset advice cleanly in headless Node', () => {
+  const nodeCaps = detectRenderCapabilities(null, null, false);
+  assert.equal(nodeCaps.backend, 'webgl2');
+  assert.equal(nodeCaps.webgpuAvailable, false);
+  assert.ok(['potato', 'low', 'medium', 'high', 'ultra', 'cinematic'].includes(nodeCaps.recommendedPreset));
+
+  const webgpuMockCaps = detectRenderCapabilities(
+    null,
+    { gpu: {}, hardwareConcurrency: 16, deviceMemory: 16 },
+    false
+  );
+  assert.equal(webgpuMockCaps.webgpuAvailable, true);
+});
+
 
 
 

@@ -126,7 +126,7 @@ export class ItemEntity {
   public isAlive: boolean = true;
   public wasInWater: boolean = false;
   public onWaterSplash?: (pos: THREE.Vector3) => void;
-  private age: number = 0;
+  public age: number = 0;
   private scene: THREE.Scene;
   private ownsMaterial: boolean = false;
   private contactShadow: THREE.Mesh;

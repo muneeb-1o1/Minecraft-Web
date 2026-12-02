@@ -1,6 +1,7 @@
 import { SoundManager } from './audio/SoundManager';
 import { MainMenu, WorldSaveMetadata } from './ui/MainMenu';
 import { WorldStorage } from './persistence/WorldStorage';
+import { parseLaunchParams } from './config/ShareLink';
 
 function bootShell() {
   const canvas = document.getElementById('webgl-canvas') as HTMLCanvasElement;
@@ -8,6 +9,17 @@ function bootShell() {
   const mainMenu = new MainMenu(sounds);
   let pendingLaunch: WorldSaveMetadata | null = null;
   let engineLoaded = false;
+
+  const search = typeof window !== 'undefined' ? window.location?.search || '' : '';
+  const launchParams = parseLaunchParams(search);
+  if (!launchParams.bench && launchParams.seed !== undefined) {
+    pendingLaunch = mainMenu.ensureSharedWorldMeta({
+      seed: launchParams.seed,
+      name: launchParams.name,
+      gameMode: launchParams.gameMode,
+      worldType: launchParams.worldType
+    });
+  }
 
   mainMenu.setBootProgress(24, 'Downloading Game Assets...');
   mainMenu.setVistaWarmupStatus(false, 'Streaming 3D Vista...');

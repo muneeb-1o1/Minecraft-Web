@@ -308,6 +308,18 @@ export class BlockInteraction {
     return true;
   }
 
+  public spawnVehicle(kind: 'boat' | 'minecart', pos: THREE.Vector3, yaw: number = 0): void {
+    if (kind === 'boat') {
+      const boat = new BoatEntity(this.nextVehicleId++, pos, this.scene, this.sounds);
+      boat.rotationY = yaw;
+      this.boats.push(boat);
+    } else {
+      const cart = new MinecartEntity(this.nextVehicleId++, pos, this.scene, this.sounds);
+      cart.rotationY = yaw;
+      this.minecarts.push(cart);
+    }
+  }
+
   // Spawn dropped item with nearby same-item stack coalescence (radius <= 1.25 blocks, max stack 64)
   public spawnDroppedItem(
     id: number,

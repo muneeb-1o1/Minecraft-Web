@@ -1,4 +1,5 @@
 import { SoundManager } from '../audio/SoundManager';
+import { migrateWorldState, SerializedWorldState, WorldStorage } from '../persistence/WorldStorage';
 
 export interface WorldSaveMetadata {
   id: string;
@@ -259,6 +260,25 @@ export class MainMenu {
       }
     });
 
+    document.getElementById('export-world-btn')?.addEventListener('click', () => {
+      this.sounds.playClick();
+      if (this.selectedWorldId) {
+        void this.exportSelectedWorld(this.selectedWorldId);
+      }
+    });
+
+    const importInput = document.getElementById('import-world-input') as HTMLInputElement | null;
+    document.getElementById('import-world-btn')?.addEventListener('click', () => {
+      this.sounds.playClick();
+      importInput?.click();
+    });
+    importInput?.addEventListener('change', async () => {
+      const file = importInput.files?.[0];
+      importInput.value = '';
+      if (!file) return;
+      await this.importWorldArchiveFile(file);
+    });
+
     // Create World Screen
     let createGamemode: 'survival' | 'creative' = 'survival';
     let createWorldType: 'default' | 'flat' | 'amplified' = 'default';
@@ -345,7 +365,9 @@ export class MainMenu {
     this.worldListEl.innerHTML = '';
 
     const playBtn = document.getElementById('play-selected-world-btn') as HTMLButtonElement | null;
+    const exportBtn = document.getElementById('export-world-btn') as HTMLButtonElement | null;
     if (playBtn) playBtn.disabled = true;
+    if (exportBtn) exportBtn.disabled = true;
     this.selectedWorldId = null;
 
     if (worlds.length === 0) {
@@ -402,6 +424,7 @@ export class MainMenu {
         item.classList.add('selected');
         this.selectedWorldId = w.id;
         if (playBtn) playBtn.disabled = false;
+        if (exportBtn) exportBtn.disabled = false;
       });
 
       item.addEventListener('dblclick', () => {
@@ -468,6 +491,106 @@ export class MainMenu {
         this.onStartWorld?.(meta);
       });
     });
+  }
+
+  public ensureSharedWorldMeta(opts: {
+    seed: number;
+    name?: string;
+    gameMode?: 'survival' | 'creative';
+    worldType?: 'default' | 'flat' | 'amplified';
+  }): WorldSaveMetadata {
+    const seed = Math.trunc(opts.seed);
+    const gameMode = opts.gameMode || 'survival';
+    const worldType = opts.worldType || 'default';
+    const id = `shared_${seed}_${worldType}_${gameMode}`;
+    const worlds = this.loadWorldsFromStorage();
+    const existing = worlds.find((w) => w.id === id);
+    const meta: WorldSaveMetadata = {
+      id,
+      name: opts.name || existing?.name || `Shared World (${seed})`,
+      seed,
+      gameMode,
+      worldType,
+      lastPlayed: Date.now()
+    };
+    this.saveWorldToStorage(meta);
+    return meta;
+  }
+
+  public async exportSelectedWorld(worldId: string): Promise<void> {
+    const worlds = this.loadWorldsFromStorage();
+    const meta = worlds.find((w) => w.id === worldId);
+    if (!meta) return;
+
+    const loaded = await WorldStorage.loadWorld(worldId);
+    const baseState: SerializedWorldState =
+      loaded ||
+      migrateWorldState({
+        version: 2,
+        savedAt: Date.now(),
+        seed: meta.seed,
+        worldType: meta.worldType,
+        dimension: 'overworld',
+        time: 4200,
+        dayCount: 0,
+        weather: 'clear',
+        player: {
+          pos: [0, 72, 0],
+          yaw: 0,
+          pitch: 0,
+          health: 20,
+          hunger: 20,
+          saturation: 5,
+          air: 300,
+          xp: 0,
+          level: 0,
+          gameMode: meta.gameMode,
+          isFlying: meta.gameMode === 'creative',
+          respawnPoint: null
+        },
+        inventory: { slots: [], armorSlots: [], selectedHotbarIndex: 0 },
+        modifiedChunks: { overworld: [], nether: [], end: [] },
+        chests: {},
+        furnaces: [],
+        redstoneLevers: [],
+        advancements: []
+      });
+
+    const bytes = await WorldStorage.packWorldArchive(meta, baseState);
+    if (typeof document === 'undefined' || typeof URL === 'undefined') return;
+    const copy = new Uint8Array(bytes.byteLength);
+    copy.set(bytes);
+    const blob = new Blob([copy.buffer], { type: 'application/gzip' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    const safeName = (meta.name || 'world').toLowerCase().replace(/[^a-z0-9_-]+/g, '-').slice(0, 32) || 'world';
+    a.download = `${safeName}.mcweb`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+
+  public async importWorldArchiveFile(file: File): Promise<WorldSaveMetadata | null> {
+    try {
+      const buf = await file.arrayBuffer();
+      const { meta, state } = await WorldStorage.unpackWorldArchive(new Uint8Array(buf));
+      const existing = this.loadWorldsFromStorage();
+      const collision = existing.some((w) => w.id === meta.id);
+      const finalId = collision ? `world_${Date.now()}` : meta.id;
+      const finalMeta: WorldSaveMetadata = {
+        ...meta,
+        id: finalId,
+        lastPlayed: Date.now()
+      };
+      await WorldStorage.saveWorld(finalId, state);
+      this.saveWorldToStorage(finalMeta);
+      this.renderWorldList();
+      return finalMeta;
+    } catch {
+      return null;
+    }
   }
 
   public showTitleScreen() {

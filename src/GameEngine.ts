@@ -18,6 +18,7 @@ import { PauseMenu } from './ui/PauseMenu';
 import { MainMenu, WorldSaveMetadata } from './ui/MainMenu';
 import { Chat } from './gameplay/Chat';
 import { OptionsManager } from './ui/Options';
+import { MobType } from './entities/Mob';
 import { MobManager } from './entities/MobManager';
 import { FurnaceManager } from './gameplay/FurnaceManager';
 import { BrewingManager } from './gameplay/BrewingManager';
@@ -29,6 +30,8 @@ import { AdvancementManager } from './gameplay/Advancements';
 import { DeathScreen } from './ui/DeathScreen';
 import { Block, ItemId } from './world/BlockTypes';
 import { RedstoneManager } from './gameplay/RedstoneManager';
+import { RenderBackend } from './render/RenderBackend';
+import { buildShareUrl, parseLaunchParams } from './config/ShareLink';
 import type { RTXPipeline } from './shaders/RTXPipeline';
 import type { TradingGUI } from './ui/TradingGUI';
 import type { FurnaceGUI } from './ui/FurnaceGUI';
@@ -47,20 +50,26 @@ import {
 import { SplashSystem } from './gameplay/SplashSystem';
 import { ParticleEmitterSystem } from './gameplay/ParticleEmitter';
 import {
+  migrateWorldState,
   rleDecode,
   rleEncode,
+  SerializedDroppedItem,
+  SerializedMob,
+  SerializedVehicle,
   SerializedWorldState,
   WorldStorage
 } from './persistence/WorldStorage';
 
 export class Game {
   public canvas: HTMLCanvasElement;
+  public renderBackend: RenderBackend;
   public renderer: THREE.WebGLRenderer;
   public scene: THREE.Scene;
   public camera: THREE.PerspectiveCamera;
   public rtxPipeline: RTXPipeline | null = null;
   private rtxPipelinePromise: Promise<RTXPipeline> | null = null;
   private activeGraphicsPreset: GraphicsPreset = 'medium';
+  private launchPresetOverride: GraphicsPreset | null = null;
   private desiredBloomOverride: boolean | null = null;
   private desiredGodRaysOverride: boolean | null = null;
   private desiredExposure: number | null = null;
@@ -169,21 +178,12 @@ export class Game {
   ) {
     this.canvas = canvas || (document.getElementById('webgl-canvas') as HTMLCanvasElement);
 
-    // WebGL2 Renderer: balanced direct ACES or HDR RTXPipeline when enabled
-    this.renderer = new THREE.WebGLRenderer({
-      canvas: this.canvas,
-      antialias: false,
-      powerPreference: 'high-performance',
-      preserveDrawingBuffer: false
-    });
+    // WebGL2 Renderer via RenderBackend seam: balanced direct ACES or HDR RTXPipeline when enabled
+    this.renderBackend = new RenderBackend(this.canvas, isEligibleMobileDevice());
+    this.renderer = this.renderBackend.renderer;
     this.renderer.setSize(window.innerWidth, window.innerHeight);
     this.renderer.setPixelRatio(1);
-    this.renderer.shadowMap.enabled = true;
-    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
-    this.renderer.outputColorSpace = THREE.SRGBColorSpace;
-    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.05;
-    this.renderer.info.autoReset = false;
 
     this.scene = new THREE.Scene();
     this.scene.fog = new THREE.FogExp2(0x78a7ff, 0.0065);
@@ -226,10 +226,10 @@ export class Game {
 
   private async bootstrapAsync(): Promise<void> {
     if (typeof window !== 'undefined' && typeof window.location?.search === 'string') {
-      const params = new URLSearchParams(window.location.search);
-      if (params.get('bench') === '1') {
+      const parsed = parseLaunchParams(window.location.search);
+      if (parsed.bench) {
         this.isBenchmarkMode = true;
-        this.benchPresetOverride = params.get('preset');
+        this.benchPresetOverride = parsed.preset || null;
         this.pendingLaunchMeta = {
           id: '__bench__',
           name: 'Horizon Benchmark',
@@ -238,6 +238,18 @@ export class Game {
           worldType: 'default',
           lastPlayed: Date.now()
         };
+      } else {
+        if (parsed.preset) {
+          this.launchPresetOverride = parsed.preset;
+        }
+        if (parsed.seed !== undefined && !this.pendingLaunchMeta) {
+          this.pendingLaunchMeta = this.mainMenu.ensureSharedWorldMeta({
+            seed: parsed.seed,
+            name: parsed.name,
+            gameMode: parsed.gameMode,
+            worldType: parsed.worldType
+          });
+        }
       }
     }
 
@@ -247,6 +259,8 @@ export class Game {
     this.loadPersistedOptions();
     if (this.isBenchmarkMode && this.benchPresetOverride) {
       this.setGraphicsPreset(this.benchPresetOverride as AnyGraphicsPreset);
+    } else if (this.launchPresetOverride) {
+      this.setGraphicsPreset(this.launchPresetOverride);
     }
     this.applyResolution(this.currentResolutionPreset, this.currentRenderScale);
 
@@ -652,6 +666,8 @@ export class Game {
 
     this.debugScreen = new DebugScreen(this.player, this.world);
     this.debugScreen.renderer = this.renderer;
+    const backendCaps = this.renderBackend.capabilities;
+    this.debugScreen.renderBackendLabel = `${backendCaps.backend.toUpperCase()} (WebGPU Ready: ${backendCaps.webgpuAvailable ? 'Yes' : 'No'})`;
     this.pauseMenu = new PauseMenu(this.player, this.sounds);
     this.chat = new Chat(this.player, this.inventory, this.dayNight);
 
@@ -838,6 +854,20 @@ export class Game {
       }
     };
 
+    this.controls.canLockPointer = () =>
+      this.isInGame &&
+      !this.pauseMenu.isPaused &&
+      !this.inventoryGui.isOpen &&
+      !this.tradingGui?.isOpen &&
+      !this.furnaceGui?.isOpen &&
+      !this.chestGui?.isOpen &&
+      !this.enchantingGui?.isOpen &&
+      !this.brewingGui?.isOpen &&
+      !this.chat.isOpen &&
+      !this.deathScreen.isOpen &&
+      (document.getElementById('options-screen')?.classList.contains('hidden') ?? true) &&
+      (document.getElementById('controls-screen')?.classList.contains('hidden') ?? true);
+
     this.controls.onPointerUnlock = () => {
       if (
         this.isInGame &&
@@ -928,10 +958,18 @@ export class Game {
       this.sounds.playClick();
     };
 
-    // Pause menu Save & Quit callbacks
+    // Pause menu Save, Share Link & Quit callbacks
     this.pauseMenu.onSaveWorld = async () => {
       await this.saveCurrentWorld();
       this.player?.showToast('World saved!');
+    };
+    this.pauseMenu.onBuildShareUrl = () => {
+      if (!this.currentWorldMeta) return null;
+      const baseHref =
+        typeof window !== 'undefined' && typeof window.location?.href === 'string'
+          ? window.location.href
+          : 'https://minecraft-web.pages.dev/';
+      return buildShareUrl(baseHref, this.currentWorldMeta, this.activeGraphicsPreset);
     };
 
     this.pauseMenu.onQuitToTitle = async () => {
@@ -1067,8 +1105,58 @@ export class Game {
         else end.push(packed);
       }
 
+      const serializedMobs: SerializedMob[] = [];
+      for (const m of this.mobManager.mobs) {
+        if (!m.isAlive) continue;
+        const keepAlways = m.type === MobType.VILLAGER || m.type === MobType.IRON_GOLEM || m.isBoss;
+        if (!keepAlways && m.position.distanceToSquared(this.player.position) > 64 * 64) continue;
+        serializedMobs.push({
+          type: m.type,
+          dimension: this.world.currentDimension,
+          pos: [m.position.x, m.position.y, m.position.z],
+          health: m.health,
+          isBaby: m.isBaby || undefined,
+          isAngry: m.isAngry || undefined
+        });
+      }
+
+      const serializedItems: SerializedDroppedItem[] = [];
+      for (const item of this.interaction.itemEntities) {
+        if (!item.isAlive || item.count <= 0) continue;
+        serializedItems.push({
+          id: item.id,
+          count: item.count,
+          pos: [item.position.x, item.position.y, item.position.z],
+          age: item.age,
+          durability: item.durability,
+          maxDurability: item.maxDurability,
+          enchantments: item.enchantments ? [...item.enchantments] : undefined
+        });
+      }
+
+      const serializedVehicles: SerializedVehicle[] = [];
+      for (const boat of this.interaction.boats) {
+        if (!boat.isAlive) continue;
+        serializedVehicles.push({
+          kind: 'boat',
+          dimension: this.world.currentDimension,
+          pos: [boat.position.x, boat.position.y, boat.position.z],
+          yaw: boat.rotationY
+        });
+      }
+      for (const cart of this.interaction.minecarts) {
+        if (!cart.isAlive) continue;
+        serializedVehicles.push({
+          kind: 'minecart',
+          dimension: this.world.currentDimension,
+          pos: [cart.position.x, cart.position.y, cart.position.z],
+          yaw: cart.rotationY
+        });
+      }
+
+      const brewingData = this.brewingManager.serialize();
       const state: SerializedWorldState = {
-        version: 1,
+        version: 2,
         savedAt: Date.now(),
         seed: this.currentWorldMeta.seed,
         worldType: this.currentWorldMeta.worldType,
@@ -1096,8 +1184,14 @@ export class Game {
         modifiedChunks: { overworld, nether, end },
         chests: this.chestManager.serialize(),
         furnaces: this.furnaceManager.serialize(),
-        brewing: this.brewingManager.serialize(),
+        brewing: brewingData,
+        brewingStands: brewingData,
         dragonDefeated: this.mobManager.dragonDefeated,
+        endState: { dragonDefeated: this.mobManager.dragonDefeated },
+        mobs: serializedMobs,
+        droppedItems: serializedItems,
+        vehicles: serializedVehicles,
+        activePotions: this.potionManager.serialize(),
         redstoneLevers: this.redstoneManager.serializeLevers(),
         advancements: this.advancements.serialize()
       };
@@ -1208,6 +1302,7 @@ export class Game {
     this.dayNight.isTimeAdvancing = true;
 
     if (saved) {
+      const migrated = migrateWorldState(saved);
       // Restore saved chunks before spawn generation
       const imported: any[] = [];
       const unpack = (dim: 'overworld' | 'nether' | 'end', list: { cx: number; cz: number; rle: number[] }[]) => {
@@ -1220,48 +1315,79 @@ export class Game {
           });
         }
       };
-      unpack('overworld', saved.modifiedChunks?.overworld);
-      unpack('nether', saved.modifiedChunks?.nether);
-      unpack('end', saved.modifiedChunks?.end);
+      unpack('overworld', migrated.modifiedChunks?.overworld);
+      unpack('nether', migrated.modifiedChunks?.nether);
+      unpack('end', migrated.modifiedChunks?.end);
       this.world.importModifiedChunks(imported);
 
-      if (saved.dimension && saved.dimension !== 'overworld') {
-        this.world.switchDimension(saved.dimension);
+      if (migrated.dimension && migrated.dimension !== 'overworld') {
+        this.world.switchDimension(migrated.dimension);
       }
 
-      this.player.gameMode = saved.player.gameMode || meta.gameMode;
-      this.player.isFlying = saved.player.isFlying;
-      this.player.health = saved.player.health ?? 20;
-      this.player.hunger = saved.player.hunger ?? 20;
-      this.player.saturation = saved.player.saturation ?? 5.0;
-      this.player.air = saved.player.air ?? 300;
-      this.player.xp = saved.player.xp ?? 0;
-      this.player.level = saved.player.level ?? 0;
-      this.player.yaw = saved.player.yaw ?? 0;
-      this.player.pitch = saved.player.pitch ?? 0;
-      this.player.respawnPoint = saved.player.respawnPoint
-        ? new THREE.Vector3(...saved.player.respawnPoint)
+      this.player.gameMode = migrated.player.gameMode || meta.gameMode;
+      this.player.isFlying = migrated.player.isFlying;
+      this.player.health = migrated.player.health ?? 20;
+      this.player.hunger = migrated.player.hunger ?? 20;
+      this.player.saturation = migrated.player.saturation ?? 5.0;
+      this.player.air = migrated.player.air ?? 300;
+      this.player.xp = migrated.player.xp ?? 0;
+      this.player.level = migrated.player.level ?? 0;
+      this.player.yaw = migrated.player.yaw ?? 0;
+      this.player.pitch = migrated.player.pitch ?? 0;
+      this.player.respawnPoint = migrated.player.respawnPoint
+        ? new THREE.Vector3(...migrated.player.respawnPoint)
         : null;
 
-      this.inventory.deserialize(JSON.stringify(saved.inventory));
-      this.chestManager.deserialize(saved.chests);
-      this.furnaceManager.deserialize(saved.furnaces);
-      if (saved.brewing) {
-        this.brewingManager.deserialize(saved.brewing);
+      this.inventory.deserialize(JSON.stringify(migrated.inventory));
+      this.chestManager.deserialize(migrated.chests);
+      this.furnaceManager.deserialize(migrated.furnaces);
+      if (migrated.brewingStands ?? migrated.brewing) {
+        this.brewingManager.deserialize(migrated.brewingStands ?? migrated.brewing);
       }
-      this.mobManager.dragonDefeated = !!saved.dragonDefeated;
-      this.redstoneManager.loadLevers(saved.redstoneLevers || []);
-      this.advancements.deserialize(saved.advancements || []);
+      this.mobManager.dragonDefeated = Boolean(migrated.endState?.dragonDefeated ?? migrated.dragonDefeated);
+      this.potionManager.deserialize((migrated.activePotions || []) as any);
+      this.redstoneManager.loadLevers(migrated.redstoneLevers || []);
+      this.advancements.deserialize(migrated.advancements || []);
 
-      this.dayNight.dayCount = saved.dayCount ?? 0;
-      this.dayNight.setTime(saved.time ?? 4500);
-      this.weatherSystem.setWeather(saved.weather || 'clear');
+      this.dayNight.dayCount = migrated.dayCount ?? 0;
+      this.dayNight.setTime(migrated.time ?? 4500);
+      this.weatherSystem.setWeather(migrated.weather || 'clear');
 
-      const [px, py, pz] = saved.player.pos;
+      const [px, py, pz] = migrated.player.pos;
       this.world.generateImmediateSpawnArea(px >> 4, pz >> 4);
       this.world.updateAroundPlayer(px, pz, 0.016);
       this.player.setPosition(px, py, pz);
+
+      for (const sm of migrated.mobs || []) {
+        if (sm.dimension && sm.dimension !== this.world.currentDimension) continue;
+        const spawned = this.mobManager.spawnMob(sm.type as MobType, sm.pos[0], sm.pos[1], sm.pos[2]);
+        spawned.health = Math.max(1, Math.min(spawned.maxHealth, sm.health ?? spawned.maxHealth));
+        if (sm.isBaby) {
+          spawned.isBaby = true;
+          spawned.group.scale.set(0.5, 0.5, 0.5);
+        }
+        if (sm.isAngry) {
+          spawned.isAngry = true;
+          spawned.isHostile = true;
+        }
+      }
+      for (const di of migrated.droppedItems || []) {
+        const entity = this.interaction.spawnDroppedItem(
+          di.id,
+          di.count,
+          new THREE.Vector3(di.pos[0], di.pos[1], di.pos[2]),
+          di.durability,
+          di.maxDurability,
+          di.enchantments
+        );
+        if (entity) entity.age = di.age ?? 0;
+      }
+      for (const sv of migrated.vehicles || []) {
+        if (sv.dimension && sv.dimension !== this.world.currentDimension) continue;
+        this.interaction.spawnVehicle(sv.kind, new THREE.Vector3(sv.pos[0], sv.pos[1], sv.pos[2]), sv.yaw ?? 0);
+      }
     } else {
+      this.potionManager.clearEffects();
       this.player.gameMode = meta.gameMode;
       this.player.isFlying = meta.gameMode === 'creative';
       this.player.health = 20;
