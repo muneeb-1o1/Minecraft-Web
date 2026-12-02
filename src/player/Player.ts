@@ -1612,7 +1612,8 @@ export class Player {
       (blockDef.renderShape === 'cross' ||
         blockDef.renderShape === 'flat' ||
         blockDef.renderShape === 'torch' ||
-        blockDef.renderShape === 'lantern')
+        blockDef.renderShape === 'lantern' ||
+        blockDef.renderShape === 'door')
     );
 
     let extrudedGeo = this.atlas.buildExtrudedItemGeometry(itemId);

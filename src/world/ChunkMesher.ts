@@ -1,4 +1,4 @@
-import { Block, BLOCK_DEFS, TextureIndex } from './BlockTypes';
+import { Block, BLOCK_DEFS, TextureIndex, resolveStairHighSide, resolveDoorAlignedX } from './BlockTypes';
 import { TerrainGenerator, BiomeType, indexToBiome } from './TerrainGenerator';
 
 export const ATLAS_TILES_PER_ROW = 16;
@@ -1107,6 +1107,111 @@ function meshChunkCore(
           if (connectsTo(getBlockLocalOrNeighbor(x, y, z - 1))) {
             pushBox(solid, wx + 0.4375, y + 0.72, wz, wx + 0.5625, y + 0.91, wz + 0.375, 0.95, 0.95, 0.95, skyNorm, blkNorm, 0);
             pushBox(solid, wx + 0.4375, y + 0.34, wz, wx + 0.5625, y + 0.53, wz + 0.375, 0.95, 0.95, 0.95, skyNorm, blkNorm, 0);
+          }
+          continue;
+        }
+
+        // 1F2. Slabs (half-height blocks with aspect-preserving side UVs)
+        if (shape === 'slab') {
+          const topIdx = def.textures[2];
+          const botIdx = def.textures[3];
+          const setSlabUVs = () => {
+            for (let f = 0; f < 6; f++) {
+              const tOff = def.textures[f] * 4;
+              const u0 = ATLAS_UV_TABLE[tOff];
+              const v0 = ATLAS_UV_TABLE[tOff + 1];
+              const u1 = ATLAS_UV_TABLE[tOff + 2];
+              const v1 = ATLAS_UV_TABLE[tOff + 3];
+              if (f === 2 || f === 3) {
+                setBoxFaceUV(f, u0, v0, u1, v1);
+              } else {
+                setBoxFaceUV(f, u0, v0, u1, v0 + (v1 - v0) * 0.5);
+              }
+            }
+          };
+          void topIdx;
+          void botIdx;
+          setSlabUVs();
+          pushBox(solid, wx, y, wz, wx + 1, y + 0.5, wz + 1, 0.96, 0.96, 0.96, skyNorm, blkNorm, 0);
+          continue;
+        }
+
+        // 1F3. Stairs (lower half slab + auto-oriented upper riser step)
+        if (shape === 'stair') {
+          for (let f = 0; f < 6; f++) {
+            const tOff = def.textures[f] * 4;
+            const u0 = ATLAS_UV_TABLE[tOff];
+            const v0 = ATLAS_UV_TABLE[tOff + 1];
+            const u1 = ATLAS_UV_TABLE[tOff + 2];
+            const v1 = ATLAS_UV_TABLE[tOff + 3];
+            if (f === 2 || f === 3) {
+              setBoxFaceUV(f, u0, v0, u1, v1);
+            } else {
+              setBoxFaceUV(f, u0, v0, u1, v0 + (v1 - v0) * 0.5);
+            }
+          }
+          pushBox(solid, wx, y, wz, wx + 1, y + 0.5, wz + 1, 0.96, 0.96, 0.96, skyNorm, blkNorm, 0);
+
+          const highSide = resolveStairHighSide(
+            getBlockLocalOrNeighbor(x + 1, y, z),
+            getBlockLocalOrNeighbor(x - 1, y, z),
+            getBlockLocalOrNeighbor(x, y, z + 1),
+            getBlockLocalOrNeighbor(x, y, z - 1)
+          );
+          for (let f = 0; f < 6; f++) {
+            const tOff = def.textures[f] * 4;
+            const u0 = ATLAS_UV_TABLE[tOff];
+            const v0 = ATLAS_UV_TABLE[tOff + 1];
+            const u1 = ATLAS_UV_TABLE[tOff + 2];
+            const v1 = ATLAS_UV_TABLE[tOff + 3];
+            if (f === 2 || f === 3) {
+              setBoxFaceUV(f, u0, v0, u0 + (u1 - u0) * 0.5, v1);
+            } else {
+              setBoxFaceUV(f, u0, v0 + (v1 - v0) * 0.5, u1, v1);
+            }
+          }
+          if (highSide === 0) {
+            pushBox(solid, wx + 0.5, y + 0.5, wz, wx + 1.0, y + 1.0, wz + 1.0, 0.96, 0.96, 0.96, skyNorm, blkNorm, 0);
+          } else if (highSide === 1) {
+            pushBox(solid, wx, y + 0.5, wz, wx + 0.5, y + 1.0, wz + 1.0, 0.96, 0.96, 0.96, skyNorm, blkNorm, 0);
+          } else if (highSide === 2) {
+            pushBox(solid, wx, y + 0.5, wz + 0.5, wx + 1.0, y + 1.0, wz + 1.0, 0.96, 0.96, 0.96, skyNorm, blkNorm, 0);
+          } else {
+            pushBox(solid, wx, y + 0.5, wz, wx + 1.0, y + 1.0, wz + 0.5, 0.96, 0.96, 0.96, skyNorm, blkNorm, 0);
+          }
+          continue;
+        }
+
+        // 1F4. Hinged Wooden Doors (cutout window panes + 90-degree swung open state)
+        if (shape === 'door') {
+          const alignedX = resolveDoorAlignedX(
+            getBlockLocalOrNeighbor(x + 1, y, z),
+            getBlockLocalOrNeighbor(x - 1, y, z),
+            getBlockLocalOrNeighbor(x, y, z + 1),
+            getBlockLocalOrNeighbor(x, y, z - 1)
+          );
+          const isOpen = block === Block.OAK_DOOR_OPEN;
+          const doorOff = TextureIndex.OAK_DOOR * 4;
+          const trimOff = TextureIndex.OAK_PLANKS * 4;
+          for (let f = 0; f < 6; f++) {
+            const isTrimFace = alignedX
+              ? (isOpen ? (f === 2 || f === 3 || f === 4 || f === 5) : (f === 2 || f === 3 || f === 0 || f === 1))
+              : (isOpen ? (f === 2 || f === 3 || f === 0 || f === 1) : (f === 2 || f === 3 || f === 4 || f === 5));
+            const off = isTrimFace ? trimOff : doorOff;
+            setBoxFaceUV(f, ATLAS_UV_TABLE[off], ATLAS_UV_TABLE[off + 1], ATLAS_UV_TABLE[off + 2], ATLAS_UV_TABLE[off + 3]);
+          }
+          if (alignedX) {
+            if (isOpen) {
+              pushBox(cutout, wx, y, wz + 0.41, wx + 0.18, y + 1.0, wz + 1.0, 0.95, 0.95, 0.95, skyNorm, blkNorm, 0);
+            } else {
+              pushBox(cutout, wx, y, wz + 0.41, wx + 1.0, y + 1.0, wz + 0.59, 0.95, 0.95, 0.95, skyNorm, blkNorm, 0);
+            }
+          } else {
+            if (isOpen) {
+              pushBox(cutout, wx + 0.41, y, wz, wx + 1.0, y + 1.0, wz + 0.18, 0.95, 0.95, 0.95, skyNorm, blkNorm, 0);
+            } else {
+              pushBox(cutout, wx + 0.41, y, wz, wx + 0.59, y + 1.0, wz + 1.0, 0.95, 0.95, 0.95, skyNorm, blkNorm, 0);
+            }
           }
           continue;
         }

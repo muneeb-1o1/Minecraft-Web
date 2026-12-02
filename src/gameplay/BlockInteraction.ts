@@ -915,6 +915,15 @@ export class BlockInteraction {
         return;
       }
 
+      // Right-click Oak Door (toggle open/closed)
+      if (hitBlock === Block.OAK_DOOR_CLOSED || hitBlock === Block.OAK_DOOR_OPEN) {
+        const nextDoor = hitBlock === Block.OAK_DOOR_CLOSED ? Block.OAK_DOOR_OPEN : Block.OAK_DOOR_CLOSED;
+        this.world.setBlock(hitPos.x, hitPos.y, hitPos.z, nextDoor);
+        this.sounds.playPlace('wood');
+        this.player.triggerSwing();
+        return;
+      }
+
       if (!held) return;
 
       // Check if held item is a placeable block or Redstone Dust

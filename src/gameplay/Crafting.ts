@@ -824,6 +824,66 @@ export class CraftingManager {
       pattern: [Block.SUGAR_CANE],
       output: { id: ItemId.SUGAR, count: 1 }
     });
+
+    // 47. Slabs (3x1 horizontal -> 6 slabs)
+    this.registerRecipe({
+      id: 'oak_slab',
+      category: 'building',
+      width: 3, height: 1,
+      pattern: [Block.OAK_PLANKS, Block.OAK_PLANKS, Block.OAK_PLANKS],
+      output: { id: Block.OAK_SLAB, count: 6 }
+    });
+    this.registerRecipe({
+      id: 'cobblestone_slab',
+      category: 'building',
+      width: 3, height: 1,
+      pattern: [Block.COBBLESTONE, Block.COBBLESTONE, Block.COBBLESTONE],
+      output: { id: Block.COBBLESTONE_SLAB, count: 6 }
+    });
+    this.registerRecipe({
+      id: 'spruce_slab',
+      category: 'building',
+      width: 3, height: 1,
+      pattern: [Block.SPRUCE_PLANKS, Block.SPRUCE_PLANKS, Block.SPRUCE_PLANKS],
+      output: { id: Block.SPRUCE_SLAB, count: 6 }
+    });
+
+    // 48. Stairs (3x3 stepped -> 4 stairs)
+    this.registerRecipe({
+      id: 'oak_stairs',
+      category: 'building',
+      width: 3, height: 3,
+      pattern: [
+        Block.OAK_PLANKS, null,             null,
+        Block.OAK_PLANKS, Block.OAK_PLANKS, null,
+        Block.OAK_PLANKS, Block.OAK_PLANKS, Block.OAK_PLANKS
+      ],
+      output: { id: Block.OAK_STAIRS, count: 4 }
+    });
+    this.registerRecipe({
+      id: 'cobblestone_stairs',
+      category: 'building',
+      width: 3, height: 3,
+      pattern: [
+        Block.COBBLESTONE, null,              null,
+        Block.COBBLESTONE, Block.COBBLESTONE, null,
+        Block.COBBLESTONE, Block.COBBLESTONE, Block.COBBLESTONE
+      ],
+      output: { id: Block.COBBLESTONE_STAIRS, count: 4 }
+    });
+
+    // 49. Oak Door (2x3 Oak Planks -> 3 doors)
+    this.registerRecipe({
+      id: 'oak_door',
+      category: 'building',
+      width: 2, height: 3,
+      pattern: [
+        Block.OAK_PLANKS, Block.OAK_PLANKS,
+        Block.OAK_PLANKS, Block.OAK_PLANKS,
+        Block.OAK_PLANKS, Block.OAK_PLANKS
+      ],
+      output: { id: Block.OAK_DOOR_CLOSED, count: 3 }
+    });
   }
 
   public registerRecipe(recipe: Recipe | Omit<Recipe, 'id'> & { id?: string }) {

@@ -1584,6 +1584,46 @@ export class Game {
             this.world.currentDimension,
             auroraStrength
           );
+          const heldStack = this.inventory.getSelectedItem();
+          const heldId = heldStack ? heldStack.id : -1;
+          let hlInt = 0;
+          let hlCol = 0xffaa44;
+          let hlDist = 14.5;
+          if (heldId === Block.TORCH) {
+            hlInt = 1.15; hlCol = 0xffa844; hlDist = 14.5;
+          } else if (heldId === Block.LANTERN) {
+            hlInt = 1.24; hlCol = 0xffbe5c; hlDist = 15.5;
+          } else if (heldId === Block.CAMPFIRE) {
+            hlInt = 1.25; hlCol = 0xff9438; hlDist = 15.5;
+          } else if (heldId === Block.GLOWSTONE) {
+            hlInt = 1.18; hlCol = 0xffcc66; hlDist = 15.0;
+          } else if (heldId === Block.SEA_LANTERN) {
+            hlInt = 1.18; hlCol = 0xa2f2ff; hlDist = 15.0;
+          } else if (heldId === Block.REDSTONE_TORCH) {
+            hlInt = 0.85; hlCol = 0xff4433; hlDist = 10.5;
+          } else if (heldId === ItemId.LAVA_BUCKET) {
+            hlInt = 1.32; hlCol = 0xff6820; hlDist = 16.0;
+          } else if (heldId === Block.AMETHYST_CLUSTER) {
+            hlInt = 0.68; hlCol = 0xc78cff; hlDist = 9.0;
+          }
+          if (hlInt > 0) {
+            const pPos = this.player.position;
+            const fwdX = -Math.sin(this.player.yaw);
+            const fwdZ = -Math.cos(this.player.yaw);
+            const rgtX = -fwdZ;
+            const rgtZ = fwdX;
+            this.world.setHeldLight(
+              true,
+              pPos.x + fwdX * 0.45 + rgtX * 0.25,
+              pPos.y + Player.EYE_HEIGHT - 0.14,
+              pPos.z + fwdZ * 0.45 + rgtZ * 0.25,
+              hlInt,
+              hlCol,
+              hlDist
+            );
+          } else {
+            this.world.setHeldLight(false);
+          }
           this.world.updateAroundPlayer(this.player.position.x, this.player.position.z, dt);
           this.interaction.enchantingManager.update(dt, this.player.position, this.world);
           this.hud.update();
