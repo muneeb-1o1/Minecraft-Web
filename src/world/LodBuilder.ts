@@ -126,10 +126,11 @@ export function buildLodTileBuffers(
         ny = dy * invLen;
         nz = dz * invLen;
 
+        const snowJitter = (hash2D(wx, wz, 709) - 0.5) * 4.5;
         let base: readonly [number, number, number] = PALETTE.plains;
-        if (s.rawH >= 85 || (s.biome === BiomeType.SNOWY_TAIGA && s.rawH >= 52)) {
+        if (s.rawH >= 80 + snowJitter || (s.biome === BiomeType.SNOWY_TAIGA && s.rawH >= 52)) {
           base = PALETTE.snow;
-        } else if (s.rawH >= 74 || ny < 0.72) {
+        } else if (s.rawH >= 70 + snowJitter * 0.7 || ny < 0.72) {
           base = PALETTE.stone;
         } else if (s.rawH <= TerrainGenerator.SEA_LEVEL + 2 && generator.worldType !== 'flat') {
           base = PALETTE.sand;

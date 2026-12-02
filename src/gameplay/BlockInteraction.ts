@@ -581,6 +581,44 @@ export class BlockInteraction {
           return;
         }
 
+        // Shear Sheep with Shears -> drops 1-3 Wool & leaves naked sheared coat
+        if (hitMob && hitMob.type === MobType.SHEEP && heldItem && heldItem.id === ItemId.SHEARS && !hitMob.isSheared && !hitMob.isBaby) {
+          const woolCount = hitMob.shear();
+          if (woolCount > 0) {
+            this.player.triggerSwing();
+            this.spawnDroppedItem(
+              ItemId.WOOL,
+              woolCount,
+              this.dropPosScratch.set(hitMob.position.x, hitMob.position.y + 0.9, hitMob.position.z)
+            );
+            if (this.player.gameMode === 'survival' && heldItem.durability !== undefined) {
+              heldItem.durability -= 1;
+              if (heldItem.durability <= 0) {
+                this.inventory.setSlot(this.inventory.getSelectedSlot(), null);
+                this.sounds.playBreak();
+              }
+            }
+            return;
+          }
+        }
+
+        // Tame wild Wolf with Bone, or toggle sit/stand on tamed Wolf
+        if (hitMob && hitMob.type === MobType.WOLF) {
+          if (!hitMob.isTamed && heldItem && heldItem.id === ItemId.BONE) {
+            this.player.triggerSwing();
+            if (this.player.gameMode === 'survival') {
+              this.inventory.removeFromSlot(this.inventory.getSelectedSlot(), 1);
+            }
+            hitMob.tameWithBone();
+            return;
+          }
+          if (hitMob.isTamed && (!heldItem || !hitMob.isFavoredFood(heldItem.id))) {
+            this.player.triggerSwing();
+            hitMob.toggleSitting();
+            return;
+          }
+        }
+
         // Animal feeding & breeding with favored food
         if (hitMob && heldItem && hitMob.isFavoredFood(heldItem.id) && !hitMob.isBaby && hitMob.inLove <= 0) {
           this.sounds.playEat();

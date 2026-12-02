@@ -4,6 +4,7 @@ import { SoundManager } from '../audio/SoundManager';
 import { Mob, MobResourceCache, MobType } from './Mob';
 import { Block, BLOCK_DEFS } from '../world/BlockTypes';
 import { DayNightCycle } from '../gameplay/DayNightCycle';
+import { BiomeType } from '../world/TerrainGenerator';
 import { GhastFireball } from './GhastFireball';
 import { ArrowEntity } from './ArrowEntity';
 
@@ -223,13 +224,13 @@ export class MobManager {
     return false;
   }
 
-  // Spawn natural herds, spawn village villagers, and swimming fish
+  // Spawn natural herds, village villagers, bees/rabbits, and swimming fish
   public spawnNaturalHerds(playerPos: THREE.Vector3) {
-    // 1. Natural animal herd (2-3 cows/sheep/pigs)
-    const animalTypes = [MobType.COW, MobType.SHEEP, MobType.PIG];
+    // 1. Natural animal herd (2-3 cows/sheep/pigs/rabbits)
+    const animalTypes = [MobType.COW, MobType.SHEEP, MobType.PIG, MobType.RABBIT];
     const herdType = animalTypes[Math.floor(Math.random() * animalTypes.length)];
     const herdAngle = Math.random() * Math.PI * 2;
-    const herdDist = 28 + Math.random() * 8;
+    const herdDist = 24 + Math.random() * 10;
     const centerX = Math.floor(playerPos.x + Math.sin(herdAngle) * herdDist);
     const centerZ = Math.floor(playerPos.z + Math.cos(herdAngle) * herdDist);
 
@@ -239,9 +240,18 @@ export class MobManager {
       const offsetZ = centerZ + Math.floor((Math.random() - 0.5) * 5);
       const y = this.world.getSafeSpawnHeight(offsetX, offsetZ);
       const blockBelow = this.world.getBlock(offsetX, y - 1, offsetZ);
-      if (blockBelow === Block.GRASS) {
+      if (blockBelow === Block.GRASS || blockBelow === Block.MOSS_BLOCK) {
         this.spawnMob(herdType, offsetX + 0.5, y + 0.1, offsetZ + 0.5);
       }
+    }
+
+    // 1b. Pair of buzzing bees near Cherry Grove / wildflower meadows
+    const beeAngle = herdAngle + 1.4;
+    const bx = Math.floor(playerPos.x + Math.sin(beeAngle) * 18);
+    const bz = Math.floor(playerPos.z + Math.cos(beeAngle) * 18);
+    const by = this.world.getSafeSpawnHeight(bx, bz);
+    if (by >= 48) {
+      this.spawnMob(MobType.BEE, bx + 0.5, by + 1.3, bz + 0.5);
     }
 
     // 2. Spawn Villagers and an Iron Golem guardian in the guaranteed spawn village at chunk (1, 0)
@@ -565,11 +575,32 @@ export class MobManager {
         this.spawnMob(hostileType, x + 0.5, y + 0.1, z + 0.5);
       }
     } else {
-      // Day-time: passive grazing animal on grass (25% chance)
-      if (surfaceBlock === Block.GRASS && Math.random() < 0.25) {
-        const passives = [MobType.COW, MobType.PIG, MobType.SHEEP, MobType.CHICKEN];
-        const chosen = passives[Math.floor(Math.random() * passives.length)];
-        this.spawnMob(chosen, x + 0.5, y + 0.1, z + 0.5);
+      // Day-time: biome-native passive & neutral wildlife
+      const biome = this.world.generator.getBiome(x, z);
+      const validSurface =
+        surfaceBlock === Block.GRASS ||
+        surfaceBlock === Block.MOSS_BLOCK ||
+        surfaceBlock === Block.SNOW ||
+        surfaceBlock === Block.SAND;
+
+      if (validSurface && Math.random() < 0.30) {
+        let pool: MobType[];
+        if (biome === BiomeType.FOREST) {
+          pool = [MobType.WOLF, MobType.COW, MobType.SHEEP, MobType.RABBIT, MobType.BEE];
+        } else if (biome === BiomeType.SNOWY_TAIGA) {
+          pool = [MobType.WOLF, MobType.RABBIT, MobType.SHEEP];
+        } else if (biome === BiomeType.CHERRY_GROVE) {
+          pool = [MobType.BEE, MobType.RABBIT, MobType.SHEEP, MobType.CHICKEN];
+        } else if (biome === BiomeType.DESERT) {
+          pool = surfaceBlock === Block.SAND ? [MobType.RABBIT] : [];
+        } else {
+          pool = [MobType.COW, MobType.PIG, MobType.SHEEP, MobType.CHICKEN, MobType.RABBIT, MobType.BEE];
+        }
+        if (pool.length > 0) {
+          const chosen = pool[Math.floor(Math.random() * pool.length)];
+          const spawnY = chosen === MobType.BEE ? y + 1.3 : y + 0.1;
+          this.spawnMob(chosen, x + 0.5, spawnY, z + 0.5);
+        }
       }
     }
   }
@@ -577,7 +608,9 @@ export class MobManager {
   private isExposedToSky(x: number, y: number, z: number): boolean {
     const ix = Math.floor(x);
     const iz = Math.floor(z);
-    for (let checkY = Math.floor(y) + 2; checkY < 126; checkY++) {
+    const estH = Math.floor(this.world.getLoadedOrEstimatedHeight(ix, iz));
+    const maxScanY = Math.min(126, Math.max(Math.floor(y) + 18, estH + 14));
+    for (let checkY = Math.floor(y) + 2; checkY < maxScanY; checkY++) {
       const block = this.world.getBlock(ix, checkY, iz);
       if (block !== Block.AIR && BLOCK_DEFS[block]?.solid) {
         return false;
@@ -587,8 +620,12 @@ export class MobManager {
   }
 
   public trySpawnAquaticFish(playerPos: THREE.Vector3): boolean {
-    const currentFish = this.mobs.filter(m => m.isFish && m.isAlive).length;
-    if (currentFish >= 12) return false;
+    let currentAquatic = 0;
+    for (let i = 0; i < this.mobs.length; i++) {
+      const m = this.mobs[i];
+      if (m.isAquatic && m.isAlive) currentAquatic++;
+    }
+    if (currentAquatic >= 12) return false;
 
     // Scan loaded nearby chunks for water bodies within 28 blocks of player
     for (let attempts = 0; attempts < 14; attempts++) {
@@ -600,6 +637,11 @@ export class MobManager {
 
       for (let wy = 20; wy <= 48; wy++) {
         if (this.world.getBlock(wx, wy, wz) === Block.WATER) {
+          const isDeepWater = wy <= 44 && this.world.getBlock(wx, wy + 2, wz) === Block.WATER;
+          if (isDeepWater && Math.random() < 0.28) {
+            this.spawnMob(MobType.SQUID, wx + 0.5, wy + 0.4, wz + 0.5);
+            return true;
+          }
           const schoolType = Math.random() < 0.5 ? MobType.COD : MobType.SALMON;
           this.spawnMob(schoolType, wx + 0.5, wy + 0.4, wz + 0.5);
           if (Math.random() < 0.75) {

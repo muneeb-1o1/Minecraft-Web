@@ -1532,6 +1532,130 @@ export class SoundManager {
     osc.stop(now + 0.65);
   }
 
+  public playWolfBark() {
+    if (!this.tryAcquireVoice('wolfBark', 240)) return;
+    if (!this.hasWebAudio()) return;
+    const ctx = this.ensureContext();
+    const now = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'sawtooth';
+    osc.frequency.setValueAtTime(340 + Math.random() * 55, now);
+    osc.frequency.exponentialRampToValueAtTime(165, now + 0.14);
+
+    const filter = ctx.createBiquadFilter();
+    filter.type = 'lowpass';
+    filter.frequency.setValueAtTime(1100, now);
+
+    gain.gain.setValueAtTime(0.24, now);
+    gain.gain.exponentialRampToValueAtTime(0.01, now + 0.16);
+
+    osc.connect(filter);
+    filter.connect(gain);
+    gain.connect(this.sfxGain!);
+    osc.start(now);
+    osc.stop(now + 0.16);
+  }
+
+  public playWolfGrowl() {
+    if (!this.tryAcquireVoice('wolfGrowl', 400)) return;
+    if (!this.hasWebAudio()) return;
+    const ctx = this.ensureContext();
+    const now = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'sawtooth';
+    osc.frequency.setValueAtTime(92, now);
+    osc.frequency.linearRampToValueAtTime(78, now + 0.28);
+
+    const filter = ctx.createBiquadFilter();
+    filter.type = 'lowpass';
+    filter.frequency.setValueAtTime(360, now);
+
+    gain.gain.setValueAtTime(0.2, now);
+    gain.gain.exponentialRampToValueAtTime(0.01, now + 0.30);
+
+    osc.connect(filter);
+    filter.connect(gain);
+    gain.connect(this.sfxGain!);
+    osc.start(now);
+    osc.stop(now + 0.30);
+  }
+
+  public playRabbitHop() {
+    if (!this.tryAcquireVoice('rabbitHop', 220)) return;
+    if (!this.hasWebAudio()) return;
+    const ctx = this.ensureContext();
+    const now = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(520 + Math.random() * 80, now);
+    osc.frequency.exponentialRampToValueAtTime(840, now + 0.06);
+    gain.gain.setValueAtTime(0.09, now);
+    gain.gain.exponentialRampToValueAtTime(0.005, now + 0.07);
+    osc.connect(gain);
+    gain.connect(this.sfxGain!);
+    osc.start(now);
+    osc.stop(now + 0.07);
+  }
+
+  public playBeeBuzz() {
+    if (!this.tryAcquireVoice('beeBuzz', 550)) return;
+    if (!this.hasWebAudio()) return;
+    const ctx = this.ensureContext();
+    const now = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(215 + Math.random() * 18, now);
+    osc.frequency.linearRampToValueAtTime(232, now + 0.14);
+    osc.frequency.linearRampToValueAtTime(212, now + 0.28);
+    gain.gain.setValueAtTime(0.01, now);
+    gain.gain.linearRampToValueAtTime(0.075, now + 0.06);
+    gain.gain.exponentialRampToValueAtTime(0.005, now + 0.30);
+    osc.connect(gain);
+    gain.connect(this.sfxGain!);
+    osc.start(now);
+    osc.stop(now + 0.30);
+  }
+
+  public playSquidSplash() {
+    if (!this.tryAcquireVoice('squidSplash', 450)) return;
+    if (!this.hasWebAudio()) return;
+    const ctx = this.ensureContext();
+    const now = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(190, now);
+    osc.frequency.exponentialRampToValueAtTime(420, now + 0.12);
+    gain.gain.setValueAtTime(0.11, now);
+    gain.gain.exponentialRampToValueAtTime(0.005, now + 0.14);
+    osc.connect(gain);
+    gain.connect(this.sfxGain!);
+    osc.start(now);
+    osc.stop(now + 0.14);
+  }
+
+  public playShear() {
+    if (!this.tryAcquireVoice('shearSnip', 160)) return;
+    if (!this.hasWebAudio()) return;
+    const ctx = this.ensureContext();
+    const now = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'square';
+    osc.frequency.setValueAtTime(1450, now);
+    osc.frequency.exponentialRampToValueAtTime(420, now + 0.08);
+    gain.gain.setValueAtTime(0.16, now);
+    gain.gain.exponentialRampToValueAtTime(0.005, now + 0.09);
+    osc.connect(gain);
+    gain.connect(this.sfxGain!);
+    osc.start(now);
+    osc.stop(now + 0.09);
+  }
+
   public playZombieGroan() {
     if (!this.tryAcquireVoice('zombieGroan', 380)) return;
     if (!this.hasWebAudio()) return;

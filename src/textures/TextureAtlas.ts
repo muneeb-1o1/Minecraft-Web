@@ -3032,6 +3032,22 @@ export class TextureAtlas {
         return;
       }
 
+      if (itemId === ItemId.SHEARS) {
+        // Metallic crossed blades
+        for (let i = 7; i <= 12; i++) {
+          put(i, 14 - i, '#eef3f8');
+          put(i + 1, 15 - i, '#aab3bf');
+        }
+        rect(6, 7, 3, 3, '#c8d0da');
+        put(7, 8, '#5a616d');
+        // Red-iron finger handles
+        rect(3, 10, 3, 3, '#b82c2c');
+        put(4, 11, '#262b33');
+        rect(7, 11, 3, 3, '#b82c2c');
+        put(8, 12, '#262b33');
+        return;
+      }
+
       if (itemId === ItemId.FLINT) {
         rect(5, 4, 6, 8, '#2b303a');
         rect(6, 5, 4, 5, '#4c5463');

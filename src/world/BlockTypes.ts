@@ -194,7 +194,8 @@ export enum ItemId {
   WATER_BOTTLE = 193,
   AWKWARD_POTION = 194,
   SUGAR = 195,
-  DRAGON_EGG = 196
+  DRAGON_EGG = 196,
+  SHEARS = 197
 }
 
 export type SoundGroup = 'grass' | 'stone' | 'wood' | 'sand' | 'gravel' | 'glass';
@@ -1908,7 +1909,8 @@ export const ITEM_DEFS: Record<number, ItemDef> = {
   [ItemId.WATER_BOTTLE]: { id: ItemId.WATER_BOTTLE, name: 'Water Bottle', isBlock: false, maxStack: 1 },
   [ItemId.AWKWARD_POTION]: { id: ItemId.AWKWARD_POTION, name: 'Awkward Potion', isBlock: false, maxStack: 1 },
   [ItemId.SUGAR]: { id: ItemId.SUGAR, name: 'Sugar', isBlock: false, maxStack: 64 },
-  [ItemId.DRAGON_EGG]: { id: ItemId.DRAGON_EGG, name: 'Dragon Egg', isBlock: false, maxStack: 1 }
+  [ItemId.DRAGON_EGG]: { id: ItemId.DRAGON_EGG, name: 'Dragon Egg', isBlock: false, maxStack: 1 },
+  [ItemId.SHEARS]: { id: ItemId.SHEARS, name: 'Shears', isBlock: false, maxStack: 1, maxDurability: 238 }
 };
 
 const NON_PLACEABLE_CREATIVE_BLOCKS = new Set<number>([

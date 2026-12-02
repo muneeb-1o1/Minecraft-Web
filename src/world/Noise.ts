@@ -97,18 +97,28 @@ export class PerlinNoise {
 
     const xf = x - fx;
     const yf = y - fy;
+    const xf1 = xf - 1;
+    const yf1 = yf - 1;
 
-    const u = this.fade(xf);
-    const v = this.fade(yf);
+    const u = xf * xf * xf * (xf * (xf * 6 - 15) + 10);
+    const v = yf * yf * yf * (yf * (yf * 6 - 15) + 10);
 
-    const A = this.p[X] + Y;
-    const B = this.p[X + 1] + Y;
+    const p = this.p;
+    const A = p[X] + Y;
+    const B = p[X + 1] + Y;
 
-    return this.lerp(
-      v,
-      this.lerp(u, this.grad2D(this.p[A], xf, yf), this.grad2D(this.p[B], xf - 1, yf)),
-      this.lerp(u, this.grad2D(this.p[A + 1], xf, yf - 1), this.grad2D(this.p[B + 1], xf - 1, yf - 1))
-    );
+    const h00 = p[A] & 7;
+    const g00 = ((h00 & 1) === 0 ? (h00 < 4 ? xf : yf) : -(h00 < 4 ? xf : yf)) + ((h00 & 2) === 0 ? (h00 < 4 ? yf : xf) : -(h00 < 4 ? yf : xf));
+    const h10 = p[B] & 7;
+    const g10 = ((h10 & 1) === 0 ? (h10 < 4 ? xf1 : yf) : -(h10 < 4 ? xf1 : yf)) + ((h10 & 2) === 0 ? (h10 < 4 ? yf : xf1) : -(h10 < 4 ? yf : xf1));
+    const h01 = p[A + 1] & 7;
+    const g01 = ((h01 & 1) === 0 ? (h01 < 4 ? xf : yf1) : -(h01 < 4 ? xf : yf1)) + ((h01 & 2) === 0 ? (h01 < 4 ? yf1 : xf) : -(h01 < 4 ? yf1 : xf));
+    const h11 = p[B + 1] & 7;
+    const g11 = ((h11 & 1) === 0 ? (h11 < 4 ? xf1 : yf1) : -(h11 < 4 ? xf1 : yf1)) + ((h11 & 2) === 0 ? (h11 < 4 ? yf1 : xf1) : -(h11 < 4 ? yf1 : xf1));
+
+    const x0 = g00 + u * (g10 - g00);
+    const x1 = g01 + u * (g11 - g01);
+    return x0 + v * (x1 - x0);
   }
 
   public noise3D(x: number, y: number, z: number): number {
@@ -122,31 +132,30 @@ export class PerlinNoise {
     const xf = x - fx;
     const yf = y - fy;
     const zf = z - fz;
+    const xf1 = xf - 1;
+    const yf1 = yf - 1;
+    const zf1 = zf - 1;
 
-    const u = this.fade(xf);
-    const v = this.fade(yf);
-    const w = this.fade(zf);
+    const u = xf * xf * xf * (xf * (xf * 6 - 15) + 10);
+    const v = yf * yf * yf * (yf * (yf * 6 - 15) + 10);
+    const w = zf * zf * zf * (zf * (zf * 6 - 15) + 10);
 
-    const A = this.p[X] + Y;
-    const AA = this.p[A] + Z;
-    const AB = this.p[A + 1] + Z;
-    const B = this.p[X + 1] + Y;
-    const BA = this.p[B] + Z;
-    const BB = this.p[B + 1] + Z;
+    const p = this.p;
+    const A = p[X] + Y;
+    const AA = p[A] + Z;
+    const AB = p[A + 1] + Z;
+    const B = p[X + 1] + Y;
+    const BA = p[B] + Z;
+    const BB = p[B + 1] + Z;
 
-    return this.lerp(
-      w,
-      this.lerp(
-        v,
-        this.lerp(u, this.grad3D(this.p[AA], xf, yf, zf), this.grad3D(this.p[BA], xf - 1, yf, zf)),
-        this.lerp(u, this.grad3D(this.p[AB], xf, yf - 1, zf), this.grad3D(this.p[BB], xf - 1, yf - 1, zf))
-      ),
-      this.lerp(
-        v,
-        this.lerp(u, this.grad3D(this.p[AA + 1], xf, yf, zf - 1), this.grad3D(this.p[BA + 1], xf - 1, yf, zf - 1)),
-        this.lerp(u, this.grad3D(this.p[AB + 1], xf, yf - 1, zf - 1), this.grad3D(this.p[BB + 1], xf - 1, yf - 1, zf - 1))
-      )
-    );
+    const x00 = this.grad3D(p[AA], xf, yf, zf) + u * (this.grad3D(p[BA], xf1, yf, zf) - this.grad3D(p[AA], xf, yf, zf));
+    const x10 = this.grad3D(p[AB], xf, yf1, zf) + u * (this.grad3D(p[BB], xf1, yf1, zf) - this.grad3D(p[AB], xf, yf1, zf));
+    const x01 = this.grad3D(p[AA + 1], xf, yf, zf1) + u * (this.grad3D(p[BA + 1], xf1, yf, zf1) - this.grad3D(p[AA + 1], xf, yf, zf1));
+    const x11 = this.grad3D(p[AB + 1], xf, yf1, zf1) + u * (this.grad3D(p[BB + 1], xf1, yf1, zf1) - this.grad3D(p[AB + 1], xf, yf1, zf1));
+
+    const y0 = x00 + v * (x10 - x00);
+    const y1 = x01 + v * (x11 - x01);
+    return y0 + w * (y1 - y0);
   }
 
   // Fractal Brownian Motion for rich multi-scale landscapes
