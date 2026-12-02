@@ -167,9 +167,10 @@ export class DistantLodManager {
             gl_FragColor.rgb += linearToOutputTexel(vec4(uSunColor * sunGlint * 0.68, 1.0)).rgb;
             gl_FragColor.rgb += linearToOutputTexel(vec4(vec3(0.76, 0.88, 1.0) * moonGlint * 0.36, 1.0)).rgb;
           } else {
-            // Crisp quantized micro-voxel foliage/soil variation + geological rock cliff strata
+            // Crisp quantized micro-voxel foliage/soil variation + geological rock cliff strata + distant woodland canopy relief
             vec2 microCell = floor(vLodWorldPos.xz * 0.5);
             float voxelGrain = (lodHash21(microCell) - 0.5) * 0.11;
+            float canopySpeckle = (lodNoise2(vLodWorldPos.xz * 0.16) - 0.5) * 0.085 * smoothstep(0.55, 0.90, wNorm.y);
             float slopeFactor = smoothstep(0.50, 0.88, 1.0 - max(wNorm.y, 0.0));
             float strata = sin(vLodWorldPos.y * 0.85 + lodNoise2(vLodWorldPos.xz * 0.08) * 3.6);
             float rockCrevice = strata * 0.085 * slopeFactor;
@@ -177,7 +178,7 @@ export class DistantLodManager {
 
             // Fade micro grain smoothly beyond 320m to prevent moire
             float detailFade = 1.0 - smoothstep(140.0, 360.0, lodCamDist);
-            gl_FragColor.rgb *= ridgeAO + (voxelGrain + rockCrevice) * detailFade;
+            gl_FragColor.rgb *= ridgeAO + (voxelGrain + canopySpeckle + rockCrevice) * detailFade;
           }
 
           float skyElev = pow(1.0 - clamp(max(lodViewDir.y, 0.0), 0.0, 1.0), 2.5);
@@ -285,7 +286,7 @@ export class DistantLodManager {
     }
 
     this.group.visible = true;
-    this.uniforms.uLodInnerRadius.value = Math.max(16.0, (detailRadiusChunks - 1.5) * 16.0);
+    this.uniforms.uLodInnerRadius.value = Math.max(12.0, (detailRadiusChunks - 0.55) * 16.0);
     this.uniforms.uLodOuterRadius.value = Math.max(
       this.uniforms.uLodInnerRadius.value + 32.0,
       this.lodRadiusChunks * 16.0

@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { World } from '../world/World';
-import { BLOCK_DEFS, Block } from '../world/BlockTypes';
+import { BLOCK_DEFS, Block, resolveStairHighSide, resolveDoorAlignedX } from '../world/BlockTypes';
 
 export interface AABBCollisionResult {
   resolvedVel: THREE.Vector3;
@@ -334,12 +334,40 @@ export class AABB {
       for (let y = minY; y <= maxY; y++) {
         for (let z = minZ; z <= maxZ; z++) {
           const block = world.getBlock(x, y, z);
-          if (block !== Block.AIR && block !== Block.WATER && block !== Block.LAVA && BLOCK_DEFS[block]?.solid) {
-            if (count >= pool.length) {
-              pool.push(new AABB());
+          const def = BLOCK_DEFS[block];
+          if (block !== Block.AIR && block !== Block.WATER && block !== Block.LAVA && def?.solid) {
+            const shape = def.renderShape ?? 'cube';
+            const pushBoxCollider = (bx0: number, by0: number, bz0: number, bx1: number, by1: number, bz1: number) => {
+              if (count >= pool.length) pool.push(new AABB());
+              pool[count].set(bx0, by0, bz0, bx1, by1, bz1);
+              count++;
+            };
+            if (shape === 'slab') {
+              pushBoxCollider(x, y, z, x + 1, y + 0.5, z + 1);
+            } else if (shape === 'stair') {
+              pushBoxCollider(x, y, z, x + 1, y + 0.5, z + 1);
+              const highSide = resolveStairHighSide(
+                world.getBlock(x + 1, y, z),
+                world.getBlock(x - 1, y, z),
+                world.getBlock(x, y, z + 1),
+                world.getBlock(x, y, z - 1)
+              );
+              if (highSide === 0) pushBoxCollider(x + 0.5, y + 0.5, z, x + 1, y + 1, z + 1);
+              else if (highSide === 1) pushBoxCollider(x, y + 0.5, z, x + 0.5, y + 1, z + 1);
+              else if (highSide === 2) pushBoxCollider(x, y + 0.5, z + 0.5, x + 1, y + 1, z + 1);
+              else pushBoxCollider(x, y + 0.5, z, x + 1, y + 1, z + 0.5);
+            } else if (shape === 'door') {
+              const alignedX = resolveDoorAlignedX(
+                world.getBlock(x + 1, y, z),
+                world.getBlock(x - 1, y, z),
+                world.getBlock(x, y, z + 1),
+                world.getBlock(x, y, z - 1)
+              );
+              if (alignedX) pushBoxCollider(x, y, z + 0.41, x + 1, y + 1, z + 0.59);
+              else pushBoxCollider(x + 0.41, y, z, x + 0.59, y + 1, z + 1);
+            } else {
+              pushBoxCollider(x, y, z, x + 1, y + 1, z + 1);
             }
-            pool[count].set(x, y, z, x + 1, y + 1, z + 1);
-            count++;
           }
         }
       }

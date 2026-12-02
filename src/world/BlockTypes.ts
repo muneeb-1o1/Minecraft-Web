@@ -95,7 +95,14 @@ export enum Block {
   COPPER_ORE = 93,
   COPPER_BLOCK = 94,
   PACKED_ICE = 95,
-  BASALT = 96
+  BASALT = 96,
+  OAK_SLAB = 198,
+  COBBLESTONE_SLAB = 199,
+  SPRUCE_SLAB = 200,
+  OAK_STAIRS = 201,
+  COBBLESTONE_STAIRS = 202,
+  OAK_DOOR_CLOSED = 203,
+  OAK_DOOR_OPEN = 204
 }
 
 export enum ItemId {
@@ -208,6 +215,9 @@ export type BlockRenderShape =
   | 'lantern'
   | 'fence'
   | 'campfire'
+  | 'slab'
+  | 'stair'
+  | 'door'
   | 'liquid';
 
 export type EnchantmentType =
@@ -376,7 +386,8 @@ export const TextureIndex = {
   COPPER_BLOCK: 113,
   PACKED_ICE: 114,
   BASALT_SIDE: 115,
-  BASALT_TOP: 116
+  BASALT_TOP: 116,
+  OAK_DOOR: 117
 };
 
 export const BLOCK_DEFS: Record<number, BlockDef> = {
@@ -1810,6 +1821,95 @@ export const BLOCK_DEFS: Record<number, BlockDef> = {
       TextureIndex.BASALT_SIDE,
       TextureIndex.BASALT_SIDE
     ]
+  },
+  [Block.OAK_SLAB]: {
+    id: Block.OAK_SLAB,
+    name: 'Oak Slab',
+    solid: true,
+    transparent: true,
+    hardness: 2.0,
+    dropId: Block.OAK_SLAB,
+    soundType: 'wood',
+    renderShape: 'slab',
+    roughness: 0.78,
+    flammable: true,
+    textures: [TextureIndex.OAK_PLANKS, TextureIndex.OAK_PLANKS, TextureIndex.OAK_PLANKS, TextureIndex.OAK_PLANKS, TextureIndex.OAK_PLANKS, TextureIndex.OAK_PLANKS]
+  },
+  [Block.COBBLESTONE_SLAB]: {
+    id: Block.COBBLESTONE_SLAB,
+    name: 'Cobblestone Slab',
+    solid: true,
+    transparent: true,
+    hardness: 2.0,
+    dropId: Block.COBBLESTONE_SLAB,
+    soundType: 'stone',
+    renderShape: 'slab',
+    roughness: 0.85,
+    textures: [TextureIndex.COBBLESTONE, TextureIndex.COBBLESTONE, TextureIndex.COBBLESTONE, TextureIndex.COBBLESTONE, TextureIndex.COBBLESTONE, TextureIndex.COBBLESTONE]
+  },
+  [Block.SPRUCE_SLAB]: {
+    id: Block.SPRUCE_SLAB,
+    name: 'Spruce Slab',
+    solid: true,
+    transparent: true,
+    hardness: 2.0,
+    dropId: Block.SPRUCE_SLAB,
+    soundType: 'wood',
+    renderShape: 'slab',
+    roughness: 0.78,
+    flammable: true,
+    textures: [TextureIndex.SPRUCE_PLANKS, TextureIndex.SPRUCE_PLANKS, TextureIndex.SPRUCE_PLANKS, TextureIndex.SPRUCE_PLANKS, TextureIndex.SPRUCE_PLANKS, TextureIndex.SPRUCE_PLANKS]
+  },
+  [Block.OAK_STAIRS]: {
+    id: Block.OAK_STAIRS,
+    name: 'Oak Stairs',
+    solid: true,
+    transparent: true,
+    hardness: 2.0,
+    dropId: Block.OAK_STAIRS,
+    soundType: 'wood',
+    renderShape: 'stair',
+    roughness: 0.78,
+    flammable: true,
+    textures: [TextureIndex.OAK_PLANKS, TextureIndex.OAK_PLANKS, TextureIndex.OAK_PLANKS, TextureIndex.OAK_PLANKS, TextureIndex.OAK_PLANKS, TextureIndex.OAK_PLANKS]
+  },
+  [Block.COBBLESTONE_STAIRS]: {
+    id: Block.COBBLESTONE_STAIRS,
+    name: 'Cobblestone Stairs',
+    solid: true,
+    transparent: true,
+    hardness: 2.0,
+    dropId: Block.COBBLESTONE_STAIRS,
+    soundType: 'stone',
+    renderShape: 'stair',
+    roughness: 0.85,
+    textures: [TextureIndex.COBBLESTONE, TextureIndex.COBBLESTONE, TextureIndex.COBBLESTONE, TextureIndex.COBBLESTONE, TextureIndex.COBBLESTONE, TextureIndex.COBBLESTONE]
+  },
+  [Block.OAK_DOOR_CLOSED]: {
+    id: Block.OAK_DOOR_CLOSED,
+    name: 'Oak Door',
+    solid: true,
+    transparent: true,
+    hardness: 2.5,
+    dropId: Block.OAK_DOOR_CLOSED,
+    soundType: 'wood',
+    renderShape: 'door',
+    roughness: 0.76,
+    flammable: true,
+    textures: [TextureIndex.OAK_DOOR, TextureIndex.OAK_DOOR, TextureIndex.OAK_PLANKS, TextureIndex.OAK_PLANKS, TextureIndex.OAK_DOOR, TextureIndex.OAK_DOOR]
+  },
+  [Block.OAK_DOOR_OPEN]: {
+    id: Block.OAK_DOOR_OPEN,
+    name: 'Oak Door (Open)',
+    solid: false,
+    transparent: true,
+    hardness: 2.5,
+    dropId: Block.OAK_DOOR_CLOSED,
+    soundType: 'wood',
+    renderShape: 'door',
+    roughness: 0.76,
+    flammable: true,
+    textures: [TextureIndex.OAK_DOOR, TextureIndex.OAK_DOOR, TextureIndex.OAK_PLANKS, TextureIndex.OAK_PLANKS, TextureIndex.OAK_DOOR, TextureIndex.OAK_DOOR]
   }
 };
 
@@ -1918,8 +2018,36 @@ const NON_PLACEABLE_CREATIVE_BLOCKS = new Set<number>([
   Block.WATER,
   Block.LAVA,
   Block.PORTAL,
-  Block.END_PORTAL
+  Block.END_PORTAL,
+  Block.OAK_DOOR_OPEN
 ]);
+
+export type StairHighSide = 0 | 1 | 2 | 3; // 0: +X, 1: -X, 2: +Z, 3: -Z
+
+export function isShapeAnchorBlock(b: number): boolean {
+  if (b === Block.AIR || b === Block.WATER || b === Block.LAVA) return false;
+  const def = BLOCK_DEFS[b];
+  return Boolean(def && def.solid && (!def.transparent || def.renderShape === 'stair'));
+}
+
+export function resolveStairHighSide(px: number, nx: number, pz: number, nz: number): StairHighSide {
+  if (isShapeAnchorBlock(px) && !isShapeAnchorBlock(nx)) return 0;
+  if (isShapeAnchorBlock(nx) && !isShapeAnchorBlock(px)) return 1;
+  if (isShapeAnchorBlock(pz) && !isShapeAnchorBlock(nz)) return 2;
+  if (isShapeAnchorBlock(nz) && !isShapeAnchorBlock(pz)) return 3;
+  if (isShapeAnchorBlock(px)) return 0;
+  if (isShapeAnchorBlock(nx)) return 1;
+  if (isShapeAnchorBlock(pz)) return 2;
+  if (isShapeAnchorBlock(nz)) return 3;
+  return 2;
+}
+
+export function resolveDoorAlignedX(px: number, nx: number, pz: number, nz: number): boolean {
+  const anchorX = isShapeAnchorBlock(px) || isShapeAnchorBlock(nx);
+  const anchorZ = isShapeAnchorBlock(pz) || isShapeAnchorBlock(nz);
+  if (anchorZ && !anchorX) return false;
+  return true;
+}
 
 export function getAllCreativeItems(): number[] {
   const items: number[] = [];

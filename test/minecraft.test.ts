@@ -4211,3 +4211,90 @@ test('World Naturalism: smoothstep biome heights avoid artificial shear cliffs a
   const midDir = dn.getSunDirection();
   assert.ok(midDir.y < -0.85, `Midnight sun elevation should update immediately after setTime(18000), got ${midDir.y}`);
 });
+
+// 105. Held Dynamic Light & Seamless Horizon LOD Convergence
+test('Held Torchlight & Horizon Seam: setHeldLight lights slot 0 without shader visible toggling and tracks mounted chunk rings', () => {
+  const scene = new THREE.Scene();
+  const world = new World(scene, new TextureAtlas(), 2026, 'default');
+  try {
+    world.renderDistance = 6;
+    world.setGraphicsPreset('high');
+    world.setHeldLight(true, 4.5, 65.5, 4.5, 1.15, 0xffa844, 14.5);
+    assert.equal(world.getHeldLightIntensity(), 1.15);
+
+    world.updateAroundPlayer(4.5, 4.5, 0.05);
+    const activeLights = scene.children.filter((c): c is THREE.PointLight => c instanceof THREE.PointLight);
+    assert.ok(activeLights.length > 0 && activeLights[0].intensity > 0.8, 'Slot 0 must emit held torch intensity');
+    assert.ok(activeLights.every((l) => l.visible === true), 'All dynamic PointLights must remain visible=true to prevent shader recompiles');
+
+    // Empty unmounted chunks should converge uLodInnerRadius right up to streaming boundary (~2.5 chunks -> <= 40m)
+    assert.ok(world.lodManager.uniforms.uLodInnerRadius.value <= 40, `Expected tight LOD inner radius around streaming spawn, got ${world.lodManager.uniforms.uLodInnerRadius.value}`);
+
+    world.setHeldLight(false);
+    world.updateAroundPlayer(4.5, 4.5, 0.05);
+    assert.equal(world.getHeldLightIntensity(), 0);
+    assert.ok(activeLights.every((l) => l.visible === true));
+  } finally {
+    world.dispose();
+  }
+});
+
+// 106. Essential Building Shapes: Slabs, Stairs & Interactive Doors
+test('Shaped Building Blocks: crafts Slabs/Stairs/Doors, builds partial meshes, collides at half-height, and toggles Doors cleanly', () => {
+  const crafter = new CraftingManager();
+  const slabOut = crafter.evaluate([
+    { id: Block.OAK_PLANKS, count: 1 },
+    { id: Block.OAK_PLANKS, count: 1 },
+    { id: Block.OAK_PLANKS, count: 1 },
+    null, null, null, null, null, null
+  ], 3);
+  assert.equal(slabOut?.id, Block.OAK_SLAB);
+  assert.equal(slabOut?.count, 6);
+
+  const stairsOut = crafter.evaluate([
+    { id: Block.COBBLESTONE, count: 1 }, null, null,
+    { id: Block.COBBLESTONE, count: 1 }, { id: Block.COBBLESTONE, count: 1 }, null,
+    { id: Block.COBBLESTONE, count: 1 }, { id: Block.COBBLESTONE, count: 1 }, { id: Block.COBBLESTONE, count: 1 }
+  ], 3);
+  assert.equal(stairsOut?.id, Block.COBBLESTONE_STAIRS);
+  assert.equal(stairsOut?.count, 4);
+
+  const doorOut = crafter.evaluate([
+    { id: Block.OAK_PLANKS, count: 1 }, { id: Block.OAK_PLANKS, count: 1 }, null,
+    { id: Block.OAK_PLANKS, count: 1 }, { id: Block.OAK_PLANKS, count: 1 }, null,
+    { id: Block.OAK_PLANKS, count: 1 }, { id: Block.OAK_PLANKS, count: 1 }, null
+  ], 3);
+  assert.equal(doorOut?.id, Block.OAK_DOOR_CLOSED);
+  assert.equal(doorOut?.count, 3);
+
+  const scene = new THREE.Scene();
+  const world = new World(scene, new TextureAtlas(), 2026, 'flat');
+  try {
+    world.setBlock(4, 5, 4, Block.OAK_SLAB);
+    world.setBlock(6, 5, 4, Block.OAK_STAIRS);
+    world.setBlock(8, 5, 4, Block.OAK_DOOR_CLOSED);
+    world.setBlock(10, 5, 4, Block.OAK_DOOR_OPEN);
+
+    const chunk = world.getChunk(0, 0)!;
+    const meshed = meshChunkData(0, 0, chunk.data, chunk.light, chunk.biomes);
+    assert.ok(meshed.solid && meshed.solid.positions.length > 0, 'Slabs and stairs must emit solid geometry');
+    assert.ok(meshed.cutout && meshed.cutout.positions.length > 0, 'Doors must emit cutout window/panel geometry');
+
+    // Half-slab collision supports standing cleanly at y = 5.5
+    const box = new AABB(new THREE.Vector3(4.2, 5.52, 4.2), new THREE.Vector3(4.8, 7.32, 4.8));
+    const dropRes = AABB.moveAndCollide(box, new THREE.Vector3(0, -0.2, 0), world, false, false, 0);
+    assert.ok(dropRes.onGround, 'Player lands cleanly on top of half-height Oak Slab');
+    assert.ok(Math.abs(box.min.y - 5.5) < 1e-4, `Expected standing Y=5.5 on slab, saw ${box.min.y}`);
+
+    // Closed door blocks movement along Z, while open door lets player walk straight through
+    const closedDoorBox = new AABB(new THREE.Vector3(8.2, 5.05, 3.6), new THREE.Vector3(8.8, 6.85, 4.2));
+    const blockedRes = AABB.moveAndCollide(closedDoorBox, new THREE.Vector3(0, 0, 0.5), world, false, true, 0);
+    assert.ok(blockedRes.hitWall, 'Closed Oak Door must block player AABB movement');
+
+    const openDoorBox = new AABB(new THREE.Vector3(10.2, 5.05, 3.6), new THREE.Vector3(10.8, 6.85, 4.2));
+    const passRes = AABB.moveAndCollide(openDoorBox, new THREE.Vector3(0, 0, 0.5), world, false, true, 0);
+    assert.ok(!passRes.hitWall && Math.abs(passRes.resolvedVel.z - 0.5) < 1e-4, 'Open Oak Door must allow unobstructed passage');
+  } finally {
+    world.dispose();
+  }
+});

@@ -2322,10 +2322,11 @@ export class World {
 
     this.lastLodCenterX = playerX;
     this.lastLodCenterZ = playerZ;
+    const effectiveLodDetailRadius = this.getContinuousMountedRadiusChunks(centerCX, centerCZ);
     this.lodManager.updateAroundPlayer(
       playerX,
       playerZ,
-      this.renderDistance,
+      effectiveLodDetailRadius,
       this.generator,
       this.currentDimension,
       dt,
@@ -2333,6 +2334,36 @@ export class World {
     );
 
     this.updateDynamicTorchLights(playerX, playerZ, dt);
+  }
+
+  private getContinuousMountedRadiusChunks(centerCX: number, centerCZ: number): number {
+    if (this.chunks.size === 0) {
+      return Math.min(this.renderDistance, 2.5);
+    }
+    let mountedRing = 0;
+    let anyMounted = false;
+    const maxR = Math.ceil(this.renderDistance);
+    for (let d = 1; d <= maxR; d++) {
+      const rSq = d * d + 1;
+      let complete = true;
+      for (let dx = -d; dx <= d && complete; dx++) {
+        for (let dz = -d; dz <= d; dz++) {
+          if (dx * dx + dz * dz > rSq) continue;
+          const c = this.chunks.get(this.getChunkKey(centerCX + dx, centerCZ + dz));
+          if (!c || !c.hasMountedMesh()) {
+            complete = false;
+            break;
+          }
+          anyMounted = true;
+        }
+      }
+      if (!complete) break;
+      mountedRing = d;
+    }
+    if (!anyMounted) {
+      return Math.min(this.renderDistance, 2.5);
+    }
+    return Math.max(1.5, Math.min(this.renderDistance, mountedRing));
   }
 
   private dispatchLodTileWorker(tx: number, tz: number): boolean {
@@ -2437,49 +2468,76 @@ export class World {
 
   private dynamicTorchLights: THREE.PointLight[] = [];
   private torchLightUpdateTimer: number = 0;
+  private heldLightActive: boolean = false;
+  private heldLightPos = new THREE.Vector3();
+  private heldLightColor: number = 0xffaa44;
+  private heldLightIntensity: number = 0;
+  private heldLightDistance: number = 14;
+
+  public setHeldLight(
+    active: boolean,
+    x: number = 0,
+    y: number = 0,
+    z: number = 0,
+    intensity: number = 0,
+    colorHex: number = 0xffaa44,
+    distance: number = 14
+  ) {
+    this.heldLightActive = active && intensity > 0.01;
+    this.heldLightPos.set(x, y, z);
+    this.heldLightIntensity = intensity;
+    this.heldLightColor = colorHex;
+    this.heldLightDistance = distance;
+  }
+
+  public getHeldLightIntensity(): number {
+    return this.heldLightActive && this.dynamicTorchLights.length > 0 ? this.heldLightIntensity : 0;
+  }
 
   private updateDynamicTorchLights(playerX: number, playerZ: number, dt: number) {
-    this.torchLightUpdateTimer -= dt;
-    if (this.torchLightUpdateTimer > 0) return;
-    this.torchLightUpdateTimer = 0.25;
-
     this.initDynamicTorchLights();
+    if (this.dynamicTorchLights.length === 0) return;
 
-    const centerCX = Math.floor(playerX) >> 4;
-    const centerCZ = Math.floor(playerZ) >> 4;
-    const maxRadiusSq = 15 * 15;
+    this.torchLightUpdateTimer -= dt;
+    if (this.torchLightUpdateTimer <= 0) {
+      this.torchLightUpdateTimer = 0.25;
 
-    for (let k = 0; k < this.nearestTorchesScratch.length; k++) {
-      this.nearestTorchesScratch[k].distSq = Infinity;
-    }
+      const centerCX = Math.floor(playerX) >> 4;
+      const centerCZ = Math.floor(playerZ) >> 4;
+      const maxRadiusSq = 15 * 15;
 
-    for (let dx = -1; dx <= 1; dx++) {
-      for (let dz = -1; dz <= 1; dz++) {
-        const chunk = this.getChunk(centerCX + dx, centerCZ + dz);
-        if (!chunk || !chunk.torchPositions) continue;
-        for (const pos of chunk.torchPositions) {
-          const ddx = pos.x - playerX;
-          const ddz = pos.z - playerZ;
-          const dSq = ddx * ddx + ddz * ddz;
-          if (dSq >= maxRadiusSq) continue;
+      for (let k = 0; k < this.nearestTorchesScratch.length; k++) {
+        this.nearestTorchesScratch[k].distSq = Infinity;
+      }
 
-          // Insert into sorted 4-slot nearestTorchesScratch (zero allocations)
-          for (let s = 0; s < this.nearestTorchesScratch.length; s++) {
-            if (dSq < this.nearestTorchesScratch[s].distSq) {
-              for (let j = this.nearestTorchesScratch.length - 1; j > s; j--) {
-                const dst = this.nearestTorchesScratch[j];
-                const src = this.nearestTorchesScratch[j - 1];
-                dst.x = src.x;
-                dst.y = src.y;
-                dst.z = src.z;
-                dst.distSq = src.distSq;
+      for (let dx = -1; dx <= 1; dx++) {
+        for (let dz = -1; dz <= 1; dz++) {
+          const chunk = this.getChunk(centerCX + dx, centerCZ + dz);
+          if (!chunk || !chunk.torchPositions) continue;
+          for (const pos of chunk.torchPositions) {
+            const ddx = pos.x - playerX;
+            const ddz = pos.z - playerZ;
+            const dSq = ddx * ddx + ddz * ddz;
+            if (dSq >= maxRadiusSq) continue;
+
+            // Insert into sorted 4-slot nearestTorchesScratch (zero allocations)
+            for (let s = 0; s < this.nearestTorchesScratch.length; s++) {
+              if (dSq < this.nearestTorchesScratch[s].distSq) {
+                for (let j = this.nearestTorchesScratch.length - 1; j > s; j--) {
+                  const dst = this.nearestTorchesScratch[j];
+                  const src = this.nearestTorchesScratch[j - 1];
+                  dst.x = src.x;
+                  dst.y = src.y;
+                  dst.z = src.z;
+                  dst.distSq = src.distSq;
+                }
+                const target = this.nearestTorchesScratch[s];
+                target.x = pos.x;
+                target.y = pos.y;
+                target.z = pos.z;
+                target.distSq = dSq;
+                break;
               }
-              const target = this.nearestTorchesScratch[s];
-              target.x = pos.x;
-              target.y = pos.y;
-              target.z = pos.z;
-              target.distSq = dSq;
-              break;
             }
           }
         }
@@ -2487,11 +2545,28 @@ export class World {
     }
 
     const t = this.terrainUniforms.uTime.value;
-    for (let i = 0; i < this.dynamicTorchLights.length; i++) {
+    const maxRadiusSq = 15 * 15;
+    let torchOffset = 0;
+    let startSlot = 0;
+
+    if (this.heldLightActive) {
+      const heldLight = this.dynamicTorchLights[0];
+      heldLight.position.copy(this.heldLightPos);
+      heldLight.color.setHex(this.heldLightColor);
+      heldLight.distance = this.heldLightDistance;
+      const heldFlicker = 0.94 + 0.06 * Math.sin(t * 10.8);
+      heldLight.intensity = this.heldLightIntensity * heldFlicker;
+      startSlot = 1;
+      torchOffset = 0;
+    }
+
+    for (let i = startSlot; i < this.dynamicTorchLights.length; i++) {
       const light = this.dynamicTorchLights[i];
-      const slot = this.nearestTorchesScratch[i];
+      const slot = this.nearestTorchesScratch[torchOffset++];
       if (slot && slot.distSq < maxRadiusSq) {
         light.position.set(slot.x, slot.y, slot.z);
+        light.color.setHex(0xffaa44);
+        light.distance = 12;
         const flicker = 0.92 + 0.08 * Math.sin(t * 9.5 + i * 2.1 + slot.x * 1.7 + slot.z * 1.3);
         const distFade = 1.0 - Math.min(0.32, Math.sqrt(slot.distSq) / 48.0);
         light.intensity = 0.98 * flicker * distFade;

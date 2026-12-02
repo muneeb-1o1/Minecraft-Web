@@ -2560,6 +2560,54 @@ export class TextureAtlas {
         }
       }
     });
+
+    // --- 117: OAK_DOOR ---
+    this.drawTile(TextureIndex.OAK_DOOR, (ctx, x, y) => {
+      this.fillTileRoughness(TextureIndex.OAK_DOOR, 0.75);
+      for (let py = 0; py < T; py++) {
+        for (let px = 0; px < T; px++) {
+          const isOuterFrame = px < 3 || px >= T - 3 || py < 3 || py >= T - 3;
+          const isMidRail = py >= 15 && py <= 17;
+          const isWindowCutout = py >= 5 && py <= 12 && px >= 6 && px <= T - 7;
+          const isMullion = isWindowCutout && (px === 15 || px === 16 || py === 8 || py === 9);
+          const isBottomPanel = py >= 20 && py <= T - 5 && px >= 6 && px <= T - 7;
+          const isHandle = py >= 15 && py <= 18 && px >= T - 7 && px <= T - 5;
+
+          if (isWindowCutout && !isMullion) {
+            ctx.fillStyle = 'rgba(182, 224, 240, 0.28)';
+            ctx.fillRect(x + px, y + py, 1, 1);
+            this.setTileHeight(TextureIndex.OAK_DOOR, px, py, 0.25);
+            this.setTileRoughness(TextureIndex.OAK_DOOR, px, py, 0.14);
+            continue;
+          }
+
+          let col = '#b3834e';
+          let h = 0.56;
+          let rough = 0.76;
+          let metal = 0.0;
+          if (isHandle) {
+            col = '#383b42';
+            h = 0.85;
+            rough = 0.25;
+            metal = 0.90;
+          } else if (isOuterFrame || isMidRail || isMullion) {
+            col = (px + py) % 5 === 0 ? '#76502b' : '#855a30';
+            h = 0.72;
+          } else if (isBottomPanel) {
+            col = py % 4 === 0 ? '#916637' : '#9c6e3b';
+            h = 0.44;
+          } else if (px % 5 === 0 || py % 8 === 0) {
+            col = '#9f703c';
+            h = 0.52;
+          }
+          ctx.fillStyle = col;
+          ctx.fillRect(x + px, y + py, 1, 1);
+          this.setTileHeight(TextureIndex.OAK_DOOR, px, py, h);
+          this.setTileRoughness(TextureIndex.OAK_DOOR, px, py, rough);
+          if (metal > 0) this.setTileMetalness(TextureIndex.OAK_DOOR, px, py, metal);
+        }
+      }
+    });
   }
 
   private buildNormalRoughnessEmissiveMaps() {
@@ -2767,13 +2815,14 @@ export class TextureAtlas {
       return;
     }
 
-    // Flat/cross/torch/lantern sprites render crisp front-on so silhouettes stay super readable
+    // Flat/cross/torch/lantern/door sprites render crisp front-on so silhouettes stay super readable
     const shape = def.renderShape ?? 'cube';
     if (
       shape === 'cross' ||
       shape === 'flat' ||
       shape === 'torch' ||
-      shape === 'lantern'
+      shape === 'lantern' ||
+      shape === 'door'
     ) {
       const idx = blockId === Block.END_PORTAL_FRAME_FILLED ? TextureIndex.END_PORTAL_FRAME_FILLED_TOP : def.textures[0];
       this.drawTileToRect(ctx, idx, 0, 0, 32, 32);
@@ -2835,6 +2884,14 @@ export class TextureAtlas {
         }
       }
     };
+
+    if (shape === 'slab') {
+      // Half-height lower isometric slab prism
+      paintQuad(topData, [16, 9], [29, 15.5], [16, 22], [3, 15.5], 1.04);
+      paintQuad(leftData, [3, 15.5], [16, 22], [16, 29.5], [3, 23], 0.85);
+      paintQuad(rightData, [16, 22], [29, 15.5], [29, 23], [16, 29.5], 0.68);
+      return;
+    }
 
     // Isometric hexagon vertices inside 32x32:
     // Top diamond: (16, 2) -> (29, 8.5) -> (16, 15) -> (3, 8.5)
