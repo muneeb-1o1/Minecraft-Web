@@ -1,7 +1,9 @@
 import {
   AnyGraphicsPreset,
   GraphicsPreset,
-  normalizeGraphicsPreset
+  GraphicsVariant,
+  normalizeGraphicsPreset,
+  normalizeGraphicsVariant
 } from './GraphicsSettings';
 
 export interface ParsedLaunchParams {
@@ -11,6 +13,7 @@ export interface ParsedLaunchParams {
   gameMode?: 'survival' | 'creative';
   worldType?: 'default' | 'flat' | 'amplified';
   preset?: GraphicsPreset;
+  variant?: GraphicsVariant;
   bench?: boolean;
 }
 
@@ -22,6 +25,24 @@ const VALID_PRESETS = new Set<string>([
   'ultra',
   'cinematic',
   'fast'
+]);
+
+const VALID_VARIANTS = new Set<string>([
+  'photoreal',
+  'realistic',
+  'ultra-realistic',
+  'pbr',
+  'vibrant',
+  'bsl',
+  'fantasy',
+  'complementary',
+  'vanilla-plus',
+  'vanilla',
+  'classic',
+  'filmic',
+  'cinema',
+  'noir',
+  'moody'
 ]);
 
 export function hashSeedString(raw: string): number {
@@ -73,6 +94,11 @@ export function parseLaunchParams(search: string): ParsedLaunchParams {
     out.preset = normalizeGraphicsPreset(presetRaw as AnyGraphicsPreset);
   }
 
+  const variantRaw = (params.get('variant') ?? params.get('style'))?.trim().toLowerCase();
+  if (variantRaw && VALID_VARIANTS.has(variantRaw)) {
+    out.variant = normalizeGraphicsVariant(variantRaw);
+  }
+
   const nameRaw = params.get('name')?.trim();
   if (nameRaw) {
     out.name = nameRaw.slice(0, 40);
@@ -89,10 +115,12 @@ export function buildShareUrl(
     gameMode: 'survival' | 'creative';
     name?: string;
   },
-  preset?: GraphicsPreset
+  preset?: GraphicsPreset,
+  variant?: GraphicsVariant
 ): string {
   const url = new URL(baseHref);
   url.searchParams.delete('bench');
+  url.searchParams.delete('style');
   url.searchParams.set('seed', String(Math.trunc(meta.seed)));
   url.searchParams.set('mode', meta.gameMode);
   url.searchParams.set('type', meta.worldType);
@@ -100,6 +128,11 @@ export function buildShareUrl(
     url.searchParams.set('preset', preset);
   } else {
     url.searchParams.delete('preset');
+  }
+  if (variant) {
+    url.searchParams.set('variant', variant);
+  } else {
+    url.searchParams.delete('variant');
   }
   if (meta.name && meta.name.trim()) {
     url.searchParams.set('name', meta.name.trim().slice(0, 40));

@@ -7,14 +7,19 @@ import { WeatherSystem } from '../gameplay/WeatherSystem';
 import {
   AnyGraphicsPreset,
   GraphicsPreset,
+  GraphicsVariant,
   GRAPHICS_PRESET_CONFIGS,
-  normalizeGraphicsPreset
+  GRAPHICS_VARIANT_CONFIGS,
+  GRAPHICS_VARIANT_ORDER,
+  normalizeGraphicsPreset,
+  normalizeGraphicsVariant
 } from '../config/GraphicsSettings';
 
 export interface GameSettingsCallback {
   applyResolution: (preset: string, scale: number) => { width: number; height: number };
   onManualResolutionChange?: (scale: number) => void;
   setGraphicsPreset: (preset: AnyGraphicsPreset) => void;
+  setGraphicsVariant?: (variant: GraphicsVariant) => void;
   setExposure: (val: number) => void;
   setToneMapping: (mode: 'aces' | 'reinhard' | 'off') => void;
   setTargetFps: (fps: number) => void;
@@ -36,6 +41,7 @@ export interface PersistedSettingsState {
   renderDistance?: number;
   targetFps?: number;
   graphicsPreset?: AnyGraphicsPreset;
+  graphicsVariant?: GraphicsVariant | string;
   shadowRes?: number;
   toneMapping?: 'aces' | 'reinhard' | 'off';
   exposurePercent?: number;
@@ -108,6 +114,8 @@ export class OptionsManager {
 
   private graphicsPresetBtn: HTMLButtonElement | null;
   private graphicsPresetDesc: HTMLElement | null;
+  private graphicsVariantBtn: HTMLButtonElement | null;
+  private graphicsVariantDesc: HTMLElement | null;
   private shadowQualityBtn: HTMLButtonElement | null;
   private toggleGodRaysBtn: HTMLButtonElement | null;
   private toggleBloomBtn: HTMLButtonElement | null;
@@ -153,6 +161,7 @@ export class OptionsManager {
   public currentRenderDistance: number = 5;
   public currentTargetFps: number = 0;
   public currentGraphicsPreset: GraphicsPreset = 'medium';
+  public currentGraphicsVariant: GraphicsVariant = 'photoreal';
   public currentShadowRes: number = 1024;
   public currentToneMapping: 'aces' | 'reinhard' | 'off' = 'aces';
   public exposurePercent: number = 100;
@@ -212,6 +221,8 @@ export class OptionsManager {
     // Graphics & Visuals
     this.graphicsPresetBtn = document.getElementById('graphics-preset-btn') as HTMLButtonElement | null;
     this.graphicsPresetDesc = document.getElementById('graphics-preset-desc');
+    this.graphicsVariantBtn = document.getElementById('graphics-variant-btn') as HTMLButtonElement | null;
+    this.graphicsVariantDesc = document.getElementById('graphics-variant-desc');
     this.shadowQualityBtn = document.getElementById('shadow-quality-btn') as HTMLButtonElement | null;
     this.toggleGodRaysBtn = document.getElementById('toggle-godrays-btn') as HTMLButtonElement | null;
     this.toggleBloomBtn = document.getElementById('toggle-bloom-btn') as HTMLButtonElement | null;
@@ -300,7 +311,7 @@ export class OptionsManager {
     if (dims) this.updateResolutionBadge(dims.width, dims.height);
   }
 
-  private syncAllUI() {
+  public syncAllUI() {
     if (this.resolutionSelect) this.resolutionSelect.value = this.currentResolution;
     if (this.renderScaleSlider) this.renderScaleSlider.value = Math.round(this.currentRenderScale * 100).toString();
     if (this.renderScaleVal) this.renderScaleVal.textContent = `${Math.round(this.currentRenderScale * 100)}%`;
@@ -328,6 +339,14 @@ export class OptionsManager {
     }
     if (this.graphicsPresetDesc) {
       this.graphicsPresetDesc.textContent = PRESET_DESCRIPTIONS[this.currentGraphicsPreset];
+    }
+
+    const variantCfg = GRAPHICS_VARIANT_CONFIGS[this.currentGraphicsVariant];
+    if (this.graphicsVariantBtn) {
+      this.graphicsVariantBtn.textContent = `Visual Style: ${variantCfg.label}`;
+    }
+    if (this.graphicsVariantDesc) {
+      this.graphicsVariantDesc.textContent = variantCfg.description;
     }
 
     if (this.shadowQualityBtn) {
@@ -466,6 +485,7 @@ export class OptionsManager {
   private applyPreset(preset: AnyGraphicsPreset) {
     const normalized = normalizeGraphicsPreset(preset);
     const cfg = GRAPHICS_PRESET_CONFIGS[normalized];
+    const vCfg = GRAPHICS_VARIANT_CONFIGS[this.currentGraphicsVariant];
 
     this.currentGraphicsPreset = normalized;
     this.currentShadowRes = cfg.shadowResolution;
@@ -478,10 +498,20 @@ export class OptionsManager {
     this.exposurePercent = Math.round(cfg.exposure * 100);
 
     this.dayNight.setCloudQuality(cfg.cloudQuality);
+    this.dayNight.setRealisticClouds?.(vCfg.realisticClouds && normalized !== 'potato' && normalized !== 'low');
     this.dayNight.setShadowResolution(cfg.shadowResolution);
     this.world.setSmoothLighting?.(cfg.smoothLighting);
     this.world.setWaterShimmer?.(cfg.waterShimmer);
     this.gameCallbacks?.setGraphicsPreset(normalized);
+  }
+
+  private applyVariant(variant: GraphicsVariant | string) {
+    const normalized = normalizeGraphicsVariant(variant);
+    const vCfg = GRAPHICS_VARIANT_CONFIGS[normalized];
+    this.currentGraphicsVariant = normalized;
+    const isShaderTier = this.currentGraphicsPreset !== 'potato' && this.currentGraphicsPreset !== 'low';
+    this.dayNight.setRealisticClouds?.(vCfg.realisticClouds && isShaderTier);
+    this.gameCallbacks?.setGraphicsVariant?.(normalized);
   }
 
   private notifyChanged() {
@@ -496,6 +526,7 @@ export class OptionsManager {
       renderDistance: this.currentRenderDistance,
       targetFps: this.currentTargetFps,
       graphicsPreset: this.currentGraphicsPreset,
+      graphicsVariant: this.currentGraphicsVariant,
       shadowRes: this.currentShadowRes,
       toneMapping: this.currentToneMapping,
       exposurePercent: this.exposurePercent,
@@ -528,6 +559,9 @@ export class OptionsManager {
 
     if (state.graphicsPreset) {
       this.applyPreset(state.graphicsPreset);
+    }
+    if (state.graphicsVariant) {
+      this.applyVariant(state.graphicsVariant);
     }
 
     if (state.resolution !== undefined) this.currentResolution = state.resolution;
@@ -766,11 +800,21 @@ export class OptionsManager {
       this.sounds.playClick();
     });
 
-    // 7. Graphics Preset Cycle (Performance -> Balanced -> Cinematic HDR -> Cinematic Ultra)
+    // 7. Graphics Preset Cycle
     this.graphicsPresetBtn?.addEventListener('click', () => {
       const currentIdx = PRESET_ORDER.indexOf(this.currentGraphicsPreset);
       const nextPreset = PRESET_ORDER[(currentIdx + 1) % PRESET_ORDER.length];
       this.applyPreset(nextPreset);
+      this.syncAllUI();
+      this.sounds.playClick();
+      this.notifyChanged();
+    });
+
+    // 7b. Visual Style / Graphics Variant Cycle
+    this.graphicsVariantBtn?.addEventListener('click', () => {
+      const currentIdx = GRAPHICS_VARIANT_ORDER.indexOf(this.currentGraphicsVariant);
+      const nextVariant = GRAPHICS_VARIANT_ORDER[(currentIdx + 1) % GRAPHICS_VARIANT_ORDER.length];
+      this.applyVariant(nextVariant);
       this.syncAllUI();
       this.sounds.playClick();
       this.notifyChanged();
@@ -1079,6 +1123,7 @@ export class OptionsManager {
         renderDistance: 5,
         targetFps: 0,
         graphicsPreset: 'medium',
+        graphicsVariant: 'photoreal',
         shadowRes: 1024,
         toneMapping: 'aces',
         exposurePercent: 100,

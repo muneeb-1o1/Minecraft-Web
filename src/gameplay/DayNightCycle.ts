@@ -46,12 +46,13 @@ export class DayNightCycle {
   // Stars fallback (SkyDome renders GPU stars + Milky Way; kept for API compatibility)
   public stars: THREE.Points;
 
-  // Multi-layered Lit 3D Clouds
+  // Multi-layered Lit 3D Clouds & SkyDome Realistic Cloud Toggle
   public cloudsGroup: THREE.Group;
   public volumetricCloudMesh: THREE.Mesh | null = null;
   public volumetricCloudUpperMesh: THREE.Mesh | null = null;
   public flatCloudMesh: THREE.Mesh | null = null;
   public cloudQuality: CloudQuality = 'fancy';
+  public realisticSkyClouds: boolean = true;
   public cloudBaseY: number = 104;
   private cloudOffset: THREE.Vector2 = new THREE.Vector2(0, 0);
   private cloudMaterials: THREE.Material[] = [];
@@ -112,6 +113,8 @@ export class DayNightCycle {
   public setTime(t: number) {
     this.time = ((t % 24000) + 24000) % 24000;
     this.accumulatedTicks = this.dayCount * 24000 + this.time;
+    this.computeSunDirection(this.time, this.sunDir);
+    this.moonDir.copy(this.sunDir).negate();
   }
 
   constructor(scene: THREE.Scene) {
@@ -156,6 +159,7 @@ export class DayNightCycle {
     const sunGeo = new THREE.PlaneGeometry(46 * celestialScale, 46 * celestialScale);
     const sunMat = new THREE.MeshBasicMaterial({
       map: sunTex,
+      color: new THREE.Color(2.4, 2.25, 1.95),
       transparent: true,
       fog: false,
       depthWrite: false,
@@ -292,12 +296,14 @@ export class DayNightCycle {
     const res = Math.max(256, this.shadowResolution || 2048);
     const texelWorldSize = (this.shadowFrustumHalf * 2) / res;
 
-    // Quantize shadow light direction slightly (12-tick steps) & clamp minimum elevation
-    // so shadow edges remain rock-solid without per-frame rotation shimmer
+    // Quantize shadow light direction slightly (12-tick steps) & follow moon at midnight for seamless 24h shadows
     const quantizedTicks = Math.round(this.time / 12) * 12;
     const lightForward = this.computeSunDirection(quantizedTicks, this.tempVecA);
-    if (lightForward.y < 0.14) {
-      lightForward.y = 0.14;
+    if (lightForward.y < -0.10) {
+      lightForward.negate();
+    }
+    if (lightForward.y < 0.16) {
+      lightForward.y = 0.16;
       lightForward.normalize();
     }
 
@@ -307,7 +313,6 @@ export class DayNightCycle {
     const right = this.tempRight.crossVectors(worldUp, lightForward).normalize();
     const up = this.tempUp.crossVectors(lightForward, right).normalize();
 
-    // Project playerPos onto the light's XY plane and snap to discrete texel increments
     const projX = playerPos.dot(right);
     const projY = playerPos.dot(up);
     const projZ = playerPos.dot(lightForward);
@@ -316,7 +321,6 @@ export class DayNightCycle {
     const snappedY = Math.floor(projY / texelWorldSize) * texelWorldSize;
     const snappedZ = Math.floor(projZ / texelWorldSize) * texelWorldSize;
 
-    // Reconstruct snapped target position in world space
     this.sunLight.target.position
       .set(0, 0, 0)
       .addScaledVector(right, snappedX)
@@ -334,40 +338,29 @@ export class DayNightCycle {
     if (typeof document === 'undefined') {
       return new THREE.CanvasTexture({} as HTMLCanvasElement);
     }
+    const size = 256;
     const canvas = document.createElement('canvas');
-    canvas.width = 64;
-    canvas.height = 64;
+    canvas.width = size;
+    canvas.height = size;
     const ctx = canvas.getContext('2d')!;
-    ctx.imageSmoothingEnabled = false;
-    ctx.clearRect(0, 0, 64, 64);
+    const cx = size / 2;
+    const cy = size / 2;
+    ctx.clearRect(0, 0, size, size);
 
-    // Subtle soft outer voxel aura (main bloom handled by sunGlowMesh + SkyDome Mie)
-    const aura = ctx.createRadialGradient(32, 32, 12, 32, 32, 31);
-    aura.addColorStop(0.0, 'rgba(255, 224, 110, 0.55)');
-    aura.addColorStop(0.55, 'rgba(255, 168, 48, 0.16)');
-    aura.addColorStop(1.0, 'rgba(255, 110, 20, 0.0)');
-    ctx.fillStyle = aura;
-    ctx.fillRect(0, 0, 64, 64);
-
-    // Tack-sharp iconic stepped voxel Sun core (pixel-crisp layered golden square)
-    ctx.fillStyle = '#f5a623';
-    ctx.fillRect(16, 16, 32, 32);
-
-    ctx.fillStyle = '#ffd24c';
-    ctx.fillRect(18, 18, 28, 28);
-
-    ctx.fillStyle = '#ffef8a';
-    ctx.fillRect(21, 21, 22, 22);
-
-    ctx.fillStyle = '#fffbe0';
-    ctx.fillRect(24, 24, 16, 16);
-
-    ctx.fillStyle = '#ffffff';
-    ctx.fillRect(27, 27, 10, 10);
+    // Smooth blazing solar disc with limb darkening + warm golden atmospheric rim
+    const grad = ctx.createRadialGradient(cx, cy, 4, cx, cy, cx);
+    grad.addColorStop(0.00, 'rgba(255, 255, 255, 1.00)');
+    grad.addColorStop(0.24, 'rgba(255, 253, 238, 1.00)');
+    grad.addColorStop(0.36, 'rgba(255, 232, 165, 0.96)');
+    grad.addColorStop(0.52, 'rgba(255, 188, 78, 0.56)');
+    grad.addColorStop(0.76, 'rgba(255, 138, 42, 0.16)');
+    grad.addColorStop(1.00, 'rgba(255, 95, 20, 0.00)');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, size, size);
 
     const tex = new THREE.CanvasTexture(canvas);
-    tex.magFilter = THREE.NearestFilter;
-    tex.minFilter = THREE.NearestFilter;
+    tex.magFilter = THREE.LinearFilter;
+    tex.minFilter = THREE.LinearFilter;
     tex.colorSpace = THREE.SRGBColorSpace;
     return tex;
   }
@@ -383,29 +376,37 @@ export class DayNightCycle {
     const cx = 128;
     const cy = 128;
 
-    const grad = ctx.createRadialGradient(cx, cy, 14, cx, cy, 128);
-    grad.addColorStop(0.00, 'rgba(255, 255, 245, 0.95)');
-    grad.addColorStop(0.18, 'rgba(255, 235, 145, 0.68)');
-    grad.addColorStop(0.42, 'rgba(255, 180, 55, 0.32)');
-    grad.addColorStop(0.70, 'rgba(255, 125, 20, 0.10)');
-    grad.addColorStop(0.90, 'rgba(255, 80, 10, 0.03)');
-    grad.addColorStop(1.00, 'rgba(255, 50, 5, 0.0)');
+    const grad = ctx.createRadialGradient(cx, cy, 6, cx, cy, 128);
+    grad.addColorStop(0.00, 'rgba(255, 255, 248, 0.96)');
+    grad.addColorStop(0.16, 'rgba(255, 240, 175, 0.70)');
+    grad.addColorStop(0.38, 'rgba(255, 195, 85, 0.34)');
+    grad.addColorStop(0.68, 'rgba(255, 135, 38, 0.10)');
+    grad.addColorStop(0.90, 'rgba(255, 90, 20, 0.025)');
+    grad.addColorStop(1.00, 'rgba(255, 50, 10, 0.0)');
     ctx.fillStyle = grad;
     ctx.fillRect(0, 0, 256, 256);
 
+    // Subtle optical camera diffraction streaks (horizontal/vertical + faint diagonal)
     ctx.save();
-    for (let i = 0; i < 8; i++) {
-      const angle = (i * Math.PI) / 4;
-      const gradRay = ctx.createRadialGradient(cx, cy, 10, cx, cy, 126);
-      gradRay.addColorStop(0, 'rgba(255, 250, 210, 0.35)');
-      gradRay.addColorStop(0.5, 'rgba(255, 190, 80, 0.12)');
-      gradRay.addColorStop(1, 'rgba(255, 120, 20, 0.0)');
-      ctx.fillStyle = gradRay;
-      ctx.beginPath();
-      ctx.moveTo(cx, cy);
-      ctx.arc(cx, cy, 126, angle - 0.05, angle + 0.05);
-      ctx.closePath();
-      ctx.fill();
+    ctx.globalCompositeOperation = 'lighter';
+    for (const [ang, len, thickness, alpha] of [
+      [0, 124, 3.2, 0.22],
+      [Math.PI / 2, 118, 2.8, 0.16],
+      [0.65, 96, 1.8, 0.10],
+      [-0.65, 96, 1.8, 0.10]
+    ]) {
+      ctx.save();
+      ctx.translate(cx, cy);
+      ctx.rotate(ang);
+      const rg = ctx.createLinearGradient(-len, 0, len, 0);
+      rg.addColorStop(0.0, 'rgba(255, 220, 140, 0.0)');
+      rg.addColorStop(0.42, `rgba(255, 245, 200, ${alpha})`);
+      rg.addColorStop(0.50, `rgba(255, 255, 245, ${alpha * 1.4})`);
+      rg.addColorStop(0.58, `rgba(255, 245, 200, ${alpha})`);
+      rg.addColorStop(1.0, 'rgba(255, 220, 140, 0.0)');
+      ctx.fillStyle = rg;
+      ctx.fillRect(-len, -thickness, len * 2, thickness * 2);
+      ctx.restore();
     }
     ctx.restore();
 
@@ -431,98 +432,101 @@ export class DayNightCycle {
     if (typeof document === 'undefined') {
       return new THREE.CanvasTexture({} as HTMLCanvasElement);
     }
+    const size = 256;
     const canvas = document.createElement('canvas');
-    canvas.width = 128;
-    canvas.height = 128;
+    canvas.width = size;
+    canvas.height = size;
     const ctx = canvas.getContext('2d')!;
-    ctx.imageSmoothingEnabled = true;
+    const cx = size / 2;
+    const cy = size / 2;
+    const R = 92;
 
-    const cx = 64;
-    const cy = 64;
-    const R = 44;
+    const img = ctx.createImageData(size, size);
+    const data = img.data;
+    const lightTheta = ((phaseIndex - 4) / 4) * Math.PI;
+    const lx = Math.sin(lightTheta);
+    const lz = Math.cos(lightTheta);
 
-    const halo = ctx.createRadialGradient(cx, cy, R - 6, cx, cy, 64);
-    halo.addColorStop(0.0, 'rgba(215, 235, 255, 0.65)');
-    halo.addColorStop(0.6, 'rgba(165, 205, 255, 0.22)');
-    halo.addColorStop(1.0, 'rgba(120, 170, 255, 0.0)');
-    ctx.fillStyle = halo;
-    ctx.beginPath();
-    ctx.arc(cx, cy, 64, 0, Math.PI * 2);
-    ctx.fill();
+    const hash2 = (x: number, y: number) => {
+      const s = Math.sin(x * 127.1 + y * 311.7) * 43758.5453123;
+      return s - Math.floor(s);
+    };
+    const smoothNoise = (x: number, y: number) => {
+      const ix = Math.floor(x);
+      const iy = Math.floor(y);
+      const fx = x - ix;
+      const fy = y - iy;
+      const ux = fx * fx * (3 - 2 * fx);
+      const uy = fy * fy * (3 - 2 * fy);
+      const a = hash2(ix, iy);
+      const b = hash2(ix + 1, iy);
+      const c = hash2(ix, iy + 1);
+      const d = hash2(ix + 1, iy + 1);
+      return (a * (1 - ux) + b * ux) * (1 - uy) + (c * (1 - ux) + d * ux) * uy;
+    };
 
-    ctx.save();
-    ctx.beginPath();
-    ctx.arc(cx, cy, R, 0, Math.PI * 2);
-    ctx.clip();
-
-    ctx.fillStyle = '#f0f4fc';
-    ctx.fillRect(cx - R, cy - R, R * 2, R * 2);
-
-    const maria = [
-      { x: cx - 30, y: cy - 28, w: 26, h: 18, c: '#9bb0ca' },
-      { x: cx - 24, y: cy - 22, w: 18, h: 12, c: '#7b92b3' },
-      { x: cx - 18, y: cy - 18, w: 8, h: 6, c: '#617999' },
-      { x: cx + 4, y: cy - 20, w: 28, h: 22, c: '#9bb0ca' },
-      { x: cx + 10, y: cy - 16, w: 18, h: 14, c: '#788fae' },
-      { x: cx + 16, y: cy - 12, w: 8, h: 6, c: '#617999' },
-      { x: cx - 22, y: cy + 8, w: 24, h: 24, c: '#93a9c7' },
-      { x: cx - 16, y: cy + 14, w: 14, h: 14, c: '#6b83a2' },
-      { x: cx - 12, y: cy + 18, w: 6, h: 6, c: '#546b8b' },
-      { x: cx + 12, y: cy + 12, w: 20, h: 18, c: '#9bb0ca' },
-      { x: cx + 18, y: cy + 16, w: 10, h: 10, c: '#7187a4' },
-      { x: cx - R + 4, y: cy - R + 4, w: R * 2 - 8, h: 3, c: '#ffffff' },
-      { x: cx - R + 4, y: cy - R + 4, w: 3, h: R * 2 - 8, c: '#ffffff' }
+    const craters: Array<[number, number, number]> = [
+      [-0.28, -0.18, 0.24],
+      [0.32, 0.22, 0.20],
+      [-0.12, 0.36, 0.16],
+      [0.14, -0.34, 0.14],
+      [-0.48, 0.14, 0.13],
+      [0.44, -0.10, 0.12],
+      [0.02, 0.06, 0.10]
     ];
 
-    for (const m of maria) {
-      ctx.fillStyle = m.c;
-      ctx.beginPath();
-      ctx.arc(m.x + m.w / 2, m.y + m.h / 2, Math.min(m.w, m.h) / 2, 0, Math.PI * 2);
-      ctx.fill();
-    }
+    for (let py = 0; py < size; py++) {
+      for (let px = 0; px < size; px++) {
+        const dx = (px - cx) / R;
+        const dy = (py - cy) / R;
+        const r2 = dx * dx + dy * dy;
+        const idx = (py * size + px) * 4;
 
-    if (phaseIndex === 0) {
-      ctx.fillStyle = 'rgba(7, 11, 20, 0.95)';
-      ctx.fillRect(cx - R, cy - R, R * 2, R * 2);
-
-      ctx.strokeStyle = 'rgba(160, 200, 255, 0.18)';
-      ctx.lineWidth = 1.5;
-      ctx.beginPath();
-      ctx.arc(cx, cy, R - 1, 0, Math.PI * 2);
-      ctx.stroke();
-    } else if (phaseIndex !== 4) {
-      const isWaxing = phaseIndex >= 1 && phaseIndex <= 3;
-      const isWaning = phaseIndex >= 5 && phaseIndex <= 7;
-
-      ctx.fillStyle = 'rgba(6, 10, 18, 0.94)';
-
-      for (let y = cy - R; y <= cy + R; y++) {
-        const dy = y - cy;
-        const rSq = R * R - dy * dy;
-        if (rSq < 0) continue;
-        const w = Math.sqrt(rSq);
-        const xLeft = cx - w;
-        const xRight = cx + w;
-
-        if (isWaxing) {
-          const xTerm = cx + w * Math.cos((phaseIndex * Math.PI) / 4);
-          ctx.fillRect(xLeft, y, Math.max(0, xTerm - xLeft), 1);
-        } else if (isWaning) {
-          const xTerm = cx - w * Math.cos(((8 - phaseIndex) * Math.PI) / 4);
-          ctx.fillRect(xTerm, y, Math.max(0, xRight - xTerm), 1);
+        if (r2 > 1.0) {
+          const dist = Math.sqrt(r2);
+          const haloA = Math.max(0, Math.exp(-(dist - 1.0) * 6.5) * 0.28);
+          data[idx + 0] = 200;
+          data[idx + 1] = 225;
+          data[idx + 2] = 255;
+          data[idx + 3] = Math.round(haloA * 255);
+          continue;
         }
+
+        const nz = Math.sqrt(Math.max(0, 1.0 - r2));
+        const m1 = smoothNoise(dx * 3.1 + 4.2, dy * 3.1 - 2.7);
+        const m2 = smoothNoise(dx * 7.4 - 1.5, dy * 7.4 + 5.1);
+        const detail = smoothNoise(dx * 22.0 + 3.0, dy * 22.0 - 1.0);
+        const mariaFactor = Math.max(0, Math.min(1, (m1 * 0.68 + m2 * 0.32 - 0.38) * 2.2));
+        let albedo = 0.88 - mariaFactor * 0.30 + (detail - 0.5) * 0.08;
+
+        for (const [cxr, cyr, cr] of craters) {
+          const cdx = dx - cxr;
+          const cdy = dy - cyr;
+          const cd = Math.hypot(cdx, cdy) / cr;
+          if (cd < 1.35) {
+            if (cd < 0.85) {
+              albedo -= (1.0 - cd / 0.85) * 0.12;
+            } else {
+              const rim = 1.0 - Math.abs(cd - 0.95) / 0.25;
+              albedo += Math.max(0, rim) * 0.10;
+            }
+          }
+        }
+
+        const nDotL = dx * lx + nz * lz;
+        const sunLit = phaseIndex === 0 ? 0.0 : Math.max(0, Math.min(1, (nDotL + 0.06) * 2.6));
+        const earthshine = 0.06 + (1.0 - nz) * 0.03;
+        const limbDark = Math.pow(nz, 0.28);
+        const light = (earthshine + sunLit * 0.96) * limbDark;
+
+        const aa = Math.max(0, Math.min(1, (1.0 - r2) * 14.0));
+        data[idx + 0] = Math.min(255, Math.round(albedo * light * 242));
+        data[idx + 1] = Math.min(255, Math.round(albedo * light * 247));
+        data[idx + 2] = Math.min(255, Math.round(albedo * light * 255));
+        data[idx + 3] = Math.round(aa * 255);
       }
-
-      const pAngle = (phaseIndex * Math.PI) / 4;
-      ctx.strokeStyle = 'rgba(10, 16, 28, 0.50)';
-      ctx.lineWidth = 1.5;
-      ctx.beginPath();
-      const termXOffset = isWaxing ? Math.cos(pAngle) : -Math.cos(((8 - phaseIndex) * Math.PI) / 4);
-      ctx.ellipse(cx + termXOffset * R * 0.5, cy, Math.max(1, Math.abs(termXOffset) * R * 0.5), R, 0, 0, Math.PI * 2);
-      ctx.stroke();
     }
-
-    ctx.restore();
+    ctx.putImageData(img, 0, 0);
 
     const tex = new THREE.CanvasTexture(canvas);
     tex.magFilter = THREE.LinearFilter;
@@ -539,11 +543,11 @@ export class DayNightCycle {
     canvas.width = 256;
     canvas.height = 256;
     const ctx = canvas.getContext('2d')!;
-    const grad = ctx.createRadialGradient(128, 128, 14, 128, 128, 128);
-    grad.addColorStop(0, 'rgba(225, 242, 255, 0.88)');
-    grad.addColorStop(0.24, 'rgba(170, 215, 255, 0.48)');
-    grad.addColorStop(0.55, 'rgba(105, 165, 255, 0.18)');
-    grad.addColorStop(0.85, 'rgba(60, 110, 240, 0.04)');
+    const grad = ctx.createRadialGradient(128, 128, 10, 128, 128, 128);
+    grad.addColorStop(0, 'rgba(225, 242, 255, 0.72)');
+    grad.addColorStop(0.28, 'rgba(165, 208, 255, 0.34)');
+    grad.addColorStop(0.60, 'rgba(105, 160, 245, 0.12)');
+    grad.addColorStop(0.88, 'rgba(60, 110, 220, 0.025)');
     grad.addColorStop(1, 'rgba(30, 70, 200, 0.0)');
     ctx.fillStyle = grad;
     ctx.fillRect(0, 0, 256, 256);
@@ -588,6 +592,10 @@ export class DayNightCycle {
   public setCloudQuality(quality: CloudQuality) {
     this.cloudQuality = quality;
     this.buildClouds();
+  }
+
+  public setRealisticClouds(enabled: boolean) {
+    this.realisticSkyClouds = enabled;
   }
 
   private createCloudMaterial(opacity: number, isFlat: boolean, map?: THREE.Texture): THREE.ShaderMaterial {
@@ -749,13 +757,13 @@ export class DayNightCycle {
     for (let x = 0; x < gridSize; x++) {
       cloudMap[x] = [];
       for (let z = 0; z < gridSize; z++) {
-        // Periodic tiling pattern across the grid so scrolling wraps cleanly
+        // Strictly even harmonic frequencies repeat identically every gridSize/2 (320 blocks) for seamless overhead wrapping
         const u = (x / gridSize) * Math.PI * 2;
         const v = (z / gridSize) * Math.PI * 2;
         const d =
-          Math.sin(u * 2 + seedOffset * 0.3) * Math.cos(v * 2 - seedOffset * 0.2) * 0.55 +
+          Math.sin(u * 2 + seedOffset * 0.3) * Math.cos(v * 2 - seedOffset * 0.2) * 0.52 +
           Math.sin(u * 4 + v * 2 + 1.1) * 0.28 +
-          Math.cos(v * 5 - u * 3 + 0.7) * 0.22;
+          Math.cos(v * 6 - u * 4 + 0.7) * 0.20;
         cloudMap[x][z] = d > threshold;
       }
     }
@@ -929,19 +937,22 @@ export class DayNightCycle {
     this.moonLight.target.position.copy(playerPos);
     this.moonLight.target.updateMatrixWorld();
 
-    // Multi-layered drifting clouds at y = 104
+    // Multi-layered drifting clouds at y = 104 (voxel clouds active in Vanilla+ or manual override; SkyDome handles volumetric clouds)
     const isOverworld = dimension === 'overworld';
-    this.cloudsGroup.visible = isOverworld && this.cloudQuality !== 'off';
-    if (this.cloudsGroup.visible) {
+    const cloudsActive = isOverworld && this.cloudQuality !== 'off';
+    if (cloudsActive) {
       this.cloudOffset.x += dt * 0.9;
       this.cloudOffset.y += dt * 0.35;
-      const cloudPeriod = 640;
-      const cx = (((playerPos.x + this.cloudOffset.x) % cloudPeriod) + cloudPeriod) % cloudPeriod;
-      const cz = (((playerPos.z + this.cloudOffset.y) % cloudPeriod) + cloudPeriod) % cloudPeriod;
+    }
+    this.cloudsGroup.visible = cloudsActive && !this.realisticSkyClouds;
+    if (this.cloudsGroup.visible) {
+      const cloudHalfPeriod = 320;
+      const cx = (((playerPos.x + this.cloudOffset.x) % cloudHalfPeriod) + cloudHalfPeriod) % cloudHalfPeriod;
+      const cz = (((playerPos.z + this.cloudOffset.y) % cloudHalfPeriod) + cloudHalfPeriod) % cloudHalfPeriod;
       this.cloudsGroup.position.set(
-        playerPos.x - cx + cloudPeriod / 2,
+        playerPos.x - cx + cloudHalfPeriod * 0.5,
         this.cloudBaseY,
-        playerPos.z - cz + cloudPeriod / 2
+        playerPos.z - cz + cloudHalfPeriod * 0.5
       );
       if (this.volumetricCloudUpperMesh) {
         this.volumetricCloudUpperMesh.position.x = Math.sin(this.elapsedSeconds * 0.02) * 14;
@@ -949,7 +960,7 @@ export class DayNightCycle {
     }
 
     // Keep castShadow permanently enabled to avoid shader recompilation stalls; toggle shadow map autoUpdate instead
-    this.sunLight.shadow.autoUpdate = isOverworld && this.shadowResolution > 0 && sunElevation > -0.10;
+    this.sunLight.shadow.autoUpdate = isOverworld && this.shadowResolution > 0 && Math.abs(sunElevation + 0.02) > 0.04;
 
     // Hide sun/moon discs in Nether & End
     this.sunMesh.visible = isOverworld && sunElevation > -0.20;
@@ -965,11 +976,11 @@ export class DayNightCycle {
       this.zenithColor.setHex(0x1f0404);
       this.horizonColor.setHex(0x55120a);
       this.sunColor.setHex(0xff5522);
-      this.ambientLight.intensity = 0.42;
-      this.ambientLight.color.setHex(0x9a3a2a);
-      this.hemisphereLight.intensity = 0.32;
-      this.hemisphereLight.color.setHex(0x882a1e);
-      this.hemisphereLight.groundColor.setHex(0x2a0808);
+      this.ambientLight.intensity = 0.45;
+      this.ambientLight.color.setHex(0x9e4332);
+      this.hemisphereLight.intensity = 0.34;
+      this.hemisphereLight.color.setHex(0x8c3124);
+      this.hemisphereLight.groundColor.setHex(0x2e0b0b);
       this.sunLight.intensity = 0.0;
       this.moonLight.intensity = 0.0;
       this.sunGlowMesh.visible = false;
@@ -979,11 +990,11 @@ export class DayNightCycle {
       this.zenithColor.setHex(0x05030c);
       this.horizonColor.setHex(0x1a0e2c);
       this.sunColor.setHex(0xbb88ff);
-      this.ambientLight.intensity = 0.45;
-      this.ambientLight.color.setHex(0x7c68a6);
-      this.hemisphereLight.intensity = 0.30;
-      this.hemisphereLight.color.setHex(0x6c5599);
-      this.hemisphereLight.groundColor.setHex(0x20182e);
+      this.ambientLight.intensity = 0.48;
+      this.ambientLight.color.setHex(0x8874b4);
+      this.hemisphereLight.intensity = 0.34;
+      this.hemisphereLight.color.setHex(0x7862aa);
+      this.hemisphereLight.groundColor.setHex(0x251b35);
       this.sunLight.intensity = 0.0;
       this.moonLight.intensity = 0.0;
       this.sunGlowMesh.visible = false;
@@ -996,13 +1007,13 @@ export class DayNightCycle {
       this.horizonColor.setHex(0xc8e3ff).lerp(this.tempColorB.setHex(0xb6dcff), t);
       this.sunColor.setHex(0xfff4d4).lerp(this.tempColorB.setHex(0xfffaea), t);
 
-      this.ambientLight.intensity = THREE.MathUtils.lerp(0.48, 0.54, t) * (0.65 + 0.35 * this.rainAttenuation);
+      this.ambientLight.intensity = THREE.MathUtils.lerp(0.50, 0.56, t) * (0.68 + 0.32 * this.rainAttenuation);
       this.ambientLight.color.setHex(0xf2f7ff);
-      this.hemisphereLight.intensity = THREE.MathUtils.lerp(0.42, 0.50, t) * (0.68 + 0.32 * this.rainAttenuation);
+      this.hemisphereLight.intensity = THREE.MathUtils.lerp(0.44, 0.52, t) * (0.70 + 0.30 * this.rainAttenuation);
       this.hemisphereLight.color.setHex(0xc8e4ff);
       this.hemisphereLight.groundColor.setHex(0x6e984e);
 
-      this.sunLight.intensity = THREE.MathUtils.lerp(0.72, 1.12, t) * this.rainAttenuation;
+      this.sunLight.intensity = THREE.MathUtils.lerp(0.76, 1.15, t) * this.rainAttenuation;
       this.sunLight.color.copy(this.sunColor);
       this.moonLight.intensity = 0.0;
 
@@ -1015,31 +1026,39 @@ export class DayNightCycle {
       cloudTint.setHex(0xffffff).lerp(this.tempColorB.setHex(0x7d8a9c), rainFactor * 0.75);
       nightFactor = 0.0;
     } else if (sunElevation > -0.15) {
-      // 2. Sunset / Sunrise (Golden Hour & Vivid Rayleigh Twilight)
+      // 2. Sunset / Sunrise — cool Rayleigh sky fill in shadows paired with warm golden sunlight
       const t = (sunElevation + 0.15) / 0.35; // 0 = dusk/night, 1 = daytime
       skyColor.copy(this.getRayleighScatteringColor(sunElevation));
-      this.zenithColor.setHex(0x0c1330).lerp(this.tempColorB.setHex(0x4b77c4), t);
+      this.zenithColor.setHex(0x0c1638).lerp(this.tempColorB.setHex(0x4b77c4), t);
       this.horizonColor.copy(this.getAtmosphericHorizonColor());
-      this.sunColor.setHex(0xff5b24).lerp(this.tempColorB.setHex(0xffd27d), t);
+      this.sunColor.setHex(0xff7236).lerp(this.tempColorB.setHex(0xffd784), t);
 
       if (t > 0.5) {
         const subT = (t - 0.5) * 2;
-        cloudTint.setHex(0xffa866).lerp(this.tempColorB.setHex(0xffffff), subT);
+        cloudTint.setHex(0xffb478).lerp(this.tempColorB.setHex(0xffffff), subT);
       } else {
         const subT = t * 2;
-        cloudTint.setHex(0x9a5c7e).lerp(this.tempColorB.setHex(0xffa866), subT);
+        cloudTint.setHex(0x9a6d8e).lerp(this.tempColorB.setHex(0xffb478), subT);
       }
       cloudTint.lerp(this.tempColorB.setHex(0x5d6675), rainFactor * 0.72);
 
-      this.ambientLight.intensity = THREE.MathUtils.lerp(0.36, 0.52, t) * (0.65 + 0.35 * this.rainAttenuation);
-      this.ambientLight.color.setHex(0x8899cc).lerp(this.tempColorB.setHex(0xffbd88), t);
-      this.hemisphereLight.intensity = THREE.MathUtils.lerp(0.24, 0.40, t) * (0.68 + 0.32 * this.rainAttenuation);
-      this.hemisphereLight.color.setHex(0x5566aa).lerp(this.tempColorB.setHex(0xffc694), t);
-      this.hemisphereLight.groundColor.setHex(0x6b4a32);
+      // Keep indirect sky fill cool azure-lavender rather than muddy red so dirt cliffs/trunks & hand tools stay crisp
+      this.ambientLight.intensity = THREE.MathUtils.lerp(0.50, 0.58, t) * (0.72 + 0.28 * this.rainAttenuation);
+      this.ambientLight.color.setHex(0x88a4de).lerp(this.tempColorB.setHex(0xcfe0fc), t);
+      this.hemisphereLight.intensity = THREE.MathUtils.lerp(0.36, 0.48, t) * (0.74 + 0.26 * this.rainAttenuation);
+      this.hemisphereLight.color.setHex(0x7a9ce0).lerp(this.tempColorB.setHex(0xcbe2ff), t);
+      this.hemisphereLight.groundColor.setHex(0x4d6048).lerp(this.tempColorB.setHex(0x688848), t);
 
-      this.sunLight.intensity = THREE.MathUtils.lerp(0.0, 0.68, t) * this.rainAttenuation;
-      this.sunLight.color.setHex(0xff8a3c).lerp(this.tempColorB.setHex(0xffca7a), t);
-      this.moonLight.intensity = THREE.MathUtils.lerp(0.25, 0.0, t) * (0.6 + 0.4 * this.rainAttenuation);
+      if (sunElevation < -0.06) {
+        const moonFade = Math.min(1, (-0.06 - sunElevation) / 0.09);
+        this.sunLight.intensity = moonFade * 0.28 * (0.6 + 0.4 * this.rainAttenuation);
+        this.sunLight.color.setHex(0x88b4ff);
+      } else {
+        const sunFade = Math.max(0, (sunElevation + 0.06) / 0.26);
+        this.sunLight.intensity = THREE.MathUtils.lerp(0.0, 0.72, sunFade) * this.rainAttenuation;
+        this.sunLight.color.setHex(0xff944d).lerp(this.tempColorB.setHex(0xffcf82), sunFade);
+      }
+      this.moonLight.intensity = THREE.MathUtils.lerp(0.22, 0.0, t) * (0.6 + 0.4 * this.rainAttenuation);
 
       this.sunGlowMesh.visible = t > 0.12 && rainFactor < 0.85;
       this.moonGlowMesh.visible = t < 0.45 && rainFactor < 0.85;
@@ -1052,30 +1071,33 @@ export class DayNightCycle {
         this.sunGlowMesh.material.opacity = (1.0 - rainFactor * 0.8) * Math.min(1, t * 1.6);
       }
     } else {
-      // 3. Nighttime (Moonlit Indigo Vault + Milky Way + Twinkling Stars)
-      skyColor.setHex(0x060a14);
-      this.zenithColor.setHex(0x050918);
-      this.horizonColor.setHex(0x0e1830);
-      this.sunColor.setHex(0xff6633);
+      // 3. Nighttime (Deep Starlit Indigo Shadows + Crisp Silver Moonlight Reflections)
+      skyColor.setHex(0x060b18);
+      this.zenithColor.setHex(0x04091a);
+      this.horizonColor.setHex(0x0f1a34);
+      this.sunColor.setHex(0xff7744);
 
       const moonIllum = this.getMoonPhaseIllumination();
-      this.ambientLight.intensity = (0.24 + 0.18 * moonIllum) * (0.7 + 0.3 * this.rainAttenuation);
-      this.ambientLight.color.setHex(0x3a4c6e);
-      this.hemisphereLight.intensity = (0.14 + 0.14 * moonIllum) * (0.7 + 0.3 * this.rainAttenuation);
-      this.hemisphereLight.color.setHex(0x283858);
-      this.hemisphereLight.groundColor.setHex(0x182014);
-      this.sunLight.intensity = 0.0;
-      this.moonLight.intensity = (0.14 + 0.44 * moonIllum) * (0.55 + 0.45 * this.rainAttenuation);
-      this.moonLight.color.setHex(0x77aaff);
+      this.ambientLight.intensity = (0.24 + 0.14 * moonIllum) * (0.72 + 0.28 * this.rainAttenuation);
+      this.ambientLight.color.setHex(0x425e94);
+      this.hemisphereLight.intensity = (0.18 + 0.14 * moonIllum) * (0.72 + 0.28 * this.rainAttenuation);
+      this.hemisphereLight.color.setHex(0x325088);
+      this.hemisphereLight.groundColor.setHex(0x16221b);
+
+      // Cast real moonlight shadows using texel-snapped directional light
+      this.sunLight.intensity = (0.28 + 0.36 * moonIllum) * (0.55 + 0.45 * this.rainAttenuation);
+      this.sunLight.color.setHex(0x9ac4ff);
+      this.moonLight.intensity = (0.14 + 0.22 * moonIllum) * (0.55 + 0.45 * this.rainAttenuation);
+      this.moonLight.color.setHex(0x96c0ff);
 
       this.sunGlowMesh.visible = false;
       this.moonGlowMesh.visible = rainFactor < 0.85;
       if (this.moonGlowMesh.material instanceof THREE.MeshBasicMaterial) {
-        this.moonGlowMesh.material.opacity = (0.18 + 0.82 * moonIllum) * (1.0 - rainFactor * 0.85);
+        this.moonGlowMesh.material.opacity = (0.28 + 0.72 * moonIllum) * (1.0 - rainFactor * 0.85);
       }
       starOpacity = 1.0 * (1.0 - rainFactor * 0.85);
       nightFactor = 1.0;
-      cloudTint.setHex(0x384a66).lerp(this.tempColorB.setHex(0x202836), rainFactor * 0.65);
+      cloudTint.setHex(0x344868).lerp(this.tempColorB.setHex(0x1c2330), rainFactor * 0.65);
     }
 
     // Dynamic lightning flash illumination
@@ -1129,7 +1151,9 @@ export class DayNightCycle {
         lightning: this.lightningFlashFactor,
         timeSeconds: this.elapsedSeconds,
         dimension,
-        auroraStrength
+        auroraStrength,
+        realisticClouds: isOverworld && this.cloudQuality !== 'off' && this.realisticSkyClouds ? 1.0 : 0.0,
+        cloudOffset: this.cloudOffset
       });
     }
   }

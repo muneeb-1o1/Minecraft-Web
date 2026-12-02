@@ -933,10 +933,21 @@ export class ParticleEmitterSystem {
         this.rz[i] += this.rvz[i] * dt;
       }
 
+      let nearCamFade = 1.0;
+      if (playerPos) {
+        const camDx = this.px[i] - playerPos.x;
+        const camDy = this.py[i] - (playerPos.y + 1.5);
+        const camDz = this.pz[i] - playerPos.z;
+        const camDistSq = camDx * camDx + camDy * camDy + camDz * camDz;
+        if (camDistSq < 1.25) {
+          nearCamFade = Math.max(0.0, (camDistSq - 0.25) / 1.0);
+        }
+      }
+
       this.dummyPos.set(this.px[i], this.py[i], this.pz[i]);
       this.dummyEuler.set(this.rx[i], this.ry[i], this.rz[i]);
       this.dummyQuat.setFromEuler(this.dummyEuler);
-      const safeScale = Math.max(0.002, scale);
+      const safeScale = Math.max(0.002, scale * nearCamFade);
       if (k === KIND_PETAL) {
         this.dummyScale.set(safeScale * 1.4, safeScale * 0.35, safeScale);
       } else {

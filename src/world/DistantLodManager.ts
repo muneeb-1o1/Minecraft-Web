@@ -37,7 +37,9 @@ export class DistantLodManager {
     uSunDirection: { value: new THREE.Vector3(0.4, 0.85, 0.35) },
     uSunColor: { value: new THREE.Color(0xfff5e0) },
     uZenithColor: { value: new THREE.Color(0x3a7be0) },
-    uHorizonColor: { value: new THREE.Color(0x9bc8ff) }
+    uHorizonColor: { value: new THREE.Color(0x9bc8ff) },
+    uWaterShallowColor: { value: new THREE.Color(0x38e2eb) },
+    uWaterDeepColor: { value: new THREE.Color(0x0a3b7a) }
   };
 
   constructor(scene?: THREE.Scene) {
@@ -51,7 +53,7 @@ export class DistantLodManager {
       vertexColors: true,
       side: THREE.FrontSide
     });
-    mat.customProgramCacheKey = () => 'horizon_lod_v1';
+    mat.customProgramCacheKey = () => 'horizon_lod_v2';
     mat.onBeforeCompile = (shader) => {
       shader.uniforms.uPlayerPos = this.uniforms.uPlayerPos;
       shader.uniforms.uLodInnerRadius = this.uniforms.uLodInnerRadius;
@@ -65,6 +67,8 @@ export class DistantLodManager {
       shader.uniforms.uSunColor = this.uniforms.uSunColor;
       shader.uniforms.uZenithColor = this.uniforms.uZenithColor;
       shader.uniforms.uHorizonColor = this.uniforms.uHorizonColor;
+      shader.uniforms.uWaterShallowColor = this.uniforms.uWaterShallowColor;
+      shader.uniforms.uWaterDeepColor = this.uniforms.uWaterDeepColor;
 
       shader.vertexShader = shader.vertexShader
         .replace(
@@ -72,6 +76,7 @@ export class DistantLodManager {
           `#include <common>
           attribute float aIsWater;
           varying vec3 vLodWorldPos;
+          varying vec3 vLodWorldNormal;
           varying float vLodWater;
           `
         )
@@ -80,6 +85,7 @@ export class DistantLodManager {
           `#include <begin_vertex>
           vec4 lodWp = modelMatrix * vec4(transformed, 1.0);
           vLodWorldPos = lodWp.xyz;
+          vLodWorldNormal = normalize(mat3(modelMatrix) * normal);
           vLodWater = aIsWater;
           `
         );
@@ -100,8 +106,28 @@ export class DistantLodManager {
           uniform vec3 uSunColor;
           uniform vec3 uZenithColor;
           uniform vec3 uHorizonColor;
+          uniform vec3 uWaterShallowColor;
+          uniform vec3 uWaterDeepColor;
           varying vec3 vLodWorldPos;
+          varying vec3 vLodWorldNormal;
           varying float vLodWater;
+
+          float lodHash21(vec2 p) {
+            p = fract(p * vec2(127.1, 311.7));
+            p += dot(p, p + 34.23);
+            return fract(p.x * p.y);
+          }
+
+          float lodNoise2(vec2 p) {
+            vec2 i = floor(p);
+            vec2 f = fract(p);
+            vec2 u = f * f * (3.0 - 2.0 * f);
+            return mix(
+              mix(lodHash21(i), lodHash21(i + vec2(1.0, 0.0)), u.x),
+              mix(lodHash21(i + vec2(0.0, 1.0)), lodHash21(i + vec2(1.0, 1.0)), u.x),
+              u.y
+            );
+          }
           `
         )
         .replace(
@@ -117,21 +143,49 @@ export class DistantLodManager {
           float lodCamDist = length(lodViewVec);
           vec3 lodViewDir = lodViewVec / max(lodCamDist, 0.0001);
           vec3 sunD = normalize(uSunDirection);
+          vec3 wNorm = normalize(vLodWorldNormal);
 
           if (vLodWater > 0.5) {
-            float fresnel = pow(1.0 - max(abs(lodViewDir.y), 0.0), 3.0);
-            vec3 skyRefl = mix(uHorizonColor, uZenithColor, clamp(max(lodViewDir.y, 0.0) * 1.4, 0.0, 1.0));
-            float glint = pow(max(dot(reflect(lodViewDir, vec3(0.0, 1.0, 0.0)), sunD), 0.0), 48.0);
-            gl_FragColor.rgb = mix(gl_FragColor.rgb, linearToOutputTexel(vec4(skyRefl, 1.0)).rgb, fresnel * 0.55);
-            gl_FragColor.rgb += linearToOutputTexel(vec4(uSunColor * glint * 0.35, 1.0)).rgb;
+            // Distance-faded aperiodic wave ripples + Fresnel sky & sun shimmer (zero aliasing bands)
+            vec2 wp = vLodWorldPos.xz;
+            float rippleFade = 1.0 - smoothstep(130.0, 290.0, lodCamDist);
+            float nA = lodNoise2(wp * 0.14 + vec2(uTime * 0.28, uTime * 0.16)) - 0.5;
+            float nB = lodNoise2(wp * 0.31 - vec2(uTime * 0.21, -uTime * 0.19)) - 0.5;
+            vec3 waterN = normalize(vec3(
+              (nA * 0.055 + nB * 0.030) * rippleFade,
+              1.0,
+              (nB * 0.055 - nA * 0.030) * rippleFade
+            ));
+            float cosV = clamp(dot(-lodViewDir, waterN), 0.0, 1.0);
+            float fresnel = 0.022 + 0.978 * pow(1.0 - cosV, 4.2);
+            vec3 reflDir = reflect(lodViewDir, waterN);
+            vec3 skyRefl = mix(uHorizonColor, uZenithColor, clamp(max(reflDir.y, 0.0) * 0.85, 0.0, 1.0));
+            float sunGlint = pow(max(dot(reflDir, sunD), 0.0), 72.0) * smoothstep(-0.08, 0.35, sunD.y) * (1.0 - uRainIntensity * 0.72);
+            float moonGlint = pow(max(dot(reflDir, -sunD), 0.0), 56.0) * smoothstep(-0.04, -0.22, sunD.y) * smoothstep(0.02, 0.35, -sunD.y) * (1.0 - uRainIntensity * 0.78);
+            gl_FragColor.rgb = mix(gl_FragColor.rgb, linearToOutputTexel(vec4(uWaterDeepColor, 1.0)).rgb, 0.38);
+            gl_FragColor.rgb = mix(gl_FragColor.rgb, linearToOutputTexel(vec4(skyRefl, 1.0)).rgb, clamp(fresnel * 0.80, 0.0, 0.90));
+            gl_FragColor.rgb += linearToOutputTexel(vec4(uSunColor * sunGlint * 0.68, 1.0)).rgb;
+            gl_FragColor.rgb += linearToOutputTexel(vec4(vec3(0.76, 0.88, 1.0) * moonGlint * 0.36, 1.0)).rgb;
+          } else {
+            // Crisp quantized micro-voxel foliage/soil variation + geological rock cliff strata
+            vec2 microCell = floor(vLodWorldPos.xz * 0.5);
+            float voxelGrain = (lodHash21(microCell) - 0.5) * 0.11;
+            float slopeFactor = smoothstep(0.50, 0.88, 1.0 - max(wNorm.y, 0.0));
+            float strata = sin(vLodWorldPos.y * 0.85 + lodNoise2(vLodWorldPos.xz * 0.08) * 3.6);
+            float rockCrevice = strata * 0.085 * slopeFactor;
+            float ridgeAO = clamp(0.86 + 0.14 * wNorm.y, 0.72, 1.06);
+
+            // Fade micro grain smoothly beyond 320m to prevent moire
+            float detailFade = 1.0 - smoothstep(140.0, 360.0, lodCamDist);
+            gl_FragColor.rgb *= ridgeAO + (voxelGrain + rockCrevice) * detailFade;
           }
 
           float skyElev = pow(1.0 - clamp(max(lodViewDir.y, 0.0), 0.0, 1.0), 2.5);
           vec3 aerialCol = mix(uZenithColor, uHorizonColor, skyElev);
           float sunScatter = pow(max(dot(lodViewDir, sunD), 0.0), 5.0) * smoothstep(-0.18, 0.36, sunD.y);
-          aerialCol = mix(aerialCol, uSunColor, clamp(sunScatter * 0.48 * (1.0 - uRainIntensity * 0.72), 0.0, 0.58));
+          aerialCol = mix(aerialCol, uSunColor, clamp(sunScatter * 0.45 * (1.0 - uRainIntensity * 0.72), 0.0, 0.55));
 
-          float distFog = smoothstep(uFogRange * 0.24, uLodOuterRadius * 0.98, radialDist);
+          float distFog = smoothstep(uFogRange * 0.26, uLodOuterRadius * 0.99, radialDist);
           float valleyBand = exp(-max(0.0, vLodWorldPos.y - (uSeaLevel + 2.0)) * 0.14);
           float valleyMist = (1.0 - exp(-lodCamDist * 0.012)) * valleyBand * uMistStrength;
           float totalFog = clamp(max(distFog, valleyMist * 0.58), 0.0, 1.0);

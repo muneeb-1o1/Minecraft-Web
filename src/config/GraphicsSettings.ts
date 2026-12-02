@@ -64,6 +64,165 @@ export type GraphicsPreset = 'potato' | 'low' | 'medium' | 'high' | 'ultra' | 'c
 export type LegacyGraphicsPreset = 'fast' | 'rtx-ultra' | 'rtx' | 'fancy' | 'retro';
 export type AnyGraphicsPreset = GraphicsPreset | LegacyGraphicsPreset;
 
+export type GraphicsVariant = 'photoreal' | 'vibrant' | 'vanilla-plus' | 'filmic';
+
+export interface GraphicsVariantConfig {
+  id: GraphicsVariant;
+  label: string;
+  description: string;
+  saturation: number;
+  contrast: number;
+  warmth: number;
+  shadowCoolness: number;
+  exposureMult: number;
+  bloomMult: number;
+  godRaysMult: number;
+  vignetteMult: number;
+  ssaoMult: number;
+  parallaxMult: number;
+  sharpenMult: number;
+  realisticClouds: boolean;
+  preferVoxelClouds: boolean;
+  mistMult: number;
+  sssMult: number;
+  auroraMult: number;
+  waterClarity: number;
+  waterShallowHex: number;
+  waterDeepHex: number;
+}
+
+export const GRAPHICS_VARIANT_ORDER: readonly GraphicsVariant[] = [
+  'photoreal',
+  'vibrant',
+  'vanilla-plus',
+  'filmic'
+];
+
+export const GRAPHICS_VARIANT_CONFIGS: Record<GraphicsVariant, GraphicsVariantConfig> = {
+  photoreal: {
+    id: 'photoreal',
+    label: 'Horizon Photoreal (PBR)',
+    description: 'Physical sky IBL reflections, crystal shallow water, parallax relief & volumetric clouds.',
+    saturation: 1.04,
+    contrast: 1.02,
+    warmth: 0.04,
+    shadowCoolness: 0.16,
+    exposureMult: 1.02,
+    bloomMult: 0.92,
+    godRaysMult: 1.0,
+    vignetteMult: 0.90,
+    ssaoMult: 1.0,
+    parallaxMult: 1.0,
+    sharpenMult: 1.0,
+    realisticClouds: true,
+    preferVoxelClouds: false,
+    mistMult: 1.0,
+    sssMult: 1.0,
+    auroraMult: 1.0,
+    waterClarity: 1.0,
+    waterShallowHex: 0x38e2eb,
+    waterDeepHex: 0x0a3b7a
+  },
+  vibrant: {
+    id: 'vibrant',
+    label: 'Vibrant Fantasy (BSL Glow)',
+    description: 'Lush emerald foliage, tropical turquoise reefs, luminous ores & golden sunbeams.',
+    saturation: 1.18,
+    contrast: 1.05,
+    warmth: 0.12,
+    shadowCoolness: 0.12,
+    exposureMult: 1.04,
+    bloomMult: 1.28,
+    godRaysMult: 1.22,
+    vignetteMult: 0.85,
+    ssaoMult: 0.92,
+    parallaxMult: 1.05,
+    sharpenMult: 0.90,
+    realisticClouds: true,
+    preferVoxelClouds: false,
+    mistMult: 1.12,
+    sssMult: 1.32,
+    auroraMult: 1.25,
+    waterClarity: 1.15,
+    waterShallowHex: 0x3ef5e8,
+    waterDeepHex: 0x0b4b9c
+  },
+  'vanilla-plus': {
+    id: 'vanilla-plus',
+    label: 'Crisp Vanilla+ (Classic)',
+    description: 'Clean authentic voxel colors, classic 3D clouds, soft shadows & crystal water shimmer.',
+    saturation: 1.02,
+    contrast: 1.00,
+    warmth: 0.00,
+    shadowCoolness: 0.06,
+    exposureMult: 1.00,
+    bloomMult: 0.52,
+    godRaysMult: 0.65,
+    vignetteMult: 0.45,
+    ssaoMult: 0.55,
+    parallaxMult: 0.0,
+    sharpenMult: 0.70,
+    realisticClouds: false,
+    preferVoxelClouds: true,
+    mistMult: 0.65,
+    sssMult: 0.55,
+    auroraMult: 0.85,
+    waterClarity: 0.72,
+    waterShallowHex: 0x3b8ef0,
+    waterDeepHex: 0x164499
+  },
+  filmic: {
+    id: 'filmic',
+    label: 'Filmic Cinema (Atmospheric)',
+    description: 'High-contrast cinema grading, cool deep shadows, dense valley mist & dramatic shafts.',
+    saturation: 0.92,
+    contrast: 1.09,
+    warmth: 0.06,
+    shadowCoolness: 0.24,
+    exposureMult: 1.01,
+    bloomMult: 1.05,
+    godRaysMult: 1.35,
+    vignetteMult: 1.35,
+    ssaoMult: 1.20,
+    parallaxMult: 1.15,
+    sharpenMult: 1.15,
+    realisticClouds: true,
+    preferVoxelClouds: false,
+    mistMult: 1.35,
+    sssMult: 0.95,
+    auroraMult: 1.05,
+    waterClarity: 0.95,
+    waterShallowHex: 0x26b7c9,
+    waterDeepHex: 0x07264f
+  }
+};
+
+export function normalizeGraphicsVariant(variant?: string | null): GraphicsVariant {
+  switch ((variant ?? '').trim().toLowerCase()) {
+    case 'photoreal':
+    case 'realistic':
+    case 'ultra-realistic':
+    case 'pbr':
+      return 'photoreal';
+    case 'vibrant':
+    case 'bsl':
+    case 'fantasy':
+    case 'complementary':
+      return 'vibrant';
+    case 'vanilla-plus':
+    case 'vanilla':
+    case 'classic':
+      return 'vanilla-plus';
+    case 'filmic':
+    case 'cinema':
+    case 'noir':
+    case 'moody':
+      return 'filmic';
+    default:
+      return 'photoreal';
+  }
+}
+
 export type CloudQualitySetting = 'fancy' | 'fast' | 'off';
 
 export interface GraphicsPresetConfig {
@@ -89,6 +248,10 @@ export interface GraphicsPresetConfig {
   contrast: number;
   saturation: number;
   vignetteStrength: number;
+  ssaoStrength: number;
+  parallaxStrength: number;
+  sharpenStrength: number;
+  skyIblStrength: number;
 }
 
 export const GRAPHICS_PRESET_ORDER: readonly GraphicsPreset[] = [
@@ -122,7 +285,11 @@ const POTATO_CFG: GraphicsPresetConfig = {
   exposure: 1.0,
   contrast: 1.0,
   saturation: 1.0,
-  vignetteStrength: 0.0
+  vignetteStrength: 0.0,
+  ssaoStrength: 0.0,
+  parallaxStrength: 0.0,
+  sharpenStrength: 0.0,
+  skyIblStrength: 0.0
 };
 
 const LOW_CFG: GraphicsPresetConfig = {
@@ -147,7 +314,11 @@ const LOW_CFG: GraphicsPresetConfig = {
   exposure: 1.0,
   contrast: 1.0,
   saturation: 1.01,
-  vignetteStrength: 0.0
+  vignetteStrength: 0.0,
+  ssaoStrength: 0.0,
+  parallaxStrength: 0.0,
+  sharpenStrength: 0.0,
+  skyIblStrength: 0.15
 };
 
 export const GRAPHICS_PRESET_CONFIGS: Record<GraphicsPreset, GraphicsPresetConfig> & {
@@ -175,22 +346,26 @@ export const GRAPHICS_PRESET_CONFIGS: Record<GraphicsPreset, GraphicsPresetConfi
     pipelineEnabled: false,
     dynamicLightCount: 2,
     maxDpr: 1.0,
-    exposure: 1.00,
+    exposure: 1.02,
     contrast: 1.00,
     saturation: 1.02,
-    vignetteStrength: 0.010
+    vignetteStrength: 0.008,
+    ssaoStrength: 0.0,
+    parallaxStrength: 0.0,
+    sharpenStrength: 0.0,
+    skyIblStrength: 0.55
   },
   high: {
     id: 'high',
-    label: 'High (HDR + God Rays)',
+    label: 'High (HDR + SSAO + God Rays)',
     shadowResolution: 2048,
     cutoutShadows: false,
     shadowFrustum: 56,
     cloudQuality: 'fancy',
     bloomEnabled: true,
-    bloomStrength: 0.15,
+    bloomStrength: 0.16,
     bloomRadius: 0.34,
-    bloomThreshold: 0.91,
+    bloomThreshold: 0.92,
     godRaysEnabled: true,
     renderDistance: 6,
     lodRadiusChunks: 20,
@@ -199,14 +374,18 @@ export const GRAPHICS_PRESET_CONFIGS: Record<GraphicsPreset, GraphicsPresetConfi
     pipelineEnabled: true,
     dynamicLightCount: 4,
     maxDpr: 1.25,
-    exposure: 1.03,
+    exposure: 1.04,
     contrast: 1.01,
-    saturation: 1.04,
-    vignetteStrength: 0.016
+    saturation: 1.02,
+    vignetteStrength: 0.014,
+    ssaoStrength: 0.62,
+    parallaxStrength: 0.55,
+    sharpenStrength: 0.26,
+    skyIblStrength: 0.82
   },
   ultra: {
     id: 'ultra',
-    label: 'Ultra (Dedicated GPU)',
+    label: 'Ultra (PBR Relief + Contact AO)',
     shadowResolution: 2048,
     cutoutShadows: true,
     shadowFrustum: 64,
@@ -223,22 +402,26 @@ export const GRAPHICS_PRESET_CONFIGS: Record<GraphicsPreset, GraphicsPresetConfi
     pipelineEnabled: true,
     dynamicLightCount: 4,
     maxDpr: 1.5,
-    exposure: 1.06,
-    contrast: 1.03,
-    saturation: 1.06,
-    vignetteStrength: 0.022
+    exposure: 1.05,
+    contrast: 1.02,
+    saturation: 1.03,
+    vignetteStrength: 0.018,
+    ssaoStrength: 0.78,
+    parallaxStrength: 0.90,
+    sharpenStrength: 0.34,
+    skyIblStrength: 1.0
   },
   cinematic: {
     id: 'cinematic',
-    label: 'Cinematic (26-Chunk Horizon)',
+    label: 'Cinematic (4K Shadows + 26-Chunk)',
     shadowResolution: 4096,
     cutoutShadows: true,
     shadowFrustum: 72,
     cloudQuality: 'fancy',
     bloomEnabled: true,
-    bloomStrength: 0.24,
-    bloomRadius: 0.46,
-    bloomThreshold: 0.87,
+    bloomStrength: 0.23,
+    bloomRadius: 0.45,
+    bloomThreshold: 0.88,
     godRaysEnabled: true,
     renderDistance: 8,
     lodRadiusChunks: 26,
@@ -247,10 +430,14 @@ export const GRAPHICS_PRESET_CONFIGS: Record<GraphicsPreset, GraphicsPresetConfi
     pipelineEnabled: true,
     dynamicLightCount: 4,
     maxDpr: 2.0,
-    exposure: 1.08,
-    contrast: 1.04,
-    saturation: 1.08,
-    vignetteStrength: 0.032
+    exposure: 1.06,
+    contrast: 1.03,
+    saturation: 1.04,
+    vignetteStrength: 0.022,
+    ssaoStrength: 0.90,
+    parallaxStrength: 1.15,
+    sharpenStrength: 0.42,
+    skyIblStrength: 1.15
   }
 };
 

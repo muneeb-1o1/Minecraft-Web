@@ -149,7 +149,7 @@ export class WeatherSystem {
     grad.addColorStop(0.85, 'rgba(215, 240, 255, 0.92)');
     grad.addColorStop(1.0, 'rgba(255, 255, 255, 0.0)');
     ctx.fillStyle = grad;
-    ctx.fillRect(-1.5, -22, 3, 44);
+    ctx.fillRect(-1.0, -21, 2, 42);
     ctx.restore();
 
     const tex = new THREE.CanvasTexture(canvas);
@@ -319,7 +319,7 @@ export class WeatherSystem {
       this.currentWindZ = (0.8 + Math.cos(this.elapsedSeconds * 0.32) * 0.6) * windMult;
 
       if (showRain) {
-        this.rainMaterial.opacity = this.rainIntensity * 0.74;
+        this.rainMaterial.opacity = this.rainIntensity * 0.56;
         this.rainPoints.position.set(playerPos.x, originY, playerPos.z);
 
         const posAttr = this.rainGeometry.attributes.position as THREE.BufferAttribute;

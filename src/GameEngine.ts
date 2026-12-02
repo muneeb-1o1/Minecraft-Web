@@ -44,8 +44,11 @@ import {
   calculateRenderDimensions,
   detectRecommendedPreset,
   GRAPHICS_PRESET_CONFIGS,
+  GRAPHICS_VARIANT_CONFIGS,
   GraphicsPreset,
-  normalizeGraphicsPreset
+  GraphicsVariant,
+  normalizeGraphicsPreset,
+  normalizeGraphicsVariant
 } from './config/GraphicsSettings';
 import { SplashSystem } from './gameplay/SplashSystem';
 import { ParticleEmitterSystem } from './gameplay/ParticleEmitter';
@@ -69,7 +72,9 @@ export class Game {
   public rtxPipeline: RTXPipeline | null = null;
   private rtxPipelinePromise: Promise<RTXPipeline> | null = null;
   private activeGraphicsPreset: GraphicsPreset = 'medium';
+  private activeGraphicsVariant: GraphicsVariant = 'photoreal';
   private launchPresetOverride: GraphicsPreset | null = null;
+  private launchVariantOverride: GraphicsVariant | null = null;
   private desiredBloomOverride: boolean | null = null;
   private desiredGodRaysOverride: boolean | null = null;
   private desiredExposure: number | null = null;
@@ -242,6 +247,9 @@ export class Game {
         if (parsed.preset) {
           this.launchPresetOverride = parsed.preset;
         }
+        if (parsed.variant) {
+          this.launchVariantOverride = parsed.variant;
+        }
         if (parsed.seed !== undefined && !this.pendingLaunchMeta) {
           this.pendingLaunchMeta = this.mainMenu.ensureSharedWorldMeta({
             seed: parsed.seed,
@@ -261,6 +269,9 @@ export class Game {
       this.setGraphicsPreset(this.benchPresetOverride as AnyGraphicsPreset);
     } else if (this.launchPresetOverride) {
       this.setGraphicsPreset(this.launchPresetOverride);
+    }
+    if (this.launchVariantOverride) {
+      this.setGraphicsVariant(this.launchVariantOverride);
     }
     this.applyResolution(this.currentResolutionPreset, this.currentRenderScale);
 
@@ -314,6 +325,7 @@ export class Game {
         this.rtxPipeline = pipe;
         const preset = this.activeGraphicsPreset || this.options?.currentGraphicsPreset || 'medium';
         pipe.setGraphicsPreset(preset);
+        pipe.setGraphicsVariant(this.activeGraphicsVariant);
         if (pipe.isEnabled) {
           this.renderer.toneMapping = THREE.NoToneMapping;
           this.renderer.toneMappingExposure = 1.0;
@@ -427,6 +439,7 @@ export class Game {
     const normalized = normalizeGraphicsPreset(preset);
     this.activeGraphicsPreset = normalized;
     const cfg = GRAPHICS_PRESET_CONFIGS[normalized];
+    const vCfg = GRAPHICS_VARIANT_CONFIGS[this.activeGraphicsVariant];
 
     this.renderer.shadowMap.enabled = cfg.shadowResolution > 0;
     this.renderer.shadowMap.type = (normalized === 'high' || normalized === 'ultra' || normalized === 'cinematic')
@@ -435,10 +448,12 @@ export class Game {
     this.dayNight.setShadowResolution(cfg.shadowResolution);
     this.dayNight.setShadowFrustum(cfg.shadowFrustum);
     this.dayNight.setCloudQuality(cfg.cloudQuality);
+    this.dayNight.setRealisticClouds(vCfg.realisticClouds && normalized !== 'potato' && normalized !== 'low');
     if (this.isInGame) {
       this.world.renderDistance = cfg.renderDistance;
     }
     this.world.setGraphicsPreset(normalized);
+    this.world.setGraphicsVariant(this.activeGraphicsVariant, normalized);
     this.world.setCutoutShadows(cfg.cutoutShadows);
     this.player?.setDynamicTorchEnabled(cfg.dynamicLightCount > 0);
     this.fpsGuardian.configure(normalized, this.currentRenderScale, preserveManualOverride);
@@ -448,27 +463,59 @@ export class Game {
       this.desiredGodRaysOverride = null;
       if (this.rtxPipeline) {
         this.rtxPipeline.setGraphicsPreset(normalized);
+        this.rtxPipeline.setGraphicsVariant(this.activeGraphicsVariant);
         this.renderer.toneMapping = THREE.NoToneMapping;
         this.renderer.toneMappingExposure = 1.0;
       } else {
         this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-        this.renderer.toneMappingExposure = cfg.exposure;
+        this.renderer.toneMappingExposure = cfg.exposure * vCfg.exposureMult;
         void this.ensureRtxPipeline();
       }
     } else {
       this.rtxPipeline?.setGraphicsPreset(normalized);
+      this.rtxPipeline?.setGraphicsVariant(this.activeGraphicsVariant);
       if (normalized === 'potato' || normalized === 'low') {
         this.renderer.toneMapping = THREE.LinearToneMapping;
-        this.renderer.toneMappingExposure = 0.96;
+        this.renderer.toneMappingExposure = 0.96 * vCfg.exposureMult;
       } else {
         // Balanced single-pass direct rendering uses native ACES Filmic tonemapping
         this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-        this.renderer.toneMappingExposure = 1.05;
+        this.renderer.toneMappingExposure = 1.05 * vCfg.exposureMult;
       }
     }
 
     if (this.options) {
+      if (this.options.currentGraphicsPreset !== normalized) {
+        this.options.currentGraphicsPreset = normalized;
+        this.options.syncAllUI();
+      }
       this.applyResolution(this.currentResolutionPreset, this.currentRenderScale);
+    }
+    this.pausedRenderDirty = true;
+  }
+
+  public setGraphicsVariant(variant: GraphicsVariant | string) {
+    const normalized = normalizeGraphicsVariant(variant);
+    this.activeGraphicsVariant = normalized;
+    const vCfg = GRAPHICS_VARIANT_CONFIGS[normalized];
+    const pCfg = GRAPHICS_PRESET_CONFIGS[this.activeGraphicsPreset];
+
+    const allowVolumetric = vCfg.realisticClouds && this.activeGraphicsPreset !== 'potato' && this.activeGraphicsPreset !== 'low';
+    this.dayNight.setRealisticClouds(allowVolumetric);
+    this.world.setGraphicsVariant(normalized, this.activeGraphicsPreset);
+    this.rtxPipeline?.setGraphicsVariant(normalized);
+
+    if (!pCfg.pipelineEnabled) {
+      const baseExp = this.activeGraphicsPreset === 'potato' || this.activeGraphicsPreset === 'low' ? 0.96 : 1.05;
+      this.renderer.toneMappingExposure = baseExp * vCfg.exposureMult;
+    }
+
+    if (this.debugScreen) {
+      this.debugScreen.variantLabel = normalized;
+    }
+    if (this.options && this.options.currentGraphicsVariant !== normalized) {
+      this.options.currentGraphicsVariant = normalized;
+      this.options.syncAllUI?.();
     }
     this.pausedRenderDirty = true;
   }
@@ -708,6 +755,7 @@ export class Game {
         applyResolution: (preset, scale) => this.applyResolution(preset, scale),
         onManualResolutionChange: (scale) => this.fpsGuardian.setManualOverride(true, scale),
         setGraphicsPreset: (preset) => this.setGraphicsPreset(preset),
+        setGraphicsVariant: (variant) => this.setGraphicsVariant(variant),
         setExposure: (val) => this.setExposure(val),
         setToneMapping: (mode) => this.setToneMapping(mode),
         setTargetFps: (fps) => this.setTargetFps(fps),
@@ -969,7 +1017,7 @@ export class Game {
         typeof window !== 'undefined' && typeof window.location?.href === 'string'
           ? window.location.href
           : 'https://minecraft-web.pages.dev/';
-      return buildShareUrl(baseHref, this.currentWorldMeta, this.activeGraphicsPreset);
+      return buildShareUrl(baseHref, this.currentWorldMeta, this.activeGraphicsPreset, this.activeGraphicsVariant);
     };
 
     this.pauseMenu.onQuitToTitle = async () => {
@@ -1016,6 +1064,9 @@ export class Game {
         saved.graphicsPreset = 'medium';
       }
       this.options.applySettingsState(saved);
+      if (!saved.graphicsVariant) {
+        this.setGraphicsVariant('photoreal');
+      }
     } else {
       const mobile = isEligibleMobileDevice();
       if (mobile) {
@@ -1038,6 +1089,7 @@ export class Game {
           ? 'medium'
           : detectRecommendedPreset({ rendererStr, maxTextureSize, isMobile: mobile });
       this.setGraphicsPreset(recommended);
+      this.setGraphicsVariant('photoreal');
     }
 
     this.options.onSettingsChanged = () => {
@@ -1246,8 +1298,9 @@ export class Game {
     this.lastBiomeBlockX = Number.NaN;
     this.lastBiomeBlockZ = Number.NaN;
 
-    // Reapply current graphics preset & render distance (preserving user's custom scale if locked)
+    // Reapply current graphics preset & variant (preserving user's custom scale if locked)
     this.setGraphicsPreset((this.benchPresetOverride as AnyGraphicsPreset | null) || this.options.currentGraphicsPreset, true);
+    this.setGraphicsVariant(this.activeGraphicsVariant);
     if (!this.benchPresetOverride) {
       this.world.renderDistance = this.options.currentRenderDistance || 6;
     }
@@ -1519,7 +1572,11 @@ export class Game {
               : this.cachedAtmosBiome === BiomeType.DESERT || this.cachedAtmosBiome === BiomeType.BADLANDS
                 ? 0.22
                 : 0.65;
-          const auroraStrength = auroraBiomeBoost * Math.max(0.15, 1.0 - this.weatherSystem.rainIntensity * 0.85);
+          const vCfg = GRAPHICS_VARIANT_CONFIGS[this.activeGraphicsVariant];
+          const auroraStrength =
+            auroraBiomeBoost *
+            vCfg.auroraMult *
+            Math.max(0.15, 1.0 - this.weatherSystem.rainIntensity * 0.85);
           this.dayNight.update(
             dt,
             this.player.position,
@@ -1676,14 +1733,15 @@ export class Game {
           ? Math.max(0.05, this.dayNight.sunLight.intensity)
           : 0.4;
 
+      const activeVariantCfg = GRAPHICS_VARIANT_CONFIGS[this.activeGraphicsVariant];
       const rainIntensity = this.isInGame ? this.weatherSystem.rainIntensity : 0.0;
       const wetness = this.isInGame ? this.weatherSystem.getSurfaceWetness() : 0.0;
       const windStrength = this.isInGame ? this.weatherSystem.getWindStrength() : 1.05;
       const sunElev = this.dayNight.getSunElevation();
       const goldenMist = THREE.MathUtils.clamp(1.0 - Math.abs(sunElev - 0.04) / 0.28, 0.0, 1.0);
       const mistStrength = this.isInGame
-        ? THREE.MathUtils.clamp(0.22 + goldenMist * 0.34 + rainIntensity * 0.38, 0.14, 0.85)
-        : 0.34;
+        ? THREE.MathUtils.clamp((0.20 + goldenMist * 0.30 + rainIntensity * 0.36) * activeVariantCfg.mistMult, 0.10, 0.85)
+        : 0.32 * activeVariantCfg.mistMult;
       const lodRadius =
         this.world.currentDimension === 'overworld' ? this.world.lodManager.lodRadiusChunks : 0;
       const effectiveRadiusBlocks =
@@ -1736,7 +1794,8 @@ export class Game {
           this.dayNight.getSunPosition(),
           this.dayNight.getSunElevation(),
           timeSec,
-          isHeadUnderwater
+          isHeadUnderwater,
+          this.isInGame ? this.weatherSystem.getSunAttenuation() : 1.0
         );
         this.rtxPipeline.render(dt);
       } else {
