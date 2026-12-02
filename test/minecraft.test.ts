@@ -4137,7 +4137,77 @@ test('RTXPipeline: synchronizes SSAO contact AO, sharpening, and grading uniform
   }
 });
 
+// 103. Native Wildlife (Wolf, Rabbit, Bee, Squid), Sheep Shearing & Shears Crafting
+test('Native Wildlife & Shears: crafts Shears, shears & regrows Sheep wool, tames/sits Wolves, and shares MobResourceCache for Rabbits/Bees/Squids', () => {
+  assert.ok(ITEM_DEFS[ItemId.SHEARS], 'ItemId.SHEARS must exist in ITEM_DEFS');
+  const crafter = new CraftingManager();
+  const shearsMatch = crafter.evaluate([
+    null, { id: ItemId.IRON_INGOT, count: 1 },
+    { id: ItemId.IRON_INGOT, count: 1 }, null
+  ], 2);
+  assert.ok(shearsMatch, '2x2 diagonal iron ingots must match Shears recipe');
+  assert.equal(shearsMatch!.id, ItemId.SHEARS);
 
+  const scene = new THREE.Scene();
+  const atlas = new TextureAtlas();
+  const world = new World(scene, atlas, 2026, 'default');
+  const sounds = new SoundManager();
+  const mgr = new MobManager(scene, world, sounds);
+  try {
+    const wolf = mgr.spawnMob(MobType.WOLF, 4, 54, 4);
+    const wolf2 = mgr.spawnMob(MobType.WOLF, 5, 54, 5);
+    assert.equal(wolf.bodyMesh.geometry, wolf2.bodyMesh.geometry, 'Wolves must share cached body geometry');
+    assert.ok(!wolf.isTamed && !wolf.wolfCollarMesh?.visible, 'Wild wolf starts untamed without red collar');
+    assert.ok(wolf.isFavoredFood(ItemId.BONE), 'Wolf must favor Bones');
+    assert.equal(wolf.tameWithBone(), true);
+    assert.ok(wolf.isTamed && wolf.wolfCollarMesh?.visible, 'Bone taming must show collar cleanly');
+    assert.equal(wolf.toggleSitting(), true);
+    assert.ok(wolf.isSitting, 'Right-click toggleSitting must sit tamed wolf');
 
+    const rabbit = mgr.spawnMob(MobType.RABBIT, 6, 54, 6);
+    const bee = mgr.spawnMob(MobType.BEE, 8, 56, 8);
+    const squid = mgr.spawnMob(MobType.SQUID, 10, 44, 10);
+    assert.ok(rabbit.isFavoredFood(Block.DANDELION) && bee.isFavoredFood(Block.POPPY));
+    assert.ok(bee.isAerial && squid.isAquatic && !squid.isFish);
+    assert.ok(squid.getDeathDrops().some((d) => d.id === ItemId.COAL));
 
+    const sheep = mgr.spawnMob(MobType.SHEEP, 12, 54, 12);
+    const initialBodyGeo = sheep.bodyMesh.geometry;
+    const droppedWool = sheep.shear();
+    assert.ok(droppedWool >= 1 && droppedWool <= 3 && sheep.isSheared);
+    assert.notEqual(sheep.bodyMesh.geometry, initialBodyGeo, 'Sheared sheep swaps to slimmer body geometry');
+    assert.equal(sheep.shear(), 0, 'Already-sheared sheep cannot be sheared again');
+    sheep.update(25.0, world, new THREE.Vector3(12, 54, 12), () => {}, () => {}, mgr.mobs, 0);
+    assert.ok(!sheep.isSheared, 'Sheep wool regrows after grazing interval');
+  } finally {
+    for (const m of mgr.mobs) m.dispose();
+    world.dispose();
+  }
+});
 
+// 104. Natural Continuous Biome Transitions & Instant DayNightCycle.setTime Vector Sync
+test('World Naturalism: smoothstep biome heights avoid artificial shear cliffs and DayNightCycle.setTime syncs sunDir/moonDir immediately', () => {
+  const gen = new TerrainGenerator(2026, 'default');
+  // Sweep along multiple slices checking there are no extreme vertical spikes from discrete biome snapping
+  let maxSingleStep = 0;
+  for (let z = -120; z <= 120; z += 24) {
+    let prevH = gen.getHeight(-160, z);
+    for (let x = -159; x <= 160; x++) {
+      const h = gen.getHeight(x, z);
+      const diff = Math.abs(h - prevH);
+      if (diff > maxSingleStep) maxSingleStep = diff;
+      prevH = h;
+    }
+  }
+  assert.ok(maxSingleStep <= 10, `Expected smooth biome slope transitions (max step <= 10), saw ${maxSingleStep}`);
+
+  // Confirm DayNightCycle.setTime updates sun vector before tick update runs
+  const scene = new THREE.Scene();
+  const dn = new DayNightCycle(scene);
+  dn.setTime(6000);
+  const noonDir = dn.getSunDirection();
+  assert.ok(noonDir.y > 0.85, `Noon sun elevation should update immediately after setTime(6000), got ${noonDir.y}`);
+  dn.setTime(18000);
+  const midDir = dn.getSunDirection();
+  assert.ok(midDir.y < -0.85, `Midnight sun elevation should update immediately after setTime(18000), got ${midDir.y}`);
+});

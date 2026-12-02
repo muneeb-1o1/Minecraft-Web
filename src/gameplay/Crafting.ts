@@ -207,6 +207,18 @@ export class CraftingManager {
     registerShovel('iron_shovel', ItemId.IRON_INGOT, ItemId.IRON_SHOVEL);
     registerShovel('diamond_shovel', ItemId.DIAMOND, ItemId.DIAMOND_SHOVEL);
 
+    // 9b. Shears: 2 Iron Ingots diagonally (2x2)
+    this.registerRecipe({
+      id: 'shears',
+      category: 'tools',
+      width: 2, height: 2,
+      pattern: [
+        null, ItemId.IRON_INGOT,
+        ItemId.IRON_INGOT, null
+      ],
+      output: { id: ItemId.SHEARS, count: 1 }
+    });
+
     // 10. Furnace: 8 Cobblestone ring (3x3)
     this.registerRecipe({
       id: 'furnace',

@@ -21,7 +21,11 @@ export enum MobType {
   SKELETON = 'skeleton',
   SPIDER = 'spider',
   ENDERMAN = 'enderman',
-  ENDER_DRAGON = 'ender_dragon'
+  ENDER_DRAGON = 'ender_dragon',
+  WOLF = 'wolf',
+  RABBIT = 'rabbit',
+  BEE = 'bee',
+  SQUID = 'squid'
 }
 
 export interface MobDrop {
@@ -739,6 +743,116 @@ const MobTextures = {
     // Anvil base
     ctx.fillStyle = '#6f695e';
     ctx.fillRect(0, 24, w, 8);
+  }),
+
+  // --- WOLF ---
+  wolfHead: () => createMobTexture(32, 32, (ctx, w, h) => {
+    for (let y = 0; y < h; y += 4) {
+      for (let x = 0; x < w; x += 4) {
+        ctx.fillStyle = (x + y) % 8 === 0 ? '#d8d5ce' : '#c9c6be';
+        ctx.fillRect(x, y, 4, 4);
+      }
+    }
+    ctx.fillStyle = '#9e9b93';
+    ctx.fillRect(0, 0, w, 6);
+    // Crisp dark eyes
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(4, 14, 6, 4);
+    ctx.fillRect(22, 14, 6, 4);
+    ctx.fillStyle = '#18181a';
+    ctx.fillRect(6, 14, 4, 4);
+    ctx.fillRect(22, 14, 4, 4);
+    // Muzzle pale band
+    ctx.fillStyle = '#ebe8e0';
+    ctx.fillRect(8, 20, 16, 12);
+    ctx.fillStyle = '#242222';
+    ctx.fillRect(12, 22, 8, 4);
+  }),
+  wolfBody: () => createMobTexture(32, 32, (ctx, w, h) => {
+    for (let y = 0; y < h; y += 4) {
+      for (let x = 0; x < w; x += 4) {
+        ctx.fillStyle = (x + y) % 8 === 0 ? '#d6d2c9' : ((x * y) % 7 === 0 ? '#bcb8ae' : '#cbc7be');
+        ctx.fillRect(x, y, 4, 4);
+      }
+    }
+    // Lighter ruff & belly shading
+    ctx.fillStyle = '#e5e2d9';
+    ctx.fillRect(0, 0, w, 8);
+  }),
+
+  // --- RABBIT ---
+  rabbitHead: () => createMobTexture(16, 16, (ctx, w, h) => {
+    for (let y = 0; y < h; y += 2) {
+      for (let x = 0; x < w; x += 2) {
+        ctx.fillStyle = (x + y) % 4 === 0 ? '#b78b62' : '#c69a70';
+        ctx.fillRect(x, y, 2, 2);
+      }
+    }
+    ctx.fillStyle = '#1d140e';
+    ctx.fillRect(2, 6, 3, 3);
+    ctx.fillRect(11, 6, 3, 3);
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(2, 6, 1, 1);
+    ctx.fillRect(11, 6, 1, 1);
+    // Pink bunny nose
+    ctx.fillStyle = '#e8969e';
+    ctx.fillRect(6, 10, 4, 2);
+  }),
+  rabbitBody: () => createMobTexture(16, 16, (ctx, w, h) => {
+    for (let y = 0; y < h; y += 2) {
+      for (let x = 0; x < w; x += 2) {
+        ctx.fillStyle = (x + y) % 4 === 0 ? '#b3865c' : '#c89e74';
+        ctx.fillRect(x, y, 2, 2);
+      }
+    }
+    ctx.fillStyle = '#e8d8c6';
+    ctx.fillRect(4, 10, 8, 6);
+  }),
+
+  // --- BEE ---
+  beeHead: () => createMobTexture(16, 16, (ctx, w, h) => {
+    ctx.fillStyle = '#ebb424';
+    ctx.fillRect(0, 0, w, h);
+    ctx.fillStyle = '#332418';
+    ctx.fillRect(0, 0, w, 4);
+    // Bright pixel azure eyes
+    ctx.fillStyle = '#18181c';
+    ctx.fillRect(1, 5, 4, 6);
+    ctx.fillRect(11, 5, 4, 6);
+    ctx.fillStyle = '#9be8ff';
+    ctx.fillRect(2, 6, 2, 2);
+    ctx.fillRect(12, 6, 2, 2);
+  }),
+  beeBody: () => createMobTexture(16, 16, (ctx, w, h) => {
+    ctx.fillStyle = '#ebb424';
+    ctx.fillRect(0, 0, w, h);
+    // Characteristic alternating bumblebee charcoal bands
+    ctx.fillStyle = '#2d2015';
+    ctx.fillRect(0, 3, w, 3);
+    ctx.fillRect(0, 9, w, 3);
+    ctx.fillRect(0, 14, w, 2);
+    ctx.fillStyle = '#ffd54f';
+    ctx.fillRect(2, 0, 12, 2);
+  }),
+
+  // --- SQUID ---
+  squidBody: () => createMobTexture(32, 32, (ctx, w, h) => {
+    for (let y = 0; y < h; y += 4) {
+      for (let x = 0; x < w; x += 4) {
+        ctx.fillStyle = (x + y) % 8 === 0 ? '#2b3e5a' : ((x * y) % 5 === 0 ? '#1e2c44' : '#354b6b');
+        ctx.fillRect(x, y, 4, 4);
+      }
+    }
+    // Native squid eyes & mottled suckers
+    ctx.fillStyle = '#7c8ca3';
+    ctx.fillRect(8, 6, 4, 4);
+    ctx.fillRect(20, 18, 4, 4);
+    ctx.fillStyle = '#f2efe4';
+    ctx.fillRect(4, 22, 6, 6);
+    ctx.fillRect(22, 22, 6, 6);
+    ctx.fillStyle = '#141720';
+    ctx.fillRect(6, 24, 3, 3);
+    ctx.fillRect(23, 24, 3, 3);
   })
 };
 
@@ -813,9 +927,22 @@ export class Mob {
   public dragonOrbitAngle: number = 0;
   public teleportCooldown: number = 0;
   public pounceCooldown: number = 0;
+  public isTamed: boolean = false;
+  public isSitting: boolean = false;
+  public isSheared: boolean = false;
+  public shearRegrowTimer: number = 0;
+  public sheepCoatVariant: 'white' | 'light_grey' | 'brown' | 'pink' = 'white';
+  public wolfCollarMesh?: THREE.Mesh;
+  public hoverPhase: number = Math.random() * Math.PI * 2;
   private cachedWorld?: World;
   public get isFish(): boolean {
     return this.type === MobType.FISH || this.type === MobType.COD || this.type === MobType.SALMON;
+  }
+  public get isAquatic(): boolean {
+    return this.isFish || this.type === MobType.SQUID;
+  }
+  public get isAerial(): boolean {
+    return this.type === MobType.BEE;
   }
 
   // Food Luring & Breeding
@@ -857,13 +984,16 @@ export class Mob {
         this.health = this.maxHealth = 10;
         this.buildPig();
         break;
-      case MobType.SHEEP:
+      case MobType.SHEEP: {
         this.width = 0.9;
         this.height = 1.3;
         this.depth = 1.2;
         this.health = this.maxHealth = 8;
+        const roll = (Math.abs(id * 37) % 100);
+        this.sheepCoatVariant = roll < 2 ? 'pink' : roll < 12 ? 'brown' : roll < 28 ? 'light_grey' : 'white';
         this.buildSheep();
         break;
+      }
       case MobType.CHICKEN:
         this.width = 0.5;
         this.height = 0.7;
@@ -988,6 +1118,42 @@ export class Mob {
         this.moveSpeed = 9.0;
         this.buildEnderDragon();
         break;
+      case MobType.WOLF:
+        this.width = 0.6;
+        this.height = 0.85;
+        this.depth = 0.95;
+        this.health = this.maxHealth = 8;
+        this.isHostile = false;
+        this.moveSpeed = 3.1;
+        this.buildWolf();
+        break;
+      case MobType.RABBIT:
+        this.width = 0.4;
+        this.height = 0.5;
+        this.depth = 0.55;
+        this.health = this.maxHealth = 4;
+        this.isHostile = false;
+        this.moveSpeed = 2.9;
+        this.buildRabbit();
+        break;
+      case MobType.BEE:
+        this.width = 0.5;
+        this.height = 0.5;
+        this.depth = 0.6;
+        this.health = this.maxHealth = 6;
+        this.isHostile = false;
+        this.moveSpeed = 2.6;
+        this.buildBee();
+        break;
+      case MobType.SQUID:
+        this.width = 0.8;
+        this.height = 0.95;
+        this.depth = 0.8;
+        this.health = this.maxHealth = 10;
+        this.isHostile = false;
+        this.moveSpeed = 1.65;
+        this.buildSquid();
+        break;
     }
 
     // Cast shadows only from primary body/head torso meshes; keep small limbs/fins/tails shadow-cast free
@@ -998,7 +1164,7 @@ export class Mob {
         mesh.receiveShadow = true;
       }
     });
-    if (!this.isFish && type !== MobType.GHAST && type !== MobType.ENDER_DRAGON) {
+    if (!this.isAquatic && type !== MobType.GHAST && type !== MobType.ENDER_DRAGON) {
       const { geo, mat } = getSharedContactShadowResources();
       const shadowMesh = new THREE.Mesh(geo, mat);
       shadowMesh.scale.set(this.width * 1.15, 1, this.depth * 1.15);
@@ -1196,6 +1362,13 @@ export class Mob {
     }
   }
 
+  private getSheepFleeceMaterial(assets: MobSpeciesAssets): THREE.MeshLambertMaterial {
+    if (this.sheepCoatVariant === 'pink' && assets.materials.fleecePink) return assets.materials.fleecePink;
+    if (this.sheepCoatVariant === 'brown' && assets.materials.fleeceBrown) return assets.materials.fleeceBrown;
+    if (this.sheepCoatVariant === 'light_grey' && assets.materials.fleeceLightGrey) return assets.materials.fleeceLightGrey;
+    return assets.materials.fleece;
+  }
+
   private buildSheep() {
     const assets = MobResourceCache.getOrCreate(MobType.SHEEP, () => {
       const headTex = MobTextures.sheepHead();
@@ -1205,20 +1378,26 @@ export class Mob {
         materials: {
           head: new THREE.MeshLambertMaterial({ map: headTex }),
           fleece: new THREE.MeshLambertMaterial({ map: fleeceTex }),
+          fleeceLightGrey: new THREE.MeshLambertMaterial({ map: fleeceTex, color: 0xb6b8be }),
+          fleeceBrown: new THREE.MeshLambertMaterial({ map: fleeceTex, color: 0x7b563a }),
+          fleecePink: new THREE.MeshLambertMaterial({ map: fleeceTex, color: 0xf4a6c6 }),
+          shearedSkin: new THREE.MeshLambertMaterial({ color: 0xcab094 }),
           leg: new THREE.MeshLambertMaterial({ color: 0xcdb195 })
         },
         geometries: {
           body: new THREE.BoxGeometry(0.9, 0.85, 1.2),
+          shearedBody: new THREE.BoxGeometry(0.72, 0.68, 1.08),
           head: new THREE.BoxGeometry(0.48, 0.48, 0.5),
           leg: new THREE.BoxGeometry(0.22, 0.65, 0.22)
         }
       };
     });
 
+    const woolMat = this.getSheepFleeceMaterial(assets);
     // Wool Body
     this.bodyMesh = this.registerPartMesh(
-      new THREE.Mesh(assets.geometries.body, assets.materials.fleece),
-      assets.materials.fleece,
+      new THREE.Mesh(assets.geometries.body, woolMat),
+      woolMat,
       true
     );
     this.bodyMesh.position.set(0, 0.85, 0);
@@ -2192,6 +2371,208 @@ export class Mob {
     this.wingMeshes.push(wingL, wingR);
   }
 
+  private buildWolf() {
+    const assets = MobResourceCache.getOrCreate(MobType.WOLF, () => {
+      const headTex = MobTextures.wolfHead();
+      const bodyTex = MobTextures.wolfBody();
+      return {
+        textures: { head: headTex, body: bodyTex },
+        materials: {
+          head: new THREE.MeshLambertMaterial({ map: headTex }),
+          body: new THREE.MeshLambertMaterial({ map: bodyTex }),
+          fur: new THREE.MeshLambertMaterial({ color: 0xcbc7be }),
+          snout: new THREE.MeshLambertMaterial({ color: 0xe3dfd6 }),
+          collar: new THREE.MeshLambertMaterial({ color: 0xd63232 })
+        },
+        geometries: {
+          body: new THREE.BoxGeometry(0.46, 0.44, 0.72),
+          ruff: new THREE.BoxGeometry(0.52, 0.48, 0.34),
+          collar: new THREE.BoxGeometry(0.50, 0.46, 0.08),
+          head: new THREE.BoxGeometry(0.42, 0.40, 0.42),
+          snout: new THREE.BoxGeometry(0.22, 0.16, 0.18),
+          ear: new THREE.BoxGeometry(0.11, 0.14, 0.08),
+          tail: new THREE.BoxGeometry(0.14, 0.14, 0.48),
+          leg: new THREE.BoxGeometry(0.14, 0.46, 0.14)
+        }
+      };
+    });
+
+    this.bodyMesh = this.registerPartMesh(new THREE.Mesh(assets.geometries.body, assets.materials.body), assets.materials.body, true);
+    this.bodyMesh.position.set(0, 0.56, 0.06);
+    this.group.add(this.bodyMesh);
+
+    const ruff = this.registerPartMesh(new THREE.Mesh(assets.geometries.ruff, assets.materials.fur), assets.materials.fur, true);
+    ruff.position.set(0, 0.02, -0.24);
+    this.bodyMesh.add(ruff);
+
+    const collar = this.registerPartMesh(new THREE.Mesh(assets.geometries.collar, assets.materials.collar), assets.materials.collar, false);
+    collar.position.set(0, 0.03, -0.34);
+    collar.visible = this.isTamed;
+    this.wolfCollarMesh = collar;
+    this.bodyMesh.add(collar);
+
+    const head = this.registerPartMesh(new THREE.Mesh(assets.geometries.head, assets.materials.head), assets.materials.head, true);
+    this.headGroup.position.set(0, 0.64, -0.44);
+    this.headGroup.add(head);
+
+    const snout = this.registerPartMesh(new THREE.Mesh(assets.geometries.snout, assets.materials.snout), assets.materials.snout, false);
+    snout.position.set(0, -0.08, -0.25);
+    const earL = this.registerPartMesh(new THREE.Mesh(assets.geometries.ear, assets.materials.fur), assets.materials.fur, false);
+    earL.position.set(-0.14, 0.25, 0.05);
+    const earR = this.registerPartMesh(new THREE.Mesh(assets.geometries.ear, assets.materials.fur), assets.materials.fur, false);
+    earR.position.set(0.14, 0.25, 0.05);
+    this.headGroup.add(snout, earL, earR);
+
+    const tail = this.registerPartMesh(new THREE.Mesh(assets.geometries.tail, assets.materials.fur), assets.materials.fur, false);
+    tail.position.set(0, 0.08, 0.48);
+    tail.rotation.x = 0.28;
+    this.bodyMesh.add(tail);
+    this.tailMeshes.push(tail);
+
+    const legPositions = [[-0.15, 0.23, -0.22], [0.15, 0.23, -0.22], [-0.15, 0.23, 0.24], [0.15, 0.23, 0.24]];
+    for (const pos of legPositions) {
+      const leg = this.registerPartMesh(new THREE.Mesh(assets.geometries.leg, assets.materials.fur), assets.materials.fur, false);
+      leg.position.set(pos[0], pos[1], pos[2]);
+      this.group.add(leg);
+      this.legMeshes.push(leg);
+    }
+  }
+
+  private buildRabbit() {
+    const assets = MobResourceCache.getOrCreate(MobType.RABBIT, () => {
+      const headTex = MobTextures.rabbitHead();
+      const bodyTex = MobTextures.rabbitBody();
+      return {
+        textures: { head: headTex, body: bodyTex },
+        materials: {
+          head: new THREE.MeshLambertMaterial({ map: headTex }),
+          body: new THREE.MeshLambertMaterial({ map: bodyTex }),
+          fur: new THREE.MeshLambertMaterial({ color: 0xc2976e }),
+          snowFur: new THREE.MeshLambertMaterial({ color: 0xf4f5f7 }),
+          tail: new THREE.MeshLambertMaterial({ color: 0xf7efe4 }),
+          nose: new THREE.MeshLambertMaterial({ color: 0xec929a })
+        },
+        geometries: {
+          body: new THREE.BoxGeometry(0.32, 0.28, 0.44),
+          head: new THREE.BoxGeometry(0.28, 0.24, 0.28),
+          ear: new THREE.BoxGeometry(0.08, 0.24, 0.06),
+          nose: new THREE.BoxGeometry(0.08, 0.05, 0.04),
+          tail: new THREE.BoxGeometry(0.12, 0.12, 0.10),
+          leg: new THREE.BoxGeometry(0.10, 0.18, 0.14)
+        }
+      };
+    });
+
+    const isSnow = Math.abs(this.id % 5) === 0;
+    const coatMat = isSnow ? assets.materials.snowFur : assets.materials.body;
+    const limbMat = isSnow ? assets.materials.snowFur : assets.materials.fur;
+
+    this.bodyMesh = this.registerPartMesh(new THREE.Mesh(assets.geometries.body, coatMat), coatMat, true);
+    this.bodyMesh.position.set(0, 0.24, 0);
+    this.group.add(this.bodyMesh);
+
+    const head = this.registerPartMesh(new THREE.Mesh(assets.geometries.head, isSnow ? assets.materials.snowFur : assets.materials.head), isSnow ? assets.materials.snowFur : assets.materials.head, true);
+    this.headGroup.position.set(0, 0.39, -0.23);
+    const nose = this.registerPartMesh(new THREE.Mesh(assets.geometries.nose, assets.materials.nose), assets.materials.nose, false);
+    nose.position.set(0, -0.02, -0.15);
+    const earL = this.registerPartMesh(new THREE.Mesh(assets.geometries.ear, limbMat), limbMat, false);
+    earL.position.set(-0.07, 0.21, 0.04);
+    const earR = this.registerPartMesh(new THREE.Mesh(assets.geometries.ear, limbMat), limbMat, false);
+    earR.position.set(0.07, 0.21, 0.04);
+    this.headGroup.add(head, nose, earL, earR);
+
+    const tail = this.registerPartMesh(new THREE.Mesh(assets.geometries.tail, assets.materials.tail), assets.materials.tail, false);
+    tail.position.set(0, 0.04, 0.24);
+    this.bodyMesh.add(tail);
+
+    const legPositions = [[-0.10, 0.09, -0.13], [0.10, 0.09, -0.13], [-0.11, 0.09, 0.14], [0.11, 0.09, 0.14]];
+    for (const pos of legPositions) {
+      const leg = this.registerPartMesh(new THREE.Mesh(assets.geometries.leg, limbMat), limbMat, false);
+      leg.position.set(pos[0], pos[1], pos[2]);
+      this.group.add(leg);
+      this.legMeshes.push(leg);
+    }
+  }
+
+  private buildBee() {
+    const assets = MobResourceCache.getOrCreate(MobType.BEE, () => {
+      const headTex = MobTextures.beeHead();
+      const bodyTex = MobTextures.beeBody();
+      return {
+        textures: { head: headTex, body: bodyTex },
+        materials: {
+          head: new THREE.MeshLambertMaterial({ map: headTex }),
+          body: new THREE.MeshLambertMaterial({ map: bodyTex }),
+          wing: new THREE.MeshLambertMaterial({ color: 0xeef9ff, transparent: true, opacity: 0.78, side: THREE.DoubleSide }),
+          antenna: new THREE.MeshLambertMaterial({ color: 0x261d14 })
+        },
+        geometries: {
+          body: new THREE.BoxGeometry(0.42, 0.36, 0.56),
+          face: new THREE.BoxGeometry(0.40, 0.34, 0.06),
+          wing: new THREE.BoxGeometry(0.32, 0.02, 0.22),
+          antenna: new THREE.BoxGeometry(0.03, 0.03, 0.12),
+          leg: new THREE.BoxGeometry(0.04, 0.12, 0.04)
+        }
+      };
+    });
+
+    this.bodyMesh = this.registerPartMesh(new THREE.Mesh(assets.geometries.body, assets.materials.body), assets.materials.body, true);
+    this.bodyMesh.position.set(0, 0.34, 0);
+    this.group.add(this.bodyMesh);
+
+    const face = this.registerPartMesh(new THREE.Mesh(assets.geometries.face, assets.materials.head), assets.materials.head, false);
+    this.headGroup.position.set(0, 0.34, -0.29);
+    const antL = this.registerPartMesh(new THREE.Mesh(assets.geometries.antenna, assets.materials.antenna), assets.materials.antenna, false);
+    antL.position.set(-0.08, 0.08, -0.06);
+    const antR = this.registerPartMesh(new THREE.Mesh(assets.geometries.antenna, assets.materials.antenna), assets.materials.antenna, false);
+    antR.position.set(0.08, 0.08, -0.06);
+    this.headGroup.add(face, antL, antR);
+
+    const wingL = this.registerPartMesh(new THREE.Mesh(assets.geometries.wing, assets.materials.wing), assets.materials.wing, false);
+    wingL.position.set(-0.26, 0.52, -0.02);
+    const wingR = this.registerPartMesh(new THREE.Mesh(assets.geometries.wing, assets.materials.wing), assets.materials.wing, false);
+    wingR.position.set(0.26, 0.52, -0.02);
+    this.group.add(wingL, wingR);
+    this.wingMeshes.push(wingL, wingR);
+
+    for (let i = -1; i <= 1; i++) {
+      const l = this.registerPartMesh(new THREE.Mesh(assets.geometries.leg, assets.materials.antenna), assets.materials.antenna, false);
+      l.position.set(-0.10, 0.12, i * 0.13);
+      const r = this.registerPartMesh(new THREE.Mesh(assets.geometries.leg, assets.materials.antenna), assets.materials.antenna, false);
+      r.position.set(0.10, 0.12, i * 0.13);
+      this.group.add(l, r);
+    }
+  }
+
+  private buildSquid() {
+    const assets = MobResourceCache.getOrCreate(MobType.SQUID, () => {
+      const bodyTex = MobTextures.squidBody();
+      return {
+        textures: { body: bodyTex },
+        materials: {
+          body: new THREE.MeshLambertMaterial({ map: bodyTex }),
+          tentacle: new THREE.MeshLambertMaterial({ color: 0x263751 })
+        },
+        geometries: {
+          body: new THREE.BoxGeometry(0.68, 0.85, 0.68),
+          tentacle: new THREE.BoxGeometry(0.11, 0.72, 0.11)
+        }
+      };
+    });
+
+    this.bodyMesh = this.registerPartMesh(new THREE.Mesh(assets.geometries.body, assets.materials.body), assets.materials.body, false);
+    this.bodyMesh.position.set(0, 0.72, 0);
+    this.group.add(this.bodyMesh);
+
+    for (let i = 0; i < 8; i++) {
+      const angle = (i / 8) * Math.PI * 2;
+      const tMesh = this.registerPartMesh(new THREE.Mesh(assets.geometries.tentacle, assets.materials.tentacle), assets.materials.tentacle, false);
+      tMesh.position.set(Math.cos(angle) * 0.24, 0.15, Math.sin(angle) * 0.24);
+      this.group.add(tMesh);
+      this.tentacleMeshes.push(tMesh);
+    }
+  }
+
   private addMaterial(mat: THREE.MeshLambertMaterial): THREE.MeshLambertMaterial {
     if (!this.materialBaseColors.has(mat)) {
       this.materials.push(mat);
@@ -2307,6 +2688,11 @@ export class Mob {
     } else if ((this.type === MobType.SPIDER || this.type === MobType.ENDERMAN) && !this.isAngry) {
       this.isAngry = true;
       this.isHostile = true;
+    } else if (this.type === MobType.WOLF && !this.isTamed && !this.isAngry) {
+      this.isAngry = true;
+      this.isHostile = true;
+      this.moveSpeed = 3.8;
+      this.sounds.playWolfGrowl();
     }
 
     if (this.type === MobType.ENDERMAN && this.cachedWorld && this.teleportCooldown <= 0) {
@@ -2333,6 +2719,13 @@ export class Mob {
       case MobType.SPIDER: this.sounds.playMobHit(); break;
       case MobType.ENDERMAN: this.sounds.playPortalHum(); break;
       case MobType.ENDER_DRAGON: this.sounds.playGhastWeep(); break;
+      case MobType.WOLF:
+        if (this.isAngry) this.sounds.playWolfGrowl();
+        else this.sounds.playWolfBark();
+        break;
+      case MobType.RABBIT: this.sounds.playRabbitHop(); break;
+      case MobType.BEE: this.sounds.playBeeBuzz(); break;
+      case MobType.SQUID: this.sounds.playSquidSplash(); break;
     }
   }
 
@@ -2351,7 +2744,9 @@ export class Mob {
         pushDrop(ItemId.PORKCHOP, 1 + Math.floor(Math.random() * 2));
         break;
       case MobType.SHEEP:
-        pushDrop(ItemId.WOOL, 1 + Math.floor(Math.random() * 2));
+        if (!this.isSheared) {
+          pushDrop(ItemId.WOOL, 1 + Math.floor(Math.random() * 2));
+        }
         pushDrop(ItemId.RAW_BEEF, 1);
         break;
       case MobType.CHICKEN:
@@ -2401,12 +2796,22 @@ export class Mob {
       case MobType.IRON_GOLEM:
         pushDrop(ItemId.IRON_INGOT, 3 + Math.floor(Math.random() * 3));
         break;
+      case MobType.WOLF:
+        break;
+      case MobType.RABBIT:
+        if (Math.random() < 0.65) pushDrop(ItemId.LEATHER, 1);
+        break;
+      case MobType.BEE:
+        break;
+      case MobType.SQUID:
+        pushDrop(ItemId.COAL, 1 + Math.floor(Math.random() * 2));
+        break;
     }
 
     return drops;
   }
 
-  // --- FOOD LURING & BREEDING HELPERS ---
+  // --- FOOD LURING, BREEDING, TAMING & SHEARING HELPERS ---
 
   public getFavoredFoods(): number[] {
     switch (this.type) {
@@ -2417,6 +2822,12 @@ export class Mob {
         return [ItemId.WHEAT_SEEDS];
       case MobType.PIG:
         return [ItemId.APPLE, ItemId.BREAD, (ItemId as any).CARROT || 174];
+      case MobType.WOLF:
+        return [ItemId.BONE, ItemId.RAW_BEEF, ItemId.PORKCHOP];
+      case MobType.RABBIT:
+        return [ItemId.WHEAT, ItemId.APPLE, Block.DANDELION];
+      case MobType.BEE:
+        return [Block.POPPY, Block.DANDELION, Block.BLUE_ORCHID, Block.PINK_BLOSSOM];
       default:
         return [];
     }
@@ -2428,9 +2839,54 @@ export class Mob {
   }
 
   public feed() {
+    if (this.type === MobType.WOLF && this.isTamed) {
+      this.health = Math.min(this.maxHealth, this.health + 4);
+      this.sounds.playWolfBark();
+      this.onSpawnHearts?.(this.position);
+      return;
+    }
     if (this.isBaby || this.inLove > 0) return;
     this.inLove = 30.0;
     this.onSpawnHearts?.(this.position);
+  }
+
+  public tameWithBone(): boolean {
+    if (this.type !== MobType.WOLF || this.isTamed) return false;
+    this.isTamed = true;
+    this.isAngry = false;
+    this.isHostile = false;
+    this.maxHealth = 20;
+    this.health = 20;
+    this.moveSpeed = 3.6;
+    if (this.wolfCollarMesh) {
+      this.wolfCollarMesh.visible = true;
+    }
+    this.sounds.playWolfBark();
+    this.onSpawnHearts?.(this.position);
+    return true;
+  }
+
+  public toggleSitting(): boolean {
+    if (this.type !== MobType.WOLF || !this.isTamed) return false;
+    this.isSitting = !this.isSitting;
+    this.velocity.x = 0;
+    this.velocity.z = 0;
+    this.isMoving = false;
+    this.sounds.playWolfBark();
+    return true;
+  }
+
+  public shear(): number {
+    if (this.type !== MobType.SHEEP || this.isSheared || this.isBaby) return 0;
+    this.isSheared = true;
+    this.shearRegrowTimer = 24.0;
+    const assets = MobResourceCache.get(MobType.SHEEP);
+    if (assets && this.bodyMesh) {
+      if (assets.geometries.shearedBody) this.bodyMesh.geometry = assets.geometries.shearedBody;
+      if (assets.materials.shearedSkin) this.setPartIdleMaterial(this.bodyMesh, assets.materials.shearedSkin);
+    }
+    this.sounds.playShear();
+    return 1 + Math.floor(Math.random() * 3);
   }
 
   public die() {
@@ -2453,6 +2909,19 @@ export class Mob {
     this.cachedWorld = world;
     if (this.teleportCooldown > 0) this.teleportCooldown = Math.max(0, this.teleportCooldown - dt);
     if (this.pounceCooldown > 0) this.pounceCooldown = Math.max(0, this.pounceCooldown - dt);
+
+    // Sheep wool regrowth while grazing grass
+    if (this.type === MobType.SHEEP && this.isSheared) {
+      this.shearRegrowTimer -= dt;
+      if (this.shearRegrowTimer <= 0) {
+        this.isSheared = false;
+        const assets = MobResourceCache.get(MobType.SHEEP);
+        if (assets && this.bodyMesh) {
+          this.bodyMesh.geometry = assets.geometries.body;
+          this.setPartIdleMaterial(this.bodyMesh, this.getSheepFleeceMaterial(assets));
+        }
+      }
+    }
 
     // Enderman takes rapid water damage and teleports away
     if (this.type === MobType.ENDERMAN && this.inWater) {
@@ -2707,6 +3176,114 @@ export class Mob {
 
     this.aiTimer -= dt;
 
+    // 1b. Squid serene deep-water roam
+    if (this.type === MobType.SQUID) {
+      this.isMoving = true;
+      this.walkCycle += dt * 2.0;
+      if (this.aiTimer <= 0) {
+        this.aiTimer = 3.0 + Math.random() * 4.0;
+        const angle = Math.random() * Math.PI * 2;
+        this.wanderDir.set(Math.sin(angle), 0, Math.cos(angle)).normalize();
+        this.rotationY = angle + Math.PI;
+      }
+      this.velocity.x = this.wanderDir.x * this.moveSpeed;
+      this.velocity.z = this.wanderDir.z * this.moveSpeed;
+      return;
+    }
+
+    // 1c. Bee aerial hover & flower attraction
+    if (this.type === MobType.BEE) {
+      this.walkCycle += dt * 4.0;
+      this.hoverPhase += dt * 3.2;
+      const isHoldingFlower = playerHeldItemId ? this.isFavoredFood(playerHeldItemId) : false;
+      if (isHoldingFlower && distToPlayer <= 8.5) {
+        this.isLured = true;
+        const dx = playerPos.x - this.position.x;
+        const dz = playerPos.z - this.position.z;
+        const angle = Math.atan2(dx, dz);
+        this.rotationY = angle + Math.PI;
+        if (distToPlayer > 1.8) {
+          this.wanderDir.set(Math.sin(angle), 0, Math.cos(angle)).normalize();
+          this.isMoving = true;
+          this.velocity.x = this.wanderDir.x * this.moveSpeed;
+          this.velocity.z = this.wanderDir.z * this.moveSpeed;
+        } else {
+          this.velocity.x *= 0.7;
+          this.velocity.z *= 0.7;
+        }
+        return;
+      }
+      this.isLured = false;
+      if (this.aiTimer <= 0) {
+        this.aiTimer = 2.5 + Math.random() * 4.0;
+        const angle = Math.random() * Math.PI * 2;
+        this.wanderDir.set(Math.sin(angle), 0, Math.cos(angle)).normalize();
+        this.rotationY = angle + Math.PI;
+      }
+      this.isMoving = true;
+      this.velocity.x = this.wanderDir.x * this.moveSpeed * 0.75;
+      this.velocity.z = this.wanderDir.z * this.moveSpeed * 0.75;
+      return;
+    }
+
+    // 1d. Tamed Wolf Guard, Follow & Sit AI
+    if (this.type === MobType.WOLF && this.isTamed) {
+      if (this.attackCooldown > 0) this.attackCooldown -= dt;
+      if (this.isSitting) {
+        this.wanderDir.set(0, 0, 0);
+        this.velocity.x *= 0.6;
+        this.velocity.z *= 0.6;
+        this.isMoving = false;
+        return;
+      }
+
+      // Guard owner against nearby skeletons/zombies/spiders
+      let guardTarget: Mob | null = null;
+      let guardDist = 10.5;
+      if (allMobs) {
+        for (const m of allMobs) {
+          if (!m.isAlive || m === this) continue;
+          if (m.type === MobType.SKELETON || m.type === MobType.ZOMBIE || (m.type === MobType.SPIDER && m.isHostile)) {
+            const d = this.position.distanceTo(m.position);
+            if (d < guardDist) {
+              guardDist = d;
+              guardTarget = m;
+            }
+          }
+        }
+      }
+
+      if (guardTarget) {
+        const dx = guardTarget.position.x - this.position.x;
+        const dz = guardTarget.position.z - this.position.z;
+        const angle = Math.atan2(dx, dz);
+        this.rotationY = angle + Math.PI;
+        this.wanderDir.set(Math.sin(angle), 0, Math.cos(angle)).normalize();
+        this.isMoving = true;
+        this.velocity.x = this.wanderDir.x * (this.moveSpeed * 1.25);
+        this.velocity.z = this.wanderDir.z * (this.moveSpeed * 1.25);
+        if (guardDist < 1.8 && this.attackCooldown <= 0) {
+          this.attackCooldown = 0.85;
+          this.sounds.playWolfBark();
+          guardTarget.takeDamage(4, this.wanderDir);
+        }
+        return;
+      }
+
+      if (distToPlayer > 4.2 && distToPlayer < 28) {
+        const dx = playerPos.x - this.position.x;
+        const dz = playerPos.z - this.position.z;
+        const angle = Math.atan2(dx, dz);
+        this.rotationY = angle + Math.PI;
+        this.wanderDir.set(Math.sin(angle), 0, Math.cos(angle)).normalize();
+        this.isMoving = true;
+        const speedMult = distToPlayer > 10 ? 1.35 : 1.0;
+        this.velocity.x = this.wanderDir.x * this.moveSpeed * speedMult;
+        this.velocity.z = this.wanderDir.z * this.moveSpeed * speedMult;
+        return;
+      }
+    }
+
     if (this.panicTimer > 0) {
       this.panicTimer -= dt;
       // Sprint away in panic
@@ -2723,7 +3300,25 @@ export class Mob {
       return;
     }
 
-    // Mob Food Luring: Cows follow Wheat, Chickens follow Wheat Seeds, Pigs follow Apples/Bread
+    // Shy Rabbit scatter when player approaches closely without favored food
+    if (this.type === MobType.RABBIT && distToPlayer < 3.4 && !(playerHeldItemId && this.isFavoredFood(playerHeldItemId))) {
+      this.panicTimer = 1.6;
+      const dx = this.position.x - playerPos.x;
+      const dz = this.position.z - playerPos.z;
+      const angle = Math.atan2(dx, dz);
+      this.wanderDir.set(Math.sin(angle), 0, Math.cos(angle)).normalize();
+      this.rotationY = angle + Math.PI;
+      this.isMoving = true;
+      if (this.onGround) {
+        this.velocity.y = 3.8;
+        this.onGround = false;
+      }
+      this.velocity.x = this.wanderDir.x * this.moveSpeed * 1.9;
+      this.velocity.z = this.wanderDir.z * this.moveSpeed * 1.9;
+      return;
+    }
+
+    // Mob Food Luring: Cows follow Wheat, Chickens follow Wheat Seeds, Pigs follow Apples/Bread, Wolves Bone
     const isHoldingFood = playerHeldItemId ? this.isFavoredFood(playerHeldItemId) : false;
     if (isHoldingFood && distToPlayer <= 8.0) {
       this.isLured = true;
@@ -2750,12 +3345,13 @@ export class Mob {
     this.isLured = false;
 
     if (this.aiTimer <= 0) {
-      this.aiTimer = 3 + Math.random() * 5;
+      this.aiTimer = this.type === MobType.RABBIT ? 1.4 + Math.random() * 2.4 : 3 + Math.random() * 5;
       // Ambient vocal sounds when near player
       if (distToPlayer < 16 && Math.random() < 0.22) {
         if (this.type === MobType.COW) this.sounds.playCowMoo();
         else if (this.type === MobType.PIG) this.sounds.playPigOink();
         else if (this.type === MobType.SHEEP) this.sounds.playSheepBaa();
+        else if (this.type === MobType.WOLF) this.sounds.playWolfBark();
       }
 
       if (Math.random() < 0.6) {
@@ -2771,6 +3367,10 @@ export class Mob {
 
     if (this.wanderDir.lengthSq() > 0.01) {
       this.isMoving = true;
+      if (this.type === MobType.RABBIT && this.onGround && !this.inWater && Math.random() < dt * 4.5) {
+        this.velocity.y = 3.2;
+        this.onGround = false;
+      }
       this.velocity.x = this.wanderDir.x * this.moveSpeed;
       this.velocity.z = this.wanderDir.z * this.moveSpeed;
     } else {
@@ -3270,16 +3870,47 @@ export class Mob {
       return;
     }
 
-    // Fish specialized aquatic swimming physics
-    if (this.isFish) {
+    // Bee buoyant flower-hover aerial physics
+    if (this.isAerial) {
+      const bx = Math.floor(this.position.x);
+      const bz = Math.floor(this.position.z);
+      const groundH = typeof world.getLoadedOrEstimatedHeight === 'function' ? world.getLoadedOrEstimatedHeight(bx, bz) : 48;
+      const targetHoverY = Math.max(groundH, 48) + 1.35 + Math.sin(this.hoverPhase) * 0.38;
+      this.velocity.y = THREE.MathUtils.clamp((targetHoverY - this.position.y) * 2.2, -1.6, 1.6);
+
+      const nextX = this.position.x + this.velocity.x * dt;
+      if (!this.hasSolidCollisionAt(world, nextX, this.position.y, this.position.z)) {
+        this.position.x = nextX;
+      } else {
+        this.wanderDir.x = -this.wanderDir.x;
+        this.velocity.x = -this.velocity.x;
+        this.rotationY = Math.atan2(this.wanderDir.x, this.wanderDir.z) + Math.PI;
+      }
+      const nextZ = this.position.z + this.velocity.z * dt;
+      if (!this.hasSolidCollisionAt(world, this.position.x, this.position.y, nextZ)) {
+        this.position.z = nextZ;
+      } else {
+        this.wanderDir.z = -this.wanderDir.z;
+        this.velocity.z = -this.velocity.z;
+        this.rotationY = Math.atan2(this.wanderDir.x, this.wanderDir.z) + Math.PI;
+      }
+      this.position.y += this.velocity.y * dt;
+      this.onGround = false;
+      this.inWater = false;
+      return;
+    }
+
+    // Fish & Squid specialized aquatic swimming physics
+    if (this.isAquatic) {
       const bx = Math.floor(this.position.x);
       const by = Math.floor(this.position.y);
       const bz = Math.floor(this.position.z);
       const inWater = world.getBlock(bx, by, bz) === Block.WATER || world.getBlock(bx, by + 1, bz) === Block.WATER;
+      this.inWater = inWater;
 
       if (inWater) {
         this.group.rotation.z = 0;
-        this.velocity.y = Math.sin(this.walkCycle * 2) * 0.22;
+        this.velocity.y = Math.sin(this.walkCycle * (this.type === MobType.SQUID ? 1.2 : 2.0)) * 0.22;
         const nextX = this.position.x + this.velocity.x * dt;
         const nextZ = this.position.z + this.velocity.z * dt;
 
@@ -3312,18 +3943,18 @@ export class Mob {
           this.rotationY += Math.PI;
         }
         // Avoid jumping above surface
-        if (world.getBlock(bx, by + 1, bz) === Block.AIR && this.position.y > by + 0.6) {
+        if (world.getBlock(bx, by + 1, bz) === Block.AIR && this.position.y > by + 0.55) {
           this.velocity.y = -0.5;
         }
       } else {
-        // Flop on dry land
+        // Flop / settle on dry land
         this.velocity.y -= 18.0 * dt;
         this.position.y += this.velocity.y * dt;
         const groundY = typeof world.getSafeSpawnHeight === 'function' ? world.getSafeSpawnHeight(bx, bz) : 4;
         if (this.position.y <= groundY) {
           this.position.y = groundY;
-          this.velocity.y = 2.2 * Math.random();
-          this.group.rotation.z = Math.PI / 2;
+          this.velocity.y = this.isFish ? 2.2 * Math.random() : 0;
+          if (this.isFish) this.group.rotation.z = Math.PI / 2;
         }
       }
       return;
@@ -3355,8 +3986,11 @@ export class Mob {
         }
       }
     } else {
-      // Normal Gravity
+      // Normal Gravity (+ slow-fall feather glide for Chickens!)
       this.velocity.y -= 18.0 * dt;
+      if (this.type === MobType.CHICKEN && this.velocity.y < -2.2) {
+        this.velocity.y = -2.2;
+      }
     }
 
     // Auto step-climbing (jump up 1-block steps smoothly like Minecraft mobs, blocked by fences/2-high walls)
@@ -3437,7 +4071,7 @@ export class Mob {
 
   private updateAnimations(dt: number) {
     if (this.contactShadow) {
-      this.contactShadow.visible = !this.inWater;
+      this.contactShadow.visible = !this.inWater && !this.isAerial;
     }
     if (this.isMoving || (!this.onGround && !this.inWater)) {
       this.walkCycle += dt * 8.0;
@@ -3447,7 +4081,7 @@ export class Mob {
 
     const swing = Math.sin(this.walkCycle) * 0.55;
 
-    // Four-legged mobs (Cow, Pig, Sheep, Creeper)
+    // Four-legged mobs (Cow, Pig, Sheep, Wolf, Rabbit, Creeper)
     if (this.legMeshes.length === 8) {
       // Spider alternating arachnid gait
       for (let i = 0; i < 8; i++) {
@@ -3456,14 +4090,63 @@ export class Mob {
         this.legMeshes[i].rotation.y = sideSign * pairPhase * swing * 0.65;
       }
     } else if (this.legMeshes.length === 4) {
-      this.legMeshes[0].rotation.x = swing;
-      this.legMeshes[1].rotation.x = -swing;
-      this.legMeshes[2].rotation.x = -swing;
-      this.legMeshes[3].rotation.x = swing;
+      if (this.type === MobType.RABBIT) {
+        const hopTilt = !this.onGround ? THREE.MathUtils.clamp(-this.velocity.y * 0.16, -0.45, 0.45) : 0;
+        this.group.rotation.x = hopTilt;
+        this.legMeshes[0].rotation.x = hopTilt * 0.8;
+        this.legMeshes[1].rotation.x = hopTilt * 0.8;
+        this.legMeshes[2].rotation.x = -hopTilt * 1.1;
+        this.legMeshes[3].rotation.x = -hopTilt * 1.1;
+      } else if (this.type === MobType.WOLF && this.isSitting) {
+        if (this.bodyMesh) {
+          this.bodyMesh.position.y = 0.40;
+          this.bodyMesh.rotation.x = -0.35;
+        }
+        this.headGroup.position.y = 0.56;
+        this.legMeshes[0].rotation.x = 0;
+        this.legMeshes[1].rotation.x = 0;
+        this.legMeshes[2].rotation.x = -1.1;
+        this.legMeshes[3].rotation.x = -1.1;
+      } else {
+        if (this.type === MobType.WOLF && this.bodyMesh) {
+          this.bodyMesh.position.y = 0.56;
+          this.bodyMesh.rotation.x = 0;
+          this.headGroup.position.y = 0.64;
+        }
+        this.legMeshes[0].rotation.x = swing;
+        this.legMeshes[1].rotation.x = -swing;
+        this.legMeshes[2].rotation.x = -swing;
+        this.legMeshes[3].rotation.x = swing;
+      }
     } else if (this.legMeshes.length === 2) {
       // Two-legged mobs (Villager, Zombie, Skeleton, Enderman, Chicken)
       this.legMeshes[0].rotation.x = swing;
       this.legMeshes[1].rotation.x = -swing;
+    }
+
+    // Wolf tail angle indicates health & joy
+    if (this.type === MobType.WOLF && this.tailMeshes.length > 0) {
+      const hpRatio = THREE.MathUtils.clamp(this.health / Math.max(1, this.maxHealth), 0, 1);
+      this.tailMeshes[0].rotation.x = 0.25 + (1 - hpRatio) * 0.75;
+      this.tailMeshes[0].rotation.y = this.isTamed ? Math.sin(performance.now() * 0.011) * 0.28 : 0;
+    }
+
+    // Bee rapid iridescent wing flutter
+    if (this.type === MobType.BEE && this.wingMeshes.length === 2) {
+      const flutter = Math.sin(performance.now() * 0.045 + this.hoverPhase) * 0.58;
+      this.wingMeshes[0].rotation.z = flutter;
+      this.wingMeshes[1].rotation.z = -flutter;
+      this.group.rotation.x = THREE.MathUtils.clamp(-this.velocity.y * 0.14, -0.25, 0.25);
+    }
+
+    // Squid rhythmic tentacle pulse flare
+    if (this.type === MobType.SQUID && this.tentacleMeshes.length === 8) {
+      const pulse = 0.25 + 0.35 * (0.5 + 0.5 * Math.sin(this.walkCycle * 2.2));
+      for (let i = 0; i < 8; i++) {
+        const angle = (i / 8) * Math.PI * 2;
+        this.tentacleMeshes[i].rotation.x = Math.sin(angle) * pulse;
+        this.tentacleMeshes[i].rotation.z = -Math.cos(angle) * pulse;
+      }
     }
 
     // Skeleton raised bow-aim arms
