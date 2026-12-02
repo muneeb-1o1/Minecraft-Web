@@ -1,0 +1,110 @@
+import {
+  AnyGraphicsPreset,
+  GraphicsPreset,
+  normalizeGraphicsPreset
+} from './GraphicsSettings';
+
+export interface ParsedLaunchParams {
+  seed?: number;
+  seedRaw?: string;
+  name?: string;
+  gameMode?: 'survival' | 'creative';
+  worldType?: 'default' | 'flat' | 'amplified';
+  preset?: GraphicsPreset;
+  bench?: boolean;
+}
+
+const VALID_PRESETS = new Set<string>([
+  'potato',
+  'low',
+  'medium',
+  'high',
+  'ultra',
+  'cinematic',
+  'fast'
+]);
+
+export function hashSeedString(raw: string): number {
+  let h = 2166136261;
+  for (let i = 0; i < raw.length; i++) {
+    h ^= raw.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return Math.abs(h | 0) % 2147483647;
+}
+
+export function parseLaunchParams(search: string): ParsedLaunchParams {
+  const out: ParsedLaunchParams = {};
+  if (!search) return out;
+
+  const qs = search.startsWith('?') ? search.slice(1) : search;
+  const params = new URLSearchParams(qs);
+
+  const benchRaw = params.get('bench')?.trim().toLowerCase();
+  if (benchRaw === '1' || benchRaw === 'true') {
+    out.bench = true;
+  }
+
+  const seedRaw = params.get('seed')?.trim();
+  if (seedRaw) {
+    out.seedRaw = seedRaw;
+    if (/^-?\d+$/.test(seedRaw)) {
+      const n = Number.parseInt(seedRaw, 10);
+      if (Number.isFinite(n)) {
+        out.seed = Math.trunc(n);
+      }
+    } else {
+      out.seed = hashSeedString(seedRaw);
+    }
+  }
+
+  const modeRaw = params.get('mode')?.trim().toLowerCase();
+  if (modeRaw === 'survival' || modeRaw === 'creative') {
+    out.gameMode = modeRaw;
+  }
+
+  const typeRaw = params.get('type')?.trim().toLowerCase();
+  if (typeRaw === 'default' || typeRaw === 'flat' || typeRaw === 'amplified') {
+    out.worldType = typeRaw;
+  }
+
+  const presetRaw = params.get('preset')?.trim().toLowerCase();
+  if (presetRaw && VALID_PRESETS.has(presetRaw)) {
+    out.preset = normalizeGraphicsPreset(presetRaw as AnyGraphicsPreset);
+  }
+
+  const nameRaw = params.get('name')?.trim();
+  if (nameRaw) {
+    out.name = nameRaw.slice(0, 40);
+  }
+
+  return out;
+}
+
+export function buildShareUrl(
+  baseHref: string,
+  meta: {
+    seed: number;
+    worldType: 'default' | 'flat' | 'amplified';
+    gameMode: 'survival' | 'creative';
+    name?: string;
+  },
+  preset?: GraphicsPreset
+): string {
+  const url = new URL(baseHref);
+  url.searchParams.delete('bench');
+  url.searchParams.set('seed', String(Math.trunc(meta.seed)));
+  url.searchParams.set('mode', meta.gameMode);
+  url.searchParams.set('type', meta.worldType);
+  if (preset) {
+    url.searchParams.set('preset', preset);
+  } else {
+    url.searchParams.delete('preset');
+  }
+  if (meta.name && meta.name.trim()) {
+    url.searchParams.set('name', meta.name.trim().slice(0, 40));
+  } else {
+    url.searchParams.delete('name');
+  }
+  return url.toString();
+}

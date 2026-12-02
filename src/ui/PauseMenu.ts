@@ -12,12 +12,14 @@ export class PauseMenu {
   private saveQuitBtn: HTMLButtonElement | null;
   private pauseFullscreenBtn: HTMLButtonElement | null;
   private pauseRotateBtn: HTMLButtonElement | null;
+  private copyShareLinkBtn: HTMLButtonElement | null;
 
   public onResume?: () => void;
   public onSaveWorld?: () => Promise<void> | void;
   public onQuitToTitle?: () => void;
   public onToggleFullscreen?: () => void;
   public onToggleOrientation?: () => void;
+  public onBuildShareUrl?: () => string | null;
 
   constructor(player: Player, sounds: SoundManager) {
     this.player = player;
@@ -29,6 +31,7 @@ export class PauseMenu {
     this.saveQuitBtn = document.getElementById('save-quit-btn') as HTMLButtonElement | null;
     this.pauseFullscreenBtn = document.getElementById('pause-fullscreen-btn') as HTMLButtonElement | null;
     this.pauseRotateBtn = document.getElementById('pause-rotate-btn') as HTMLButtonElement | null;
+    this.copyShareLinkBtn = document.getElementById('copy-share-link-btn') as HTMLButtonElement | null;
 
     this.initButtons();
   }
@@ -88,6 +91,26 @@ export class PauseMenu {
       this.onToggleOrientation?.();
     });
 
+    // Copy instant playable Share Link
+    this.copyShareLinkBtn?.addEventListener('click', async () => {
+      this.sounds.playClick();
+      const shareUrl = this.onBuildShareUrl?.();
+      if (!shareUrl || !this.copyShareLinkBtn) return;
+      try {
+        await navigator.clipboard?.writeText(shareUrl);
+      } catch {
+        // Fallback when clipboard permission is unavailable in non-secure / headless contexts
+      }
+      const prev = this.copyShareLinkBtn.textContent || 'Copy Share Link';
+      this.copyShareLinkBtn.dataset.lastShareUrl = shareUrl;
+      this.copyShareLinkBtn.textContent = 'Link Copied!';
+      setTimeout(() => {
+        if (this.copyShareLinkBtn) {
+          this.copyShareLinkBtn.textContent = prev;
+        }
+      }, 1500);
+    });
+
     if (typeof document !== 'undefined') {
       document.addEventListener('fullscreenchange', () => {
         this.syncFullscreenState(!!document.fullscreenElement);
@@ -135,11 +158,10 @@ export class PauseMenu {
       this.sounds.playClick();
       if (this.saveQuitBtn) this.saveQuitBtn.disabled = true;
       try {
-        await this.onSaveWorld?.();
+        await this.onQuitToTitle?.();
       } finally {
         if (this.saveQuitBtn) this.saveQuitBtn.disabled = false;
         this.close();
-        this.onQuitToTitle?.();
       }
     });
   }

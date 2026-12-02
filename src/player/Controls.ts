@@ -37,6 +37,8 @@ export class Controls {
   public onDropItem?: () => void;
   public onPointerLock?: () => void;
   public onPointerUnlock?: () => void;
+  public canLockPointer?: () => boolean;
+  private pointerLockNonce: number = 0;
   public onFullscreenChange?: (active: boolean) => void;
   public onFullscreenAttempt?: (result: { active: boolean; supported: boolean }) => void;
   public onOrientationChange?: (locked: boolean) => void;
@@ -124,6 +126,11 @@ export class Controls {
       const wasLocked = this.isLocked;
       this.isLocked = document.pointerLockElement === this.canvas;
       if (this.isLocked) {
+        if (this.canLockPointer && !this.canLockPointer()) {
+          this.isLocked = false;
+          this.unlockPointer();
+          return;
+        }
         this.canvas.focus();
         this.onPointerLock?.();
       } else {
@@ -1019,17 +1026,30 @@ export class Controls {
 
   public lockPointer() {
     if (this.touchEnabled) return;
+    if (this.canLockPointer && !this.canLockPointer()) return;
+    const nonce = ++this.pointerLockNonce;
     try {
       const res = this.canvas.requestPointerLock?.() as unknown as Promise<void> | undefined;
-      if (res && typeof res.catch === 'function') {
-        res.catch(() => {});
+      if (res && typeof res.then === 'function') {
+        res.then(
+          () => {
+            if (nonce !== this.pointerLockNonce || (this.canLockPointer && !this.canLockPointer())) {
+              this.unlockPointer();
+            }
+          },
+          () => {}
+        );
       }
     } catch (_) {}
   }
 
   public unlockPointer() {
-    if (document.exitPointerLock) {
-      document.exitPointerLock();
+    this.pointerLockNonce++;
+    this.isLocked = false;
+    if (typeof document !== 'undefined' && document.exitPointerLock) {
+      try {
+        document.exitPointerLock();
+      } catch (_) {}
     }
   }
 

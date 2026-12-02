@@ -501,6 +501,7 @@
           <button type="button" class="mc-btn" id="pause-fullscreen-btn">Fullscreen: OFF</button>
           <button type="button" class="mc-btn" id="pause-rotate-btn">Rotate View</button>
         </div>
+        <button class="mc-btn" id="copy-share-link-btn">Copy Share Link</button>
         <button class="mc-btn" id="save-progress-btn">Save Progress</button>
         <button class="mc-btn" id="save-quit-btn">Save and Quit to Title</button>
       </div>
@@ -746,7 +747,10 @@
       <div class="world-select-actions">
         <button class="mc-btn" id="play-selected-world-btn" disabled>Play Selected World</button>
         <button class="mc-btn" id="create-new-world-btn">Create New World</button>
+        <button class="mc-btn" id="export-world-btn" disabled>Export .mcweb</button>
+        <button class="mc-btn" id="import-world-btn">Import .mcweb</button>
         <button class="mc-btn" id="cancel-world-select-btn">Cancel</button>
+        <input type="file" id="import-world-input" accept=".mcweb,.json" hidden>
       </div>
     </div>
   </div>

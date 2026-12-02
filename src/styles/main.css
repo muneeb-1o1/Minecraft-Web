@@ -1130,14 +1130,22 @@ body.has-touch #title-rotate-btn {
 }
 
 .world-item {
-  padding: 8px 10px;
+  padding: 10px 12px;
   background: #252525;
   border: 1px solid #3d3d3d;
   cursor: pointer;
   display: flex;
   justify-content: space-between;
   align-items: center;
-  gap: 10px;
+  gap: 12px;
+}
+
+.world-item > div:first-child {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+  line-height: 1.45;
 }
 
 .world-item:hover {
