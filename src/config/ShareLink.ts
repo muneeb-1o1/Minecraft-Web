@@ -6,6 +6,9 @@ import {
   normalizeGraphicsVariant
 } from './GraphicsSettings';
 
+export const MILESTONE_V1_LIVE_URL = 'https://a28f8a04.minecraft-web-2nn.pages.dev/';
+export const MILESTONE_V1_RELEASE_URL = 'https://github.com/muneeb-1o1/Minecraft-Web/releases/tag/v1.0.0-horizon-wildlife';
+
 export interface ParsedLaunchParams {
   seed?: number;
   seedRaw?: string;
@@ -14,6 +17,7 @@ export interface ParsedLaunchParams {
   worldType?: 'default' | 'flat' | 'amplified';
   preset?: GraphicsPreset;
   variant?: GraphicsVariant;
+  edition?: 'v1.0';
   bench?: boolean;
 }
 
@@ -97,6 +101,11 @@ export function parseLaunchParams(search: string): ParsedLaunchParams {
   const variantRaw = (params.get('variant') ?? params.get('style'))?.trim().toLowerCase();
   if (variantRaw && VALID_VARIANTS.has(variantRaw)) {
     out.variant = normalizeGraphicsVariant(variantRaw);
+  }
+
+  const editionRaw = (params.get('edition') ?? params.get('version') ?? params.get('v'))?.trim().toLowerCase();
+  if (editionRaw === 'v1' || editionRaw === 'v1.0' || editionRaw === '1.0' || editionRaw === '1.0.0') {
+    out.edition = 'v1.0';
   }
 
   const nameRaw = params.get('name')?.trim();

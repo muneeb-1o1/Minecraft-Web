@@ -720,7 +720,7 @@
       <!-- Minecraft Logo & Splash Text -->
       <div class="logo-wrapper">
         <div class="minecraft-logo-text">MINECRAFT</div>
-        <div class="horizon-edition-badge">HORIZON EDITION</div>
+        <div class="horizon-edition-badge" id="title-edition-badge">HORIZON EDITION</div>
         <div class="splash-text" id="splash-text">100% Pure WebGL!</div>
       </div>
 
@@ -729,14 +729,17 @@
         <button class="mc-btn mc-btn-primary title-btn" id="quick-play-btn">Quick Play</button>
         <button class="mc-btn title-btn" id="singleplayer-btn">Singleplayer</button>
         <button class="mc-btn title-btn" id="title-options-btn">Options...</button>
-        <button class="mc-btn title-btn" id="title-controls-btn">Controls...</button>
-        <button class="mc-btn title-btn" id="instructions-btn">How To Play</button>
+        <div class="title-btn-row">
+          <button class="mc-btn title-btn" id="title-controls-btn">Controls...</button>
+          <button class="mc-btn title-btn" id="instructions-btn">How To Play</button>
+        </div>
+        <button class="mc-btn title-btn title-btn-milestone" id="play-v1-btn">Play v1.0.0 Milestone</button>
       </div>
 
       <div id="vista-warming-pill" class="vista-warming-pill">Preparing 3D World...</div>
 
       <div class="title-footer">
-        <span>Minecraft Web &bull; Horizon Edition 1.20</span>
+        <span>Minecraft Web &bull; Horizon Edition</span>
         <span>Made with Three.js &amp; WebGL</span>
       </div>
     </div>
@@ -800,6 +803,23 @@
         <p><strong>Sounds:</strong> All audio is generated in real-time with Web Audio API synthesizer. Click anywhere to activate audio!</p>
       </div>
       <button class="mc-btn full-width" id="close-how-to-play-btn">Back</button>
+    </div>
+  </div>
+
+  <!-- Milestone v1.0.0 Archive Launcher Modal -->
+  <div id="v1-milestone-screen" class="screen-modal hidden">
+    <div class="menu-dialog v1-milestone-dialog">
+      <h2 class="menu-title">Horizon v1.0.0 Milestone</h2>
+      <div class="instructions-content">
+        <p><strong>Frozen Snapshot:</strong> Tag <code>v1.0.0-horizon-wildlife</code> (commit <code>38bc974</code>) captures the complete Horizon Wildlife &amp; Ultra-Realism release before Slabs, Stairs, Doors, and Held Torchlight.</p>
+        <p class="v1-milestone-meta" id="v1-milestone-status">Choose the frozen online snapshot or launch v1.0.0 classic ruleset right here (works offline).</p>
+      </div>
+      <div class="menu-button-group">
+        <button type="button" class="mc-btn mc-btn-primary" id="launch-v1-live-btn">Play Frozen v1.0.0 Snapshot (Online)</button>
+        <button type="button" class="mc-btn" id="launch-v1-local-btn">Play v1.0.0 Mode Here (Instant)</button>
+        <a class="mc-btn v1-release-link" id="v1-release-link" href="https://github.com/muneeb-1o1/Minecraft-Web/releases/tag/v1.0.0-horizon-wildlife" target="_blank" rel="noopener noreferrer">View v1.0.0 Release &amp; Source</a>
+        <button type="button" class="mc-btn" id="close-v1-milestone-btn">Back</button>
+      </div>
     </div>
   </div>
 

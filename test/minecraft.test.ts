@@ -4298,3 +4298,103 @@ test('Shaped Building Blocks: crafts Slabs/Stairs/Doors, builds partial meshes, 
     world.dispose();
   }
 });
+
+// 107. Title Menu v1.0.0 Milestone Archive Launcher & URL Edition Parsing
+test('MainMenu v1.0.0 Milestone Launcher: opens modal, triggers instant v1.0 mode, and parses ?edition=v1.0 cleanly', () => {
+  const editionParsed = parseLaunchParams('?edition=v1.0&preset=ultra&mode=creative');
+  assert.equal(editionParsed.edition, 'v1.0');
+  assert.equal(editionParsed.preset, 'ultra');
+  assert.equal(editionParsed.gameMode, 'creative');
+  assert.equal(parseLaunchParams('?version=1.0').edition, 'v1.0');
+
+  const prevDoc = (globalThis as any).document;
+  const prevWin = (globalThis as any).window;
+  const prevStorage = (globalThis as any).localStorage;
+  const listeners: Record<string, () => void> = {};
+
+  const makeClassList = (initial: string[] = []) => {
+    const set = new Set<string>(initial);
+    return {
+      add: (...cls: string[]) => cls.forEach((c) => set.add(c)),
+      remove: (...cls: string[]) => cls.forEach((c) => set.delete(c)),
+      toggle: (c: string, force?: boolean) => {
+        if (force === undefined) set.has(c) ? set.delete(c) : set.add(c);
+        else if (force) set.add(c);
+        else set.delete(c);
+      },
+      contains: (c: string) => set.has(c)
+    };
+  };
+
+  const makeEl = (initial: string[] = []) => ({
+    classList: makeClassList(initial),
+    style: {},
+    textContent: '',
+    value: '',
+    disabled: false,
+    addEventListener: (_ev: string, fn: () => void) => {
+      listeners[_ev] = fn;
+    }
+  });
+
+  const elements: Record<string, any> = {
+    'v1-milestone-screen': makeEl(['screen-modal', 'hidden']),
+    'title-edition-badge': makeEl(),
+    'quick-play-btn': makeEl(),
+    'splash-text': makeEl(),
+    'vista-warming-pill': makeEl(),
+    'loading-screen': makeEl(['screen-modal', 'boot-active']),
+    'loading-bar-fill': makeEl(),
+    'loading-status': makeEl()
+  };
+
+  const clickHandlers: Record<string, () => void> = {};
+  (globalThis as any).localStorage = { getItem: () => null, setItem: () => {} };
+  (globalThis as any).document = {
+    getElementById: (id: string) => {
+      if (!elements[id]) elements[id] = makeEl();
+      const target = elements[id];
+      target.addEventListener = (ev: string, fn: () => void) => {
+        if (ev === 'click') clickHandlers[id] = fn;
+      };
+      return target;
+    },
+    addEventListener: () => {}
+  };
+
+  let openedUrl = '';
+  (globalThis as any).window = {
+    open: (url: string) => {
+      openedUrl = url;
+      return {};
+    },
+    addEventListener: () => {},
+    location: { href: 'https://minecraft-web-2nn.pages.dev/' }
+  };
+
+  try {
+    const menu = new MainMenu(new SoundManager());
+    let localLaunched = false;
+    menu.onPlayV1Local = () => {
+      localLaunched = true;
+    };
+
+    assert.equal(elements['v1-milestone-screen'].classList.contains('hidden'), true);
+    clickHandlers['play-v1-btn']?.();
+    assert.equal(elements['v1-milestone-screen'].classList.contains('hidden'), false, 'Clicking Play v1.0.0 opens milestone modal');
+
+    clickHandlers['launch-v1-live-btn']?.();
+    assert.equal(openedUrl, 'https://a28f8a04.minecraft-web-2nn.pages.dev/', 'Live snapshot button opens immutable v1.0.0 Cloudflare build');
+
+    clickHandlers['launch-v1-local-btn']?.();
+    assert.equal(localLaunched, true, 'Instant local button launches v1.0.0 mode cleanly');
+    assert.equal(elements['v1-milestone-screen'].classList.contains('hidden'), true, 'Modal closes after launching local v1.0.0');
+
+    menu.setEditionBadge('HORIZON v1.0.0');
+    assert.equal(elements['title-edition-badge'].textContent, 'HORIZON v1.0.0');
+  } finally {
+    (globalThis as any).document = prevDoc;
+    (globalThis as any).window = prevWin;
+    (globalThis as any).localStorage = prevStorage;
+  }
+});

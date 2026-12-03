@@ -817,10 +817,50 @@ body.has-touch #title-rotate-btn {
   max-width: 88dvw;
 }
 
+.title-btn-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+  width: 100%;
+}
+
 .title-btn {
   width: 100%;
   padding: 13px 0;
   font-size: 14px;
+}
+
+.title-btn-milestone {
+  border-color: #c9922a;
+  color: #ffe28a;
+  background: linear-gradient(180deg, rgba(48, 42, 32, 0.92), rgba(26, 23, 19, 0.95));
+  font-size: 12px;
+  padding: 11px 0;
+}
+
+.title-btn-milestone:hover {
+  border-color: #ffd55a;
+  color: #ffffff;
+}
+
+.v1-milestone-dialog {
+  max-width: min(460px, 92dvw);
+}
+
+.v1-milestone-meta {
+  color: #9ed8ff;
+  font-size: 12px;
+  margin-top: 8px;
+}
+
+.v1-release-link {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  text-decoration: none;
+  padding: 10px 14px;
+  box-sizing: border-box;
 }
 
 .title-footer {

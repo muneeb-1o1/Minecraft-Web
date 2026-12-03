@@ -174,6 +174,15 @@ export class Game {
   private lastBiomeBlockX: number = Number.NaN;
   private lastBiomeBlockZ: number = Number.NaN;
   private cachedAtmosBiome: BiomeType = BiomeType.PLAINS;
+  public isV1LegacyMode: boolean = false;
+
+  public setLegacyEditionMode(enabled: boolean) {
+    this.isV1LegacyMode = enabled;
+    this.mainMenu.setEditionBadge(enabled ? 'HORIZON v1.0.0' : 'HORIZON EDITION');
+    if (enabled && this.world) {
+      this.world.setHeldLight(false);
+    }
+  }
 
   constructor(
     canvas?: HTMLCanvasElement,
@@ -209,6 +218,23 @@ export class Game {
       }
       void this.startWorld(meta);
     };
+    this.mainMenu.onPlayV1Local = () => {
+      const v1Meta: WorldSaveMetadata = {
+        id: '__v1_milestone__',
+        name: 'Horizon v1.0.0',
+        seed: 2026,
+        gameMode: 'survival',
+        worldType: 'default',
+        lastPlayed: Date.now()
+      };
+      this.setLegacyEditionMode(true);
+      this.mainMenu.hideTitleScreen();
+      if (!this.isBootReady) {
+        this.pendingLaunchMeta = v1Meta;
+        return;
+      }
+      void this.startWorld(v1Meta);
+    };
     this.mainMenu.onDeleteWorld = (worldId: string) => {
       void WorldStorage.deleteWorld(worldId);
     };
@@ -232,6 +258,9 @@ export class Game {
   private async bootstrapAsync(): Promise<void> {
     if (typeof window !== 'undefined' && typeof window.location?.search === 'string') {
       const parsed = parseLaunchParams(window.location.search);
+      if (parsed.edition === 'v1.0') {
+        this.setLegacyEditionMode(true);
+      }
       if (parsed.bench) {
         this.isBenchmarkMode = true;
         this.benchPresetOverride = parsed.preset || null;
@@ -257,6 +286,15 @@ export class Game {
             gameMode: parsed.gameMode,
             worldType: parsed.worldType
           });
+        } else if (parsed.edition === 'v1.0' && !this.pendingLaunchMeta) {
+          this.pendingLaunchMeta = {
+            id: '__v1_milestone__',
+            name: 'Horizon v1.0.0',
+            seed: 2026,
+            gameMode: parsed.gameMode || 'survival',
+            worldType: parsed.worldType || 'default',
+            lastPlayed: Date.now()
+          };
         }
       }
     }
@@ -1477,6 +1515,7 @@ export class Game {
   private quitToTitle() {
     this.isInGame = false;
     this.currentWorldMeta = null;
+    this.setLegacyEditionMode(false);
     this.controls.unlockPointer();
     this.deathScreen.hide();
     this.hud.hide();
@@ -1589,22 +1628,24 @@ export class Game {
           let hlInt = 0;
           let hlCol = 0xffaa44;
           let hlDist = 14.5;
-          if (heldId === Block.TORCH) {
-            hlInt = 1.15; hlCol = 0xffa844; hlDist = 14.5;
-          } else if (heldId === Block.LANTERN) {
-            hlInt = 1.24; hlCol = 0xffbe5c; hlDist = 15.5;
-          } else if (heldId === Block.CAMPFIRE) {
-            hlInt = 1.25; hlCol = 0xff9438; hlDist = 15.5;
-          } else if (heldId === Block.GLOWSTONE) {
-            hlInt = 1.18; hlCol = 0xffcc66; hlDist = 15.0;
-          } else if (heldId === Block.SEA_LANTERN) {
-            hlInt = 1.18; hlCol = 0xa2f2ff; hlDist = 15.0;
-          } else if (heldId === Block.REDSTONE_TORCH) {
-            hlInt = 0.85; hlCol = 0xff4433; hlDist = 10.5;
-          } else if (heldId === ItemId.LAVA_BUCKET) {
-            hlInt = 1.32; hlCol = 0xff6820; hlDist = 16.0;
-          } else if (heldId === Block.AMETHYST_CLUSTER) {
-            hlInt = 0.68; hlCol = 0xc78cff; hlDist = 9.0;
+          if (!this.isV1LegacyMode) {
+            if (heldId === Block.TORCH) {
+              hlInt = 1.15; hlCol = 0xffa844; hlDist = 14.5;
+            } else if (heldId === Block.LANTERN) {
+              hlInt = 1.24; hlCol = 0xffbe5c; hlDist = 15.5;
+            } else if (heldId === Block.CAMPFIRE) {
+              hlInt = 1.25; hlCol = 0xff9438; hlDist = 15.5;
+            } else if (heldId === Block.GLOWSTONE) {
+              hlInt = 1.18; hlCol = 0xffcc66; hlDist = 15.0;
+            } else if (heldId === Block.SEA_LANTERN) {
+              hlInt = 1.18; hlCol = 0xa2f2ff; hlDist = 15.0;
+            } else if (heldId === Block.REDSTONE_TORCH) {
+              hlInt = 0.85; hlCol = 0xff4433; hlDist = 10.5;
+            } else if (heldId === ItemId.LAVA_BUCKET) {
+              hlInt = 1.32; hlCol = 0xff6820; hlDist = 16.0;
+            } else if (heldId === Block.AMETHYST_CLUSTER) {
+              hlInt = 0.68; hlCol = 0xc78cff; hlDist = 9.0;
+            }
           }
           if (hlInt > 0) {
             const pPos = this.player.position;
