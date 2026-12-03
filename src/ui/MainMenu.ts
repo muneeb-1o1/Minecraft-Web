@@ -1,4 +1,5 @@
 import { SoundManager } from '../audio/SoundManager';
+import { MILESTONE_V1_LIVE_URL } from '../config/ShareLink';
 import { migrateWorldState, SerializedWorldState, WorldStorage } from '../persistence/WorldStorage';
 
 export interface WorldSaveMetadata {
@@ -22,12 +23,14 @@ export class MainMenu {
   private optionsScreenEl: HTMLElement;
   private controlsScreenEl: HTMLElement;
   private howToPlayScreenEl: HTMLElement;
+  private v1MilestoneScreenEl: HTMLElement | null = null;
   private loadingScreenEl: HTMLElement;
   private loadingBarFill: HTMLElement;
   private loadingStatus: HTMLElement;
 
   private selectedWorldId: string | null = null;
   public onStartWorld?: (meta: WorldSaveMetadata) => void;
+  public onPlayV1Local?: () => void;
   public onDeleteWorld?: (id: string) => void;
   public onToggleFullscreen?: () => void;
   public onToggleOrientation?: () => void;
@@ -36,6 +39,7 @@ export class MainMenu {
   private titleRotateBtn: HTMLButtonElement | null = null;
   private quickPlayBtn: HTMLButtonElement | null = null;
   private vistaWarmingPill: HTMLElement | null = null;
+  private titleEditionBadge: HTMLElement | null = null;
 
   private splashes = [
     '100% Pure WebGL!',
@@ -60,6 +64,7 @@ export class MainMenu {
     this.optionsScreenEl = document.getElementById('options-screen')!;
     this.controlsScreenEl = document.getElementById('controls-screen')!;
     this.howToPlayScreenEl = document.getElementById('how-to-play-screen')!;
+    this.v1MilestoneScreenEl = document.getElementById('v1-milestone-screen');
     this.loadingScreenEl = document.getElementById('loading-screen')!;
     this.loadingBarFill = document.getElementById('loading-bar-fill')!;
     this.loadingStatus = document.getElementById('loading-status')!;
@@ -67,6 +72,7 @@ export class MainMenu {
     this.titleRotateBtn = document.getElementById('title-rotate-btn') as HTMLButtonElement | null;
     this.quickPlayBtn = document.getElementById('quick-play-btn') as HTMLButtonElement | null;
     this.vistaWarmingPill = document.getElementById('vista-warming-pill');
+    this.titleEditionBadge = document.getElementById('title-edition-badge');
 
     this.initSplashText();
     this.initButtons();
@@ -74,6 +80,15 @@ export class MainMenu {
   }
 
   public isBootSplashVisible: boolean = true;
+
+  public setEditionBadge(label: string) {
+    if (!this.titleEditionBadge && typeof document !== 'undefined') {
+      this.titleEditionBadge = document.getElementById('title-edition-badge');
+    }
+    if (this.titleEditionBadge) {
+      this.titleEditionBadge.textContent = label;
+    }
+  }
 
   public setBootProgress(percent: number, label: string) {
     const clamped = Math.max(0, Math.min(100, percent));
@@ -219,6 +234,48 @@ export class MainMenu {
     document.getElementById('close-how-to-play-btn')?.addEventListener('click', () => {
       this.sounds.playClick();
       this.howToPlayScreenEl.classList.add('hidden');
+    });
+
+    // 5. Play v1.0.0 Milestone Archive Modal
+    document.getElementById('play-v1-btn')?.addEventListener('click', () => {
+      this.sounds.playClick();
+      if (!this.v1MilestoneScreenEl && typeof document !== 'undefined') {
+        this.v1MilestoneScreenEl = document.getElementById('v1-milestone-screen');
+      }
+      this.v1MilestoneScreenEl?.classList.remove('hidden');
+    });
+
+    document.getElementById('close-v1-milestone-btn')?.addEventListener('click', () => {
+      this.sounds.playClick();
+      this.v1MilestoneScreenEl?.classList.add('hidden');
+    });
+
+    document.getElementById('launch-v1-live-btn')?.addEventListener('click', () => {
+      this.sounds.playClick();
+      if (typeof window !== 'undefined') {
+        const opened = window.open?.(MILESTONE_V1_LIVE_URL, '_blank', 'noopener,noreferrer');
+        if (!opened && window.location) {
+          window.location.href = MILESTONE_V1_LIVE_URL;
+        }
+      }
+    });
+
+    document.getElementById('launch-v1-local-btn')?.addEventListener('click', () => {
+      this.sounds.playClick();
+      this.v1MilestoneScreenEl?.classList.add('hidden');
+      if (this.onPlayV1Local) {
+        this.onPlayV1Local();
+        return;
+      }
+      const v1Meta: WorldSaveMetadata = {
+        id: '__v1_milestone__',
+        name: 'Horizon v1.0.0',
+        seed: 2026,
+        gameMode: 'survival',
+        worldType: 'default',
+        lastPlayed: Date.now()
+      };
+      this.launchWorld(v1Meta);
     });
 
     // Options Done
