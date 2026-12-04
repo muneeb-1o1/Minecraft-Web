@@ -1,13 +1,13 @@
 # Minecraft Web — Horizon Edition
 
-A browser-based voxel sandbox built with TypeScript, Three.js, and WebGL. Explore procedural worlds across the Overworld, Nether, and End, build with full and shaped blocks, craft, brew, tame wildlife, and switch between classic and PBR Horizon graphics directly in your browser.
+A browser-based 3D voxel sandbox built with TypeScript, Three.js, and WebGL. Explore procedural worlds across the Overworld, Nether, and End, build with full and shaped blocks, craft, brew, tame wildlife, and switch between classic and PBR Horizon graphics directly in your browser.
 
 ## Play Online
 
 - [**Play Latest (Horizon Edition) →**](https://minecraft-web-2nn.pages.dev/)
 - [**Play Frozen v1.0.0 Milestone →**](https://a28f8a04.minecraft-web-2nn.pages.dev/) ([Release `v1.0.0-horizon-wildlife`](https://github.com/muneeb-1o1/Minecraft-Web/releases/tag/v1.0.0-horizon-wildlife))
 
-No download or installation required. You can also launch the v1.0.0 snapshot anytime from the in-game **Play v1.0.0** title menu button.
+No download or installation required. You can also launch the `v1.0.0` snapshot anytime from the in-game **Play v1.0.0** title menu button.
 
 ## Features
 
@@ -30,7 +30,7 @@ No download or installation required. You can also launch the v1.0.0 snapshot an
 - **Survival** and **Creative** modes (switchable from the Pause menu)
 - Full block building plus **slabs, stairs, and interactive oak doors**
 - Crafting (2×2 & 3×3), smelting, enchanting, potion brewing, chests, villager trading, redstone, beds, boats, minecarts, and advancements
-- **Native wildlife & hostile mobs**: Cows, Pigs, Chickens, Sheep (shearable with wool regrowth), Wolves (tameable & sittable), Rabbits, Bees, Squids, Zombies, Creepers, Skeletons, Spiders, Endermen, Ghasts, and the **Ender Dragon** boss encounter
+- **Native wildlife & hostile mobs**: Cows, Pigs, Chickens, Sheep (shearable with wool regrowth), Wolves (tameable & sittable), Rabbits, Bees, Squids, Fish, Zombies, Creepers, Skeletons, Spiders, Endermen, Ghasts, Blazes, Iron Golems, Villagers, and the **Ender Dragon** boss encounter
 
 ### Persistence, Sharing & Mobile
 - Automatic world persistence (IndexedDB + 30s autosave + Save & Quit)
@@ -52,9 +52,11 @@ No download or installation required. You can also launch the v1.0.0 snapshot an
 | `1`–`9` / Scroll | Select hotbar slot |
 | `E` | Open inventory |
 | `Q` | Drop held item |
-| `F` | Toggle flight (Creative) |
-| `C` | Switch camera view |
+| `F` / Double `Space` | Toggle flight (Creative) |
+| `C` / `F5` | Switch camera view |
+| `T` / `/` | Open chat & commands |
 | `F1` | Toggle Photo Mode (hide HUD) |
+| `F2` | Capture screenshot |
 | `F3` | Toggle debug & performance overlay |
 | `Esc` | Pause menu |
 
@@ -74,6 +76,7 @@ https://minecraft-web-2nn.pages.dev/?seed=horizon&mode=survival&type=default&pre
 | Parameter | Values |
 | --- | --- |
 | `seed` | Any integer or string (hashed deterministically) |
+| `name` | Custom world name (up to 40 characters) |
 | `mode` | `survival`, `creative` |
 | `type` | `default`, `flat`, `amplified` |
 | `preset` | `potato`, `low`, `medium`, `high`, `ultra`, `cinematic` |
@@ -95,7 +98,7 @@ Open the local URL printed by Vite (usually `http://localhost:5173`).
 
 ```sh
 npm run dev      # start local dev server
-npm test         # run the 126-test automated suite (tsx --test)
+npm test         # run the automated test suite (tsx --test)
 npm run build    # type-check (tsc) and build production bundle
 npm run preview  # preview the production build locally
 ```
