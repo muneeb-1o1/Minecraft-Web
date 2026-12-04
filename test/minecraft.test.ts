@@ -1,5 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
 import * as THREE from 'three';
 
 import { PerlinNoise } from '../src/world/Noise.ts';
@@ -4397,4 +4399,14 @@ test('MainMenu v1.0.0 Milestone Launcher: opens modal, triggers instant v1.0 mod
     (globalThis as any).window = prevWin;
     (globalThis as any).localStorage = prevStorage;
   }
+});
+
+// 108. Streamlined Flat Menu Architecture (No Redundant Modals or Advanced Drawer Bloat)
+test('Simplified Menus: index.html consolidates How-To-Play into Controls & removes nested Advanced Settings drawer', () => {
+  const html = fs.readFileSync(path.join(process.cwd(), 'index.html'), 'utf-8');
+  assert.ok(!html.includes('id="how-to-play-screen"'), 'Duplicate #how-to-play-screen modal should be merged into #controls-screen');
+  assert.ok(!html.includes('id="instructions-btn"'), 'Duplicate #instructions-btn should be consolidated into Controls & Guide');
+  assert.ok(!html.includes('id="advanced-options-drawer"'), 'Complex nested #advanced-options-drawer should be replaced by single-screen Options');
+  assert.ok(!html.includes('id="save-progress-btn"'), 'Redundant #save-progress-btn should be removed since Save & Quit and autosave handle persistence');
+  assert.ok(html.includes('id="quick-play-btn"') && html.includes('id="singleplayer-btn"') && html.includes('id="title-options-btn"') && html.includes('id="title-controls-btn"') && html.includes('id="play-v1-btn"'));
 });

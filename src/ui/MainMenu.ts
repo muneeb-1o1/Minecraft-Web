@@ -22,7 +22,6 @@ export class MainMenu {
   private createWorldScreenEl: HTMLElement;
   private optionsScreenEl: HTMLElement;
   private controlsScreenEl: HTMLElement;
-  private howToPlayScreenEl: HTMLElement;
   private v1MilestoneScreenEl: HTMLElement | null = null;
   private loadingScreenEl: HTMLElement;
   private loadingBarFill: HTMLElement;
@@ -63,7 +62,6 @@ export class MainMenu {
     this.createWorldScreenEl = document.getElementById('create-world-screen')!;
     this.optionsScreenEl = document.getElementById('options-screen')!;
     this.controlsScreenEl = document.getElementById('controls-screen')!;
-    this.howToPlayScreenEl = document.getElementById('how-to-play-screen')!;
     this.v1MilestoneScreenEl = document.getElementById('v1-milestone-screen');
     this.loadingScreenEl = document.getElementById('loading-screen')!;
     this.loadingBarFill = document.getElementById('loading-bar-fill')!;
@@ -219,21 +217,10 @@ export class MainMenu {
       this.optionsScreenEl.classList.remove('hidden');
     });
 
-    // 3. Controls
+    // 3. Unified Controls & Guide
     document.getElementById('title-controls-btn')?.addEventListener('click', () => {
       this.sounds.playClick();
       this.controlsScreenEl.classList.remove('hidden');
-    });
-
-    // 4. How To Play
-    document.getElementById('instructions-btn')?.addEventListener('click', () => {
-      this.sounds.playClick();
-      this.howToPlayScreenEl.classList.remove('hidden');
-    });
-
-    document.getElementById('close-how-to-play-btn')?.addEventListener('click', () => {
-      this.sounds.playClick();
-      this.howToPlayScreenEl.classList.add('hidden');
     });
 
     // 5. Play v1.0.0 Milestone Archive Modal
