@@ -1,66 +1,127 @@
-# Minecraft Web Edition
+# Minecraft Web — Horizon Edition
 
-A simple Minecraft-style game that runs in your browser. Explore a block world, collect resources, craft items, build structures, and survive.
+A browser-based voxel sandbox built with TypeScript, Three.js, and WebGL. Explore procedural worlds across the Overworld, Nether, and End, build with full and shaped blocks, craft, brew, tame wildlife, and switch between classic and PBR Horizon graphics directly in your browser.
 
-## Play online
+## Play Online
 
-[**Play now →**](https://minecraft-web-2nn.pages.dev/)
+- [**Play Latest (Horizon Edition) →**](https://minecraft-web-2nn.pages.dev/)
+- [**Play Frozen v1.0.0 Milestone →**](https://a28f8a04.minecraft-web-2nn.pages.dev/) ([Release `v1.0.0-horizon-wildlife`](https://github.com/muneeb-1o1/Minecraft-Web/releases/tag/v1.0.0-horizon-wildlife))
 
-No download or installation needed.
+No download or installation required. You can also launch the v1.0.0 snapshot anytime from the in-game **Play v1.0.0** title menu button.
 
 ## Features
 
-- Procedurally generated block worlds
-- Survival and Creative modes
-- Mining, building, crafting, and smelting
-- Inventory, chests, trading, and enchanting
-- Mobs, health, hunger, weather, and day/night cycles
-- Desktop and touch controls
-- Adjustable graphics, audio, and performance settings
+### World & Dimensions
+- Procedurally generated multi-biome worlds (`Default`, `Flat`, and `Amplified`) with smooth biome transitions
+- Three dimensions: **Overworld**, **Nether**, and **The End**
+- Cross-chunk structures including Monster Dungeons (with active spawners), Desert Temples, and Nether Fortresses
+- Water/lava fluid simulation, caves, ores, trees, and dynamic weather
+
+### Horizon Graphics & Performance
+- **6 quality tiers**: `Potato`, `Low`, `Medium`, `High`, `Ultra`, and `Cinematic`
+- **4 one-click visual styles**:
+  - **Horizon Photoreal (PBR)** — sky IBL reflections, crystal shallow water, parallax relief & volumetric clouds
+  - **Vibrant Fantasy (BSL Glow)** — lush foliage, turquoise reefs, luminous ores & warm sunbeams
+  - **Crisp Vanilla+ (Classic)** — authentic voxel colors, classic 3D clouds & clean water shimmer
+  - **Filmic Cinema (Atmospheric)** — high-contrast grading, cool shadows & valley mist
+- Distant Horizon LOD terrain ring, vertical sub-chunk meshing in Web Workers, procedural PBR texture atlas (albedo, normal, roughness, metalness), dynamic day/night sky dome, and held dynamic torchlight
+
+### Survival, Building & Wildlife
+- **Survival** and **Creative** modes (switchable from the Pause menu)
+- Full block building plus **slabs, stairs, and interactive oak doors**
+- Crafting (2×2 & 3×3), smelting, enchanting, potion brewing, chests, villager trading, redstone, beds, boats, minecarts, and advancements
+- **Native wildlife & hostile mobs**: Cows, Pigs, Chickens, Sheep (shearable with wool regrowth), Wolves (tameable & sittable), Rabbits, Bees, Squids, Zombies, Creepers, Skeletons, Spiders, Endermen, Ghasts, and the **Ender Dragon** boss encounter
+
+### Persistence, Sharing & Mobile
+- Automatic world persistence (IndexedDB + 30s autosave + Save & Quit)
+- **`.mcweb` gzip export & import** from the **Select World** screen
+- **Shareable world links** from the Pause menu (**Share World**)
+- Streamlined flat menus across Title, Options, Pause, and unified Controls & Guide
+- Responsive desktop & mobile touch controls (portrait and landscape)
 
 ## Controls
 
-- `W` `A` `S` `D` — move
-- `Space` — jump
-- `Shift` — sneak
-- Mouse — look around
-- Hold left click — mine blocks
-- Right click — place blocks or interact
-- `1`–`9` / mouse wheel — choose an item
-- `E` — open inventory
-- `Q` — drop an item
-- `C` — change camera view
-- `F` — fly in Creative mode
-- `Esc` — pause
-- `F3` — show debug information
+### Desktop
+| Input | Action |
+| --- | --- |
+| `W` `A` `S` `D` | Move |
+| `Space` / `Shift` | Jump / Sneak |
+| Mouse | Look around |
+| Left Click (Hold) | Mine / Attack |
+| Right Click | Place block / Interact |
+| `1`–`9` / Scroll | Select hotbar slot |
+| `E` | Open inventory |
+| `Q` | Drop held item |
+| `F` | Toggle flight (Creative) |
+| `C` | Switch camera view |
+| `F1` | Toggle Photo Mode (hide HUD) |
+| `F3` | Toggle debug & performance overlay |
+| `Esc` | Pause menu |
 
-Touch controls can be enabled in **Options → Touch & Controls**.
+### Mobile / Touch
+- **Swipe** to look, **pinch** to zoom camera
+- **Tap** to place/use, **hold** to mine, **3-finger tap** to pause
+- Touch controls auto-detect by default and can be toggled via **Options → Touch: Auto / ON / OFF**
 
-## Run locally
+## Share Link Parameters
 
-Install Node.js, then run:
+Worlds can be launched directly via URL query parameters:
+
+```text
+https://minecraft-web-2nn.pages.dev/?seed=horizon&mode=survival&type=default&preset=medium&variant=photoreal
+```
+
+| Parameter | Values |
+| --- | --- |
+| `seed` | Any integer or string (hashed deterministically) |
+| `mode` | `survival`, `creative` |
+| `type` | `default`, `flat`, `amplified` |
+| `preset` | `potato`, `low`, `medium`, `high`, `ultra`, `cinematic` |
+| `variant` | `photoreal`, `vibrant`, `vanilla-plus`, `filmic` |
+| `edition` | `v1.0` (launch classic milestone mode locally) |
+
+## Run Locally
+
+Requires Node.js 18+:
 
 ```sh
 npm install
 npm run dev
 ```
 
-Open the local URL shown in the terminal, usually `http://localhost:5173`.
+Open the local URL printed by Vite (usually `http://localhost:5173`).
 
-Other commands:
+### Scripts
 
 ```sh
-npm test        # run tests
-npm run build   # create a production build
-npm run preview  # preview the production build
+npm run dev      # start local dev server
+npm test         # run the 126-test automated suite (tsx --test)
+npm run build    # type-check (tsc) and build production bundle
+npm run preview  # preview the production build locally
 ```
 
-## Built with
+## Project Structure
 
-TypeScript, Vite, Three.js, WebGL, and Web Audio API.
+```text
+src/
+├── audio/        # Procedural Web Audio sound & music synthesizer
+├── config/       # Graphics tiers, visual styles, and URL share-link parser
+├── entities/     # Mobs, Ender Dragon, projectiles, boats, minecarts
+├── gameplay/     # Crafting, smelting, brewing, enchanting, redstone, weather, day/night
+├── persistence/  # IndexedDB world storage v2 & .mcweb gzip archive import/export
+├── player/       # Physics, AABB collision, desktop/touch controls, player model
+├── render/       # WebGL render backend & capability detection
+├── shaders/      # Post-processing pipeline (RTXPipeline) & atmospheric SkyDome
+├── styles/       # Responsive HUD, modal, and mobile CSS
+├── textures/     # Procedural PBR texture atlas generator
+├── ui/           # MainMenu, Options, PauseMenu, HUD, Inventory & station GUIs
+└── world/        # Chunks, Web Worker mesher, distant LODs, voxel lighting, terrain & fluids
+```
 
-## Status
+## Built With
 
-This is an independent, single-player browser project. It is still being developed and does not include multiplayer. World and gameplay data are not yet fully saved between sessions.
+TypeScript, Vite, Three.js, WebGL, Web Workers, IndexedDB, and Web Audio API.
 
-Not affiliated with or endorsed by Mojang or Microsoft.
+## Disclaimer
+
+This is an independent, single-player browser project and is not affiliated with, endorsed by, or associated with Mojang AB or Microsoft.
