@@ -8,7 +8,6 @@ export class PauseMenu {
 
   private pauseMenuEl: HTMLElement;
   private gamemodeBtn: HTMLElement;
-  private saveProgressBtn: HTMLButtonElement | null;
   private saveQuitBtn: HTMLButtonElement | null;
   private pauseFullscreenBtn: HTMLButtonElement | null;
   private pauseRotateBtn: HTMLButtonElement | null;
@@ -27,7 +26,6 @@ export class PauseMenu {
 
     this.pauseMenuEl = document.getElementById('pause-menu')!;
     this.gamemodeBtn = document.getElementById('switch-gamemode-btn')!;
-    this.saveProgressBtn = document.getElementById('save-progress-btn') as HTMLButtonElement | null;
     this.saveQuitBtn = document.getElementById('save-quit-btn') as HTMLButtonElement | null;
     this.pauseFullscreenBtn = document.getElementById('pause-fullscreen-btn') as HTMLButtonElement | null;
     this.pauseRotateBtn = document.getElementById('pause-rotate-btn') as HTMLButtonElement | null;
@@ -101,7 +99,7 @@ export class PauseMenu {
       } catch {
         // Fallback when clipboard permission is unavailable in non-secure / headless contexts
       }
-      const prev = this.copyShareLinkBtn.textContent || 'Copy Share Link';
+      const prev = this.copyShareLinkBtn.textContent || 'Share World';
       this.copyShareLinkBtn.dataset.lastShareUrl = shareUrl;
       this.copyShareLinkBtn.textContent = 'Link Copied!';
       setTimeout(() => {
@@ -123,33 +121,11 @@ export class PauseMenu {
       if (this.player.gameMode === 'survival') {
         this.player.gameMode = 'creative';
         this.player.isFlying = true;
-        this.gamemodeBtn.textContent = 'Gamemode: Creative';
+        this.gamemodeBtn.textContent = 'Mode: Creative';
       } else {
         this.player.gameMode = 'survival';
         this.player.isFlying = false;
-        this.gamemodeBtn.textContent = 'Gamemode: Survival';
-      }
-    });
-
-    // Save Progress (in-session save without quitting)
-    this.saveProgressBtn?.addEventListener('click', async () => {
-      this.sounds.playClick();
-      if (!this.saveProgressBtn) return;
-      const originalText = this.saveProgressBtn.textContent || 'Save Progress';
-      this.saveProgressBtn.disabled = true;
-      this.saveProgressBtn.textContent = 'Saving...';
-      try {
-        await this.onSaveWorld?.();
-        this.saveProgressBtn.textContent = 'Saved!';
-        setTimeout(() => {
-          if (this.saveProgressBtn) {
-            this.saveProgressBtn.textContent = originalText;
-            this.saveProgressBtn.disabled = false;
-          }
-        }, 900);
-      } catch {
-        this.saveProgressBtn.textContent = originalText;
-        this.saveProgressBtn.disabled = false;
+        this.gamemodeBtn.textContent = 'Mode: Survival';
       }
     });
 
@@ -169,7 +145,7 @@ export class PauseMenu {
   public open() {
     this.isPaused = true;
     this.player.controls.unlockPointer();
-    this.gamemodeBtn.textContent = `Gamemode: ${this.player.gameMode === 'creative' ? 'Creative' : 'Survival'}`;
+    this.gamemodeBtn.textContent = `Mode: ${this.player.gameMode === 'creative' ? 'Creative' : 'Survival'}`;
     if (typeof document !== 'undefined') {
       this.syncFullscreenState(!!document.fullscreenElement);
     }

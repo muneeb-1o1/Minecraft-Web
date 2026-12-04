@@ -493,28 +493,30 @@
     <div class="menu-dialog">
       <h2 class="menu-title">Game Paused</h2>
       <div class="menu-button-group">
-        <button class="mc-btn" id="resume-game-btn">Back to Game</button>
-        <button class="mc-btn" id="options-btn">Options...</button>
-        <button class="mc-btn" id="controls-btn">Controls...</button>
-        <button class="mc-btn" id="switch-gamemode-btn">Gamemode: Survival</button>
+        <button class="mc-btn mc-btn-primary" id="resume-game-btn">Back to Game</button>
+        <div class="pause-utility-row">
+          <button class="mc-btn" id="options-btn">Options...</button>
+          <button class="mc-btn" id="controls-btn">Controls</button>
+        </div>
+        <div class="pause-utility-row">
+          <button class="mc-btn" id="switch-gamemode-btn">Mode: Survival</button>
+          <button class="mc-btn" id="copy-share-link-btn">Share World</button>
+        </div>
         <div class="pause-utility-row">
           <button type="button" class="mc-btn" id="pause-fullscreen-btn">Fullscreen: OFF</button>
           <button type="button" class="mc-btn" id="pause-rotate-btn">Rotate View</button>
         </div>
-        <button class="mc-btn" id="copy-share-link-btn">Copy Share Link</button>
-        <button class="mc-btn" id="save-progress-btn">Save Progress</button>
-        <button class="mc-btn" id="save-quit-btn">Save and Quit to Title</button>
+        <button class="mc-btn" id="save-quit-btn">Save &amp; Quit</button>
       </div>
     </div>
   </div>
 
-  <!-- Options & Video Settings Modal -->
+  <!-- Options Modal (Flat, Single-Screen) -->
   <div id="options-screen" class="screen-modal hidden">
     <div class="menu-dialog options-dialog">
       <h2 class="menu-title">Options</h2>
 
       <div class="options-sections-container">
-        <!-- Primary 8 Intuitive Controls -->
         <div class="options-primary-grid">
           <div class="option-row option-row-wide">
             <button type="button" class="mc-btn" id="graphics-preset-btn">Graphics Quality: Balanced (Recommended)</button>
@@ -532,8 +534,13 @@
           </div>
 
           <div class="option-row">
-            <label for="fov-slider">Field of View (FOV): <span id="fov-val">75 (Normal)</span></label>
+            <label for="fov-slider">Field of View: <span id="fov-val">75 (Normal)</span></label>
             <input type="range" id="fov-slider" min="55" max="105" value="75" class="mc-slider">
+          </div>
+
+          <div class="option-row">
+            <label for="exposure-slider">Brightness: <span id="exposure-val">100%</span></label>
+            <input type="range" id="exposure-slider" min="50" max="150" value="100" class="mc-slider">
           </div>
 
           <div class="option-row">
@@ -547,129 +554,24 @@
           </div>
 
           <div class="option-row">
+            <label for="touch-sensitivity-slider">Touch Sensitivity: <span id="touch-sensitivity-val">100%</span></label>
+            <input type="range" id="touch-sensitivity-slider" min="20" max="300" step="10" value="100" class="mc-slider">
+          </div>
+
+          <div class="option-row">
+            <button type="button" class="mc-btn" id="touch-controls-btn">Touch: Auto</button>
+          </div>
+
+          <div class="option-row">
             <button type="button" class="mc-btn" id="auto-step-btn">Auto-Step: ON</button>
           </div>
 
           <div class="option-row">
-            <button type="button" class="mc-btn" id="touch-controls-btn">Touch Controls: Auto (Mobile)</button>
-          </div>
-
-          <div class="option-row option-row-wide">
             <button type="button" class="mc-btn" id="toggle-fps-btn">Show FPS: ON</button>
           </div>
-        </div>
 
-        <!-- Collapsible Advanced Settings Toggle -->
-        <button type="button" class="mc-btn advanced-toggle-btn" id="toggle-advanced-options-btn">Advanced Settings... &#9660;</button>
-
-        <!-- Advanced Settings Drawer (Hidden by default) -->
-        <div id="advanced-options-drawer" class="advanced-options-drawer hidden">
-          <div class="options-category-title">Display &amp; Performance</div>
-          <div class="options-grid">
-            <div class="option-row">
-              <label for="resolution-select">Resolution: <span id="active-res-badge" class="res-badge">1080p</span></label>
-              <select id="resolution-select" class="mc-select">
-                <option value="1080p" selected>1920x1080 (1080p Full HD)</option>
-                <option value="900p">1600x900 (900p HD+)</option>
-                <option value="720p">1280x720 (720p HD)</option>
-                <option value="540p">960x540 (540p qHD)</option>
-                <option value="480p">854x480 (480p Performance)</option>
-                <option value="360p">640x360 (360p Retro Performance)</option>
-                <option value="native">Native (Match Window)</option>
-              </select>
-            </div>
-            <div class="option-row">
-              <label for="render-scale-slider">Render Scale: <span id="render-scale-val">100%</span></label>
-              <input type="range" id="render-scale-slider" min="50" max="100" step="10" value="100" class="mc-slider">
-            </div>
-            <div class="option-row">
-              <label for="fps-limit-select">Max Framerate:</label>
-              <select id="fps-limit-select" class="mc-select">
-                <option value="0" selected>Unlimited (VSync)</option>
-                <option value="144">144 FPS</option>
-                <option value="120">120 FPS</option>
-                <option value="60">60 FPS</option>
-                <option value="30">30 FPS (Power Saver)</option>
-              </select>
-            </div>
-            <div class="option-row">
-              <button type="button" class="mc-btn" id="toggle-fullscreen-btn">Fullscreen: OFF</button>
-            </div>
-            <div class="option-row">
-              <button type="button" class="mc-btn" id="toggle-orientation-btn">Orientation Lock: Auto</button>
-            </div>
-            <div class="option-row">
-              <label for="exposure-slider">Brightness: <span id="exposure-val">100%</span></label>
-              <input type="range" id="exposure-slider" min="50" max="150" value="100" class="mc-slider">
-            </div>
-            <div class="option-row">
-              <button type="button" class="mc-btn" id="toggle-ao-btn">Smooth Lighting: ON</button>
-            </div>
-            <div class="option-row">
-              <button type="button" class="mc-btn" id="cloud-quality-btn">Clouds: Fast 2D</button>
-            </div>
-            <div class="option-row">
-              <button type="button" class="mc-btn" id="shadow-quality-btn">RTX Shadows: Fast (1024)</button>
-            </div>
-            <div class="option-row">
-              <button type="button" class="mc-btn" id="toggle-bloom-btn">RTX Bloom: ON</button>
-            </div>
-            <div class="option-row">
-              <button type="button" class="mc-btn" id="toggle-godrays-btn">RTX God Rays: OFF</button>
-            </div>
-            <div class="option-row">
-              <button type="button" class="mc-btn" id="toggle-water-refl-btn">Water Shimmer: ON</button>
-            </div>
-            <div class="option-row">
-              <button type="button" class="mc-btn" id="toggle-fog-btn">Fog: Fancy (ON)</button>
-            </div>
-            <div class="option-row">
-              <button type="button" class="mc-btn" id="tone-mapping-btn">Tone Mapping: ACES Filmic</button>
-            </div>
-          </div>
-
-          <div class="options-category-title">Audio &amp; World Timing</div>
-          <div class="options-grid">
-            <div class="option-row">
-              <label for="sfx-volume-slider">Sound FX: <span id="sfx-volume-val">100%</span></label>
-              <input type="range" id="sfx-volume-slider" min="0" max="100" value="100" class="mc-slider">
-            </div>
-            <div class="option-row">
-              <label for="weather-volume-slider">Weather &amp; Ambience: <span id="weather-volume-val">80%</span></label>
-              <input type="range" id="weather-volume-slider" min="0" max="100" value="80" class="mc-slider">
-            </div>
-            <div class="option-row">
-              <button type="button" class="mc-btn" id="weather-select-btn">Weather: Clear</button>
-            </div>
-            <div class="option-row">
-              <button type="button" class="mc-btn" id="day-length-btn">Day Length: 20 min (Extended)</button>
-            </div>
-            <div class="option-row">
-              <button type="button" class="mc-btn" id="fast-nights-btn">Fast Nights: ON (4x Speed)</button>
-            </div>
-          </div>
-
-          <div class="options-category-title">Touch &amp; Gestures</div>
-          <div class="options-grid">
-            <div class="option-row">
-              <label for="touch-sensitivity-slider">Touch Sensitivity: <span id="touch-sensitivity-val">100%</span></label>
-              <input type="range" id="touch-sensitivity-slider" min="20" max="300" step="10" value="100" class="mc-slider">
-            </div>
-            <div class="option-row">
-              <button type="button" class="mc-btn" id="touch-invert-pitch-btn">Invert Touch Pitch (Y): OFF</button>
-            </div>
-            <div class="option-row">
-              <button type="button" class="mc-btn" id="touch-tap-mode-btn">Touch Action: Tap Place / Hold Mine</button>
-            </div>
-            <div class="option-row">
-              <button type="button" class="mc-btn" id="touch-pinch-zoom-btn">Pinch to Zoom: ON</button>
-            </div>
-            <div class="option-row">
-              <button type="button" class="mc-btn" id="toggle-haptics-btn">Touch Vibration: ON</button>
-            </div>
-            <div class="option-row option-row-wide">
-              <button type="button" class="mc-btn" id="reset-options-btn">Reset to Defaults</button>
-            </div>
+          <div class="option-row">
+            <button type="button" class="mc-btn" id="reset-options-btn">Reset Defaults</button>
           </div>
         </div>
       </div>
@@ -678,32 +580,20 @@
     </div>
   </div>
 
-  <!-- Controls Screen Modal -->
+  <!-- Unified Controls & Guide Modal -->
   <div id="controls-screen" class="screen-modal hidden">
     <div class="menu-dialog controls-dialog">
-      <h2 class="menu-title">Controls</h2>
+      <h2 class="menu-title">Controls &amp; Guide</h2>
+      <div class="controls-quick-guide">
+        <span><strong>Craft &amp; Build:</strong> Press <strong>E</strong> for inventory &bull; planks -&gt; Crafting Table (3&times;3)</span>
+        <span><strong>Shortcuts:</strong> <strong>F1</strong> Photo Mode &bull; <strong>C</strong> Camera &bull; <strong>F3</strong> Perf &bull; <strong>ESC</strong> Pause</span>
+      </div>
       <div class="controls-list">
-        <div class="control-item"><span>W / A / S / D</span><span>Move Forward / Left / Back / Right</span></div>
-        <div class="control-item"><span>Space</span><span>Jump (Double-tap in Creative: Fly)</span></div>
-        <div class="control-item"><span>Shift</span><span>Sneak / Descend in Fly</span></div>
-        <div class="control-item"><span>Left Click (Hold)</span><span>Mine / Break Block</span></div>
-        <div class="control-item"><span>Right Click</span><span>Place Block / Open Table</span></div>
-        <div class="control-item"><span>1 - 9 / Wheel</span><span>Select Hotbar Slot</span></div>
-        <div class="control-item"><span>E</span><span>Open Inventory / Crafting</span></div>
-        <div class="control-item"><span>Q</span><span>Drop Held Item</span></div>
-        <div class="control-item"><span>F</span><span>Toggle Flight (Creative)</span></div>
-        <div class="control-item"><span>F1</span><span>Toggle HUD (Photo Mode)</span></div>
-        <div class="control-item"><span>F2</span><span>Take Screenshot</span></div>
-        <div class="control-item"><span>C</span><span>Change Perspective (1st / 3rd / Isometric)</span></div>
-        <div class="control-item"><span>F3</span><span>Toggle Debug Info</span></div>
-        <div class="control-item"><span>ESC</span><span>Pause Menu / Close Window</span></div>
-        <div class="control-item" style="grid-column: 1 / -1; margin-top: 8px; font-weight: bold; color: #ffaa00;"><span>Touch Screen Gestures</span><span></span></div>
-        <div class="control-item"><span>One-Finger Swipe</span><span>Look around / Orbit Camera</span></div>
-        <div class="control-item"><span>Quick Tap (&lt;250ms)</span><span>Place Block / Open Containers</span></div>
-        <div class="control-item"><span>Hold Touch (&gt;250ms)</span><span>Mine / Break Blocks</span></div>
-        <div class="control-item"><span>Two-Finger Pinch</span><span>Zoom Camera (Isometric)</span></div>
-        <div class="control-item"><span>Three-Finger Tap</span><span>Pause Menu</span></div>
-        <div class="control-item"><span>Tap Hotbar Slot</span><span>Select Held Item</span></div>
+        <div class="control-item"><span>W A S D / Space / Shift</span><span>Move / Jump / Sneak</span></div>
+        <div class="control-item"><span>Left / Right Click</span><span>Mine (Hold) / Place or Use</span></div>
+        <div class="control-item"><span>1 - 9 / Q / F</span><span>Hotbar / Drop / Fly (Creative)</span></div>
+        <div class="control-item"><span>Touch Swipe / Pinch</span><span>Look / Zoom Camera</span></div>
+        <div class="control-item"><span>Touch Tap / Hold / 3-Finger</span><span>Use / Mine / Pause</span></div>
       </div>
       <button class="mc-btn full-width" id="controls-done-btn">Done</button>
     </div>
@@ -724,23 +614,22 @@
         <div class="splash-text" id="splash-text">100% Pure WebGL!</div>
       </div>
 
-      <!-- Main Menu Buttons -->
+      <!-- Main Menu Buttons (Streamlined 4 Rows) -->
       <div class="title-buttons">
         <button class="mc-btn mc-btn-primary title-btn" id="quick-play-btn">Quick Play</button>
         <button class="mc-btn title-btn" id="singleplayer-btn">Singleplayer</button>
-        <button class="mc-btn title-btn" id="title-options-btn">Options...</button>
         <div class="title-btn-row">
-          <button class="mc-btn title-btn" id="title-controls-btn">Controls...</button>
-          <button class="mc-btn title-btn" id="instructions-btn">How To Play</button>
+          <button class="mc-btn title-btn" id="title-options-btn">Options...</button>
+          <button class="mc-btn title-btn" id="title-controls-btn">Controls</button>
         </div>
-        <button class="mc-btn title-btn title-btn-milestone" id="play-v1-btn">Play v1.0.0 Milestone</button>
+        <button class="mc-btn title-btn title-btn-milestone" id="play-v1-btn">Play v1.0.0</button>
       </div>
 
       <div id="vista-warming-pill" class="vista-warming-pill">Preparing 3D World...</div>
 
       <div class="title-footer">
         <span>Minecraft Web &bull; Horizon Edition</span>
-        <span>Made with Three.js &amp; WebGL</span>
+        <span>100% Pure WebGL</span>
       </div>
     </div>
   </div>
@@ -753,11 +642,11 @@
         <!-- Worlds populated dynamically -->
       </div>
       <div class="world-select-actions">
-        <button class="mc-btn" id="play-selected-world-btn" disabled>Play Selected World</button>
-        <button class="mc-btn" id="create-new-world-btn">Create New World</button>
-        <button class="mc-btn" id="export-world-btn" disabled>Export .mcweb</button>
-        <button class="mc-btn" id="import-world-btn">Import .mcweb</button>
-        <button class="mc-btn" id="cancel-world-select-btn">Cancel</button>
+        <button class="mc-btn mc-btn-primary" id="play-selected-world-btn" disabled>Play World</button>
+        <button class="mc-btn" id="create-new-world-btn">New World</button>
+        <button class="mc-btn" id="export-world-btn" disabled>Export</button>
+        <button class="mc-btn" id="import-world-btn">Import</button>
+        <button class="mc-btn" id="cancel-world-select-btn">Back</button>
         <input type="file" id="import-world-input" accept=".mcweb,.json" hidden>
       </div>
     </div>
@@ -785,24 +674,9 @@
         </div>
       </div>
       <div class="create-world-actions">
-        <button class="mc-btn" id="confirm-create-world-btn">Create New World</button>
+        <button class="mc-btn mc-btn-primary" id="confirm-create-world-btn">Create World</button>
         <button class="mc-btn" id="cancel-create-world-btn">Cancel</button>
       </div>
-    </div>
-  </div>
-
-  <!-- How to Play Screen Modal -->
-  <div id="how-to-play-screen" class="screen-modal hidden">
-    <div class="menu-dialog">
-      <h2 class="menu-title">How To Play</h2>
-      <div class="instructions-content">
-        <p><strong>Movement:</strong> Use <strong>WASD</strong> to walk, <strong>Space</strong> to jump, <strong>Shift</strong> to sneak.</p>
-        <p><strong>Mining & Building:</strong> Hold <strong>Left Click</strong> to mine blocks. <strong>Right Click</strong> to place blocks from your hotbar.</p>
-        <p><strong>Inventory & Crafting:</strong> Press <strong>E</strong> to open inventory. Place 4 wood logs to make planks, then craft a Crafting Table to unlock the 3x3 crafting grid!</p>
-        <p><strong>Creative Mode:</strong> Press <strong>F</strong> or double-tap Space to fly. You have infinite blocks and break things instantly.</p>
-        <p><strong>Sounds:</strong> All audio is generated in real-time with Web Audio API synthesizer. Click anywhere to activate audio!</p>
-      </div>
-      <button class="mc-btn full-width" id="close-how-to-play-btn">Back</button>
     </div>
   </div>
 
@@ -811,13 +685,12 @@
     <div class="menu-dialog v1-milestone-dialog">
       <h2 class="menu-title">Horizon v1.0.0 Milestone</h2>
       <div class="instructions-content">
-        <p><strong>Frozen Snapshot:</strong> Tag <code>v1.0.0-horizon-wildlife</code> (commit <code>38bc974</code>) captures the complete Horizon Wildlife &amp; Ultra-Realism release before Slabs, Stairs, Doors, and Held Torchlight.</p>
-        <p class="v1-milestone-meta" id="v1-milestone-status">Choose the frozen online snapshot or launch v1.0.0 classic ruleset right here (works offline).</p>
+        <p>Frozen snapshot <code>v1.0.0-horizon-wildlife</code> (<code>38bc974</code>). Play online or launch locally in this tab.</p>
       </div>
       <div class="menu-button-group">
-        <button type="button" class="mc-btn mc-btn-primary" id="launch-v1-live-btn">Play Frozen v1.0.0 Snapshot (Online)</button>
-        <button type="button" class="mc-btn" id="launch-v1-local-btn">Play v1.0.0 Mode Here (Instant)</button>
-        <a class="mc-btn v1-release-link" id="v1-release-link" href="https://github.com/muneeb-1o1/Minecraft-Web/releases/tag/v1.0.0-horizon-wildlife" target="_blank" rel="noopener noreferrer">View v1.0.0 Release &amp; Source</a>
+        <button type="button" class="mc-btn mc-btn-primary" id="launch-v1-live-btn">Play Frozen v1.0.0 (Online)</button>
+        <button type="button" class="mc-btn" id="launch-v1-local-btn">Play v1.0.0 Here (Instant)</button>
+        <a class="mc-btn v1-release-link" id="v1-release-link" href="https://github.com/muneeb-1o1/Minecraft-Web/releases/tag/v1.0.0-horizon-wildlife" target="_blank" rel="noopener noreferrer">v1.0.0 Release &amp; Source</a>
         <button type="button" class="mc-btn" id="close-v1-milestone-btn">Back</button>
       </div>
     </div>

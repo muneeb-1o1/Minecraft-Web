@@ -1010,42 +1010,8 @@ body.has-touch #title-rotate-btn {
   padding: 2px 4px;
 }
 
-.advanced-toggle-btn {
-  width: 100%;
-  font-size: 11px;
-  padding: 9px 12px;
-  margin-top: 4px;
-}
-
-.advanced-options-drawer {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  padding-top: 8px;
-  border-top: 1px solid rgba(255, 255, 255, 0.14);
-}
-
-.options-category-title {
-  font-size: 12px;
-  color: #ffff55;
-  text-shadow: 1px 1px #000;
-  margin: 10px 0 6px 0;
-  padding-bottom: 4px;
-  border-bottom: 1px solid #444;
-  font-weight: bold;
-  letter-spacing: 0.5px;
-}
-
-.options-grid {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 10px;
-  width: 100%;
-}
-
 @media (max-width: 600px) {
-  .options-primary-grid,
-  .options-grid {
+  .options-primary-grid {
     grid-template-columns: 1fr;
   }
 }
@@ -1072,42 +1038,10 @@ body.has-touch #title-rotate-btn {
   justify-content: space-between;
 }
 
-.mc-select {
-  width: 100%;
-  background: #1e1e1e;
-  color: #fff;
-  border: 2px solid;
-  border-color: #555 #222 #222 #555;
-  padding: 7px 8px;
-  font-family: inherit;
-  font-size: 11px;
-  outline: none;
-  cursor: pointer;
-}
-
-.mc-select:focus {
-  border-color: #fff;
-}
-
 .mc-slider {
   width: 100%;
   accent-color: #55ff55;
   cursor: pointer;
-}
-
-.res-badge {
-  background: #194419;
-  color: #7fff00;
-  padding: 2px 8px;
-  font-size: 10px;
-  border: 1px solid #7fff00;
-  border-radius: 3px;
-  margin-left: 6px;
-  letter-spacing: 0.5px;
-  display: inline-block;
-  white-space: nowrap;
-  flex-shrink: 0;
-  text-shadow: 0 0 4px rgba(127, 255, 0, 0.4);
 }
 
 .mc-input {
@@ -1124,13 +1058,31 @@ body.has-touch #title-rotate-btn {
   border-color: #fff;
 }
 
+.controls-quick-guide {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  width: 100%;
+  padding: 8px 10px;
+  background: rgba(20, 26, 36, 0.85);
+  border: 1px solid #3c4654;
+  font-size: 10px;
+  line-height: 1.45;
+  color: #d6e2f0;
+  text-align: center;
+}
+
+.controls-quick-guide strong {
+  color: #ffd55a;
+}
+
 /* Controls list */
 .controls-list {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 7px;
   width: 100%;
-  max-height: min(50dvh, 360px);
+  max-height: min(46dvh, 320px);
   overflow-y: auto;
   overscroll-behavior: contain;
   font-size: 11px;
