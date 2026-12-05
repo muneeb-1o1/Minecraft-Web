@@ -1,9 +1,9 @@
 <div align="center">
 
-# ⛏️ Minecraft Web — Horizon Edition
+# Minecraft Web — Horizon Edition
 
-**A full-featured 3D voxel sandbox in your browser.**  
-Three dimensions, Horizon PBR shaders, 26-chunk distant terrain, dynamic torchlight, native wildlife, brewing, and responsive desktop + mobile touch controls — zero installation required.
+**A full-featured 3D voxel sandbox running natively in your browser.**  
+Three dimensions, Horizon PBR shaders, 26-chunk distant terrain, held dynamic torchlight, native wildlife, brewing, and desktop + mobile touch controls — zero installation required.
 
 [![Play Live](https://img.shields.io/badge/Play%20Live-Horizon%20Edition-F38020?style=for-the-badge&logo=cloudflare&logoColor=white)](https://minecraft-web-2nn.pages.dev/)
 [![CI](https://img.shields.io/github/actions/workflow/status/muneeb-1o1/Minecraft-Web/ci.yml?branch=main&style=for-the-badge&label=Build%20%26%20Tests)](https://github.com/muneeb-1o1/Minecraft-Web/actions/workflows/ci.yml)
@@ -11,101 +11,101 @@ Three dimensions, Horizon PBR shaders, 26-chunk distant terrain, dynamic torchli
 [![TypeScript](https://img.shields.io/badge/TypeScript-5.3-3178C6?style=for-the-badge&logo=typescript&logoColor=white)](#built-with)
 [![Three.js](https://img.shields.io/badge/Three.js-WebGL-000000?style=for-the-badge&logo=threedotjs&logoColor=white)](#built-with)
 
-[▶ Play Latest](https://minecraft-web-2nn.pages.dev/) &nbsp;•&nbsp; [🕰 Play v1.0.0 Snapshot](https://a28f8a04.minecraft-web-2nn.pages.dev/) &nbsp;•&nbsp; [✨ Showcase](#-showcase) &nbsp;•&nbsp; [🎨 Visual Styles](#-visual-styles--quality-tiers) &nbsp;•&nbsp; [🎮 Controls](#-controls) &nbsp;•&nbsp; [🚀 Run Locally](#-run-locally)
+[Play Latest](https://minecraft-web-2nn.pages.dev/) &nbsp;•&nbsp; [Play v1.0.0 Snapshot](https://a28f8a04.minecraft-web-2nn.pages.dev/) &nbsp;•&nbsp; [Showcase](#showcase) &nbsp;•&nbsp; [Visual Styles](#visual-styles--quality-tiers) &nbsp;•&nbsp; [Controls](#controls) &nbsp;•&nbsp; [Run Locally](#run-locally)
 
 <br />
 
 <a href="https://minecraft-web-2nn.pages.dev/">
-  <img src="docs/screenshots/hero-horizon.jpg" alt="Minecraft Web Horizon Edition — Procedural PBR terrain, crystal river reflections, and lush biomes running live in WebGL" width="100%" />
+  <img src="docs/screenshots/gameplay-preview.gif" alt="Minecraft Web Horizon Edition — Live WebGL gameplay showing native wildlife in cherry meadows, golden-hour Horizon LOD sunset timelapse, and nighttime held dynamic torchlight with interactive oak doors" width="100%" />
 </a>
 
-<sub><em>Real-time WebGL PBR rendering with sky IBL water reflections, smoothstep biome transitions, lotus rivers, and volumetric clouds — running live in your browser tab.</em></sub>
+<sub><em>Real-time WebGL gameplay captured directly in the browser — click the preview above to launch immediately.</em></sub>
 
 </div>
 
 ---
 
-## ✨ Showcase
+## Showcase
 
 <table width="100%">
   <tr>
     <td width="50%" valign="top">
-      <img src="docs/screenshots/showcase-golden-sunset.jpg" alt="Filmic Golden Hour Sunset across 26-Chunk Horizon LOD Mountains" width="100%" />
+      <img src="docs/screenshots/hero-horizon.jpg" alt="Crystal PBR River Reflections and Multi-Biome Terrain" width="100%" />
       <br />
-      <strong>🌄 Horizon LODs &amp; Volumetric Sky</strong>
+      <strong>PBR Water Reflections &amp; Smooth Biomes</strong>
       <br />
-      Seamless 26-chunk continuous mountain horizons backed by a 560m dynamic atmospheric dome and golden-hour sun shafts.
+      Procedural PBR atlas (albedo, normal, roughness, metalness) with sky IBL reflections, lotus rivers, and smoothstep biome transitions.
     </td>
     <td width="50%" valign="top">
-      <img src="docs/screenshots/showcase-wildlife.jpg" alt="Cherry Blossom Meadow with Tamed Wolves, Sheep, Rabbit, and Bee" width="100%" />
+      <img src="docs/screenshots/showcase-golden-sunset.jpg" alt="Filmic Golden Hour Sunset across 26-Chunk Horizon LOD Mountains" width="100%" />
       <br />
-      <strong>🐺 Living World &amp; Native Wildlife</strong>
+      <strong>Horizon LODs &amp; Volumetric Sky</strong>
       <br />
-      Cherry blossom meadows teeming with tameable &amp; sittable Wolves, shearable Sheep with wool regrowth, Bees, Rabbits, and Squids.
+      Seamless 26-chunk continuous mountain horizons backed by a 560m atmospheric sky dome, volumetric clouds, and golden-hour sun shafts.
     </td>
   </tr>
   <tr>
     <td width="50%" valign="top">
-      <img src="docs/screenshots/showcase-torch-shapes.jpg" alt="Oak Cottage built with Slabs, Stairs, and Interactive Doors illuminated by Held Torchlight" width="100%" />
+      <img src="docs/screenshots/showcase-wildlife.jpg" alt="Cherry Blossom Meadow with Tamed Wolves, Sheep, Rabbit, and Bee" width="100%" />
       <br />
-      <strong>🔦 Shaped Blocks &amp; Held Torchlight</strong>
+      <strong>Living World &amp; Native Wildlife</strong>
       <br />
-      Build with slabs, stairs, and interactive oak doors — carry an equipped torch to dynamically illuminate architecture at night.
+      Cherry blossom meadows teeming with tameable &amp; sittable Wolves, shearable Sheep with wool regrowth, Bees, Rabbits, Fish, and Squids.
     </td>
     <td width="50%" valign="top">
-      <img src="docs/screenshots/showcase-moon-night.jpg" alt="Starry Night Sky with Cratered Full Moon and Volumetric Clouds" width="100%" />
+      <img src="docs/screenshots/showcase-torch-shapes.jpg" alt="Oak Cottage built with Slabs, Stairs, and Interactive Doors illuminated by Held Torchlight" width="100%" />
       <br />
-      <strong>🌙 Starry Night &amp; Lunar Lighting</strong>
+      <strong>Shaped Blocks &amp; Held Torchlight</strong>
       <br />
-      Full 24-hour celestial orbit featuring a cratered full moon, starfield dome, moonlit clouds, and dynamic night shadows.
+      Build with slabs, stairs, and interactive oak doors — hold a torch at night to dynamically cast warm light across nearby architecture.
     </td>
   </tr>
   <tr>
     <td width="50%" valign="top">
       <img src="docs/screenshots/showcase-end-dragon.jpg" alt="The End Dimension with Obsidian Towers, End Crystals, and Ender Dragon Boss Fight" width="100%" />
       <br />
-      <strong>🐉 Three Dimensions &amp; Boss Encounter</strong>
+      <strong>Three Dimensions &amp; Boss Encounter</strong>
       <br />
-      Venture across the Overworld, Nether, and The End to shatter healing End Crystals and battle the Ender Dragon.
+      Explore the Overworld, Nether, and The End to shatter healing End Crystals and battle the Ender Dragon.
     </td>
     <td width="50%" valign="top">
       <img src="docs/screenshots/showcase-title-menu.jpg" alt="Minecraft Web Horizon Edition Title Screen over Sunset 3D Vista" width="100%" />
       <br />
-      <strong>⚡ Instant Launch &amp; Streamlined Menus</strong>
+      <strong>Instant Launch &amp; Streamlined Menus</strong>
       <br />
-      1-click Quick Play, live 3D title vista, flat single-screen Options, unified Controls &amp; Guide, plus instant frozen <code>v1.0.0</code> launcher.
+      1-click Quick Play over a live 3D dusk vista, flat single-screen Options, unified Controls &amp; Guide, and frozen <code>v1.0.0</code> launcher.
     </td>
   </tr>
 </table>
 
 ---
 
-## ⚡ Core Capabilities
+## Core Capabilities
 
 | Engine, World & Graphics | Survival, Building & Persistence |
 | --- | --- |
-| **3 Full Dimensions**: Overworld (`Default`, `Flat`, `Amplified`), Nether, and The End | **Survival & Creative**: Live mode switching from the Pause menu |
+| **3 Full Dimensions**: Overworld (`Default`, `Flat`, `Amplified`), Nether, and The End | **Survival & Creative**: Live game mode switching from the Pause menu |
 | **Cross-Chunk Structures**: Monster Dungeons with active spawners, Desert Temples & Nether Fortresses | **Full Progression**: 2×2 & 3×3 crafting, smelting, enchanting, potion brewing & villager trading |
 | **Horizon Rendering Pipeline**: Web Worker vertical sub-chunks, Distant LOD terrain ring, procedural PBR atlas (`albedo` / `normal` / `roughness` / `metalness`) | **Shaped & Interactive Blocks**: Half-slabs, stairs, oak doors, chests, redstone, beds, boats & minecarts |
-| **Dynamic Atmosphere**: Dynamic weather, fluid simulation (water & lava), directional shadows & held torchlight | **World Continuity**: IndexedDB v2 saves, 30s autosave, `.mcweb` gzip export/import & instant URL share links |
-| **Audio Engine**: 100% procedural Web Audio sound & ambient music synthesis | **Play Anywhere**: Desktop mouse/keyboard + responsive portrait & landscape touch controls |
+| **Dynamic Atmosphere**: 24-hour celestial orbit, dynamic weather, water/lava fluid simulation, shadows & held torchlight | **World Continuity**: IndexedDB v2 saves, 30s autosave, `.mcweb` gzip export/import & instant URL share links |
+| **Procedural Audio Engine**: 100% Web Audio API sound effects & ambient music synthesis | **Play Anywhere**: Desktop mouse/keyboard + responsive portrait & landscape touch controls |
 
 ---
 
-## 🎨 Visual Styles & Quality Tiers
+## Visual Styles & Quality Tiers
 
-Switch between **4 curated visual styles** and **6 performance presets** (`Potato`, `Low`, `Medium`, `High`, `Ultra`, `Cinematic`) directly from **Options** with zero page reloads:
+Switch live between **4 curated visual styles** and **6 performance presets** (`Potato`, `Low`, `Medium`, `High`, `Ultra`, `Cinematic`) from **Options** — or launch straight into any style via 1-click links:
 
-| Visual Style | Look & Atmosphere |
-| --- | --- |
-| **Horizon Photoreal (PBR)** | Physical sky IBL reflections, crystal shallow water, parallax surface relief & volumetric clouds |
-| **Vibrant Fantasy (BSL Glow)** | Saturated emerald foliage, turquoise reefs, luminous ores & warm golden sunbeams |
-| **Crisp Vanilla+ (Classic)** | Authentic classic voxel palette, crisp block clouds & clean water shimmer |
-| **Filmic Cinema (Atmospheric)** | High-contrast cinema grading, cool deep shadows, valley mist & dramatic light shafts |
+| Visual Style | Look & Atmosphere | Launch |
+| --- | --- | --- |
+| **Horizon Photoreal (PBR)** | Physical sky IBL reflections, crystal shallow water, parallax surface relief & volumetric clouds | [Play Photoreal →](https://minecraft-web-2nn.pages.dev/?variant=photoreal) |
+| **Vibrant Fantasy (BSL Glow)** | Saturated emerald foliage, turquoise reefs, luminous ores & warm golden sunbeams | [Play Vibrant →](https://minecraft-web-2nn.pages.dev/?variant=vibrant) |
+| **Crisp Vanilla+ (Classic)** | Authentic classic voxel palette, crisp block clouds & clean water shimmer | [Play Vanilla+ →](https://minecraft-web-2nn.pages.dev/?variant=vanilla-plus) |
+| **Filmic Cinema (Atmospheric)** | High-contrast cinema grading, cool deep shadows, valley mist & dramatic light shafts | [Play Filmic →](https://minecraft-web-2nn.pages.dev/?variant=filmic) |
 
 ---
 
-## 🎮 Controls
+## Controls
 
 <table>
   <tr>
@@ -148,7 +148,7 @@ Switch between **4 curated visual styles** and **6 performance presets** (`Potat
 
 ---
 
-## 🚀 Run Locally
+## Run Locally
 
 Requires **Node.js 18+**:
 
@@ -170,10 +170,10 @@ Open the local URL printed by Vite (typically `http://localhost:5173`).
 
 ---
 
-## 📦 Advanced Reference
+## Advanced Reference
 
 <details>
-<summary><strong>🔗 URL Share-Link Query Parameters</strong> — Launch custom seeds, modes &amp; visual styles directly via URL</summary>
+<summary><strong>URL Share-Link Query Parameters</strong> — Launch custom seeds, modes &amp; visual styles directly via URL</summary>
 
 <br />
 
@@ -194,7 +194,7 @@ https://minecraft-web-2nn.pages.dev/?seed=horizon&mode=survival&type=default&pre
 </details>
 
 <details>
-<summary><strong>🗂️ Project Architecture (<code>src/</code>)</strong> — Modular TypeScript codebase breakdown</summary>
+<summary><strong>Project Architecture (<code>src/</code>)</strong> — Modular TypeScript codebase breakdown</summary>
 
 <br />
 
@@ -217,7 +217,7 @@ src/
 </details>
 
 <details>
-<summary><strong>🕰️ Milestone Snapshots</strong> — Play or inspect archived versions</summary>
+<summary><strong>Milestone Snapshots</strong> — Play or inspect archived versions</summary>
 
 <br />
 
