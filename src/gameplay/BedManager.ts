@@ -11,6 +11,7 @@ export class BedManager {
   public sounds: SoundManager;
   public chat?: Chat;
   public advancements?: AdvancementManager;
+  public onSleepComplete?: () => void;
 
   public isSleeping: boolean = false;
   private sleepTimer: number = 0;
@@ -91,6 +92,7 @@ export class BedManager {
       // Restore health
       this.player.health = Math.min(this.player.maxHealth, this.player.health + 4);
       this.advancements?.award('sweet_dreams');
+      this.onSleepComplete?.();
     }
 
     // Wake up after 2.8s

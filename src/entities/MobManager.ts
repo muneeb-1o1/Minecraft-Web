@@ -7,6 +7,8 @@ import { DayNightCycle } from '../gameplay/DayNightCycle';
 import { BiomeType } from '../world/TerrainGenerator';
 import { GhastFireball } from './GhastFireball';
 import { ArrowEntity } from './ArrowEntity';
+import type { WorkerDimension } from '../world/ChunkWorker';
+import type { SerializedMobSnapshotEntry } from '../multiplayer/Protocol';
 
 export class MobManager {
   public mobs: Mob[] = [];
@@ -15,6 +17,8 @@ export class MobManager {
   public dragonDefeated: boolean = false;
   public onDragonDefeated?: () => void;
   public spawnerCooldowns: Map<string, number> = new Map();
+  public remoteGuestMode: boolean = false;
+  private guestTargets: Map<number, { x: number; y: number; z: number; yaw: number }> = new Map();
   private nextMobId: number = 1;
   private scene: THREE.Scene;
   private world: World;
@@ -86,8 +90,12 @@ export class MobManager {
     ]);
   }
 
-  public spawnMob(type: MobType, x: number, y: number, z: number): Mob {
-    const mob = new Mob(this.nextMobId++, type, new THREE.Vector3(x, y, z), this.scene, this.sounds);
+  public spawnMob(type: MobType, x: number, y: number, z: number, explicitId?: number): Mob {
+    const id = explicitId !== undefined ? explicitId : this.nextMobId++;
+    if (explicitId !== undefined && explicitId >= this.nextMobId) {
+      this.nextMobId = explicitId + 1;
+    }
+    const mob = new Mob(id, type, new THREE.Vector3(x, y, z), this.scene, this.sounds);
     mob.onSpawnFireball = (pos, dir) => this.spawnFireball(pos, dir);
     mob.onSpawnArrow = (pos, dir) => this.spawnEnemyArrow(pos, dir);
     mob.onTeleport = (from, to) => {
@@ -98,6 +106,66 @@ export class MobManager {
     mob.onSpawnHearts = (pos) => this.createHeartParticles(pos);
     this.mobs.push(mob);
     return mob;
+  }
+
+  public findMobById(mobId: number): Mob | undefined {
+    for (let i = 0; i < this.mobs.length; i++) {
+      if (this.mobs[i].id === mobId && this.mobs[i].isAlive) return this.mobs[i];
+    }
+    return undefined;
+  }
+
+  public exportMobSnapshot(_dim: WorkerDimension, maxCount: number = 16): SerializedMobSnapshotEntry[] {
+    const out: SerializedMobSnapshotEntry[] = [];
+    for (let i = 0; i < this.mobs.length && out.length < maxCount; i++) {
+      const m = this.mobs[i];
+      if (!m.isAlive) continue;
+      out.push({
+        id: m.id,
+        type: m.type,
+        x: Number(m.position.x.toFixed(2)),
+        y: Number(m.position.y.toFixed(2)),
+        z: Number(m.position.z.toFixed(2)),
+        yaw: Number(m.rotationY.toFixed(3)),
+        hp: Number(m.health.toFixed(1)),
+        maxHp: m.maxHealth,
+        baby: m.isBaby || undefined,
+        angry: m.isAngry || undefined
+      });
+    }
+    return out;
+  }
+
+  public applyMobSnapshot(dim: WorkerDimension, snapshots: SerializedMobSnapshotEntry[]) {
+    if (dim !== this.world.currentDimension) return;
+    const activeIds = new Set<number>();
+    for (const s of snapshots) {
+      activeIds.add(s.id);
+      let mob = this.mobs.find((m) => m.id === s.id);
+      if (!mob) {
+        mob = this.spawnMob(s.type as MobType, s.x, s.y, s.z, s.id);
+        if (s.baby) {
+          mob.isBaby = true;
+          mob.group.scale.set(0.5, 0.5, 0.5);
+        }
+      }
+      if (mob.health > s.hp) {
+        mob.hurtTimer = 0.22;
+      }
+      mob.health = s.hp;
+      mob.maxHealth = s.maxHp;
+      mob.isAngry = Boolean(s.angry);
+      this.guestTargets.set(s.id, { x: s.x, y: s.y, z: s.z, yaw: s.yaw });
+    }
+
+    for (let i = this.mobs.length - 1; i >= 0; i--) {
+      const mob = this.mobs[i];
+      if (!activeIds.has(mob.id)) {
+        this.guestTargets.delete(mob.id);
+        mob.dispose();
+        this.mobs.splice(i, 1);
+      }
+    }
   }
 
   public getActiveBossInfo(): { name: string; health: number; maxHealth: number } | null {
@@ -282,6 +350,29 @@ export class MobManager {
   }
 
   public update(dt: number, playerPos: THREE.Vector3, dayNight: DayNightCycle, playerHeldItemId: number = 0) {
+    if (this.remoteGuestMode) {
+      const alpha = 1 - Math.exp(-12.0 * dt);
+      for (const mob of this.mobs) {
+        if (!mob.isAlive) continue;
+        const t = this.guestTargets.get(mob.id);
+        if (t) {
+          mob.position.x = THREE.MathUtils.lerp(mob.position.x, t.x, alpha);
+          mob.position.y = THREE.MathUtils.lerp(mob.position.y, t.y, alpha);
+          mob.position.z = THREE.MathUtils.lerp(mob.position.z, t.z, alpha);
+          let diff = t.yaw - mob.rotationY;
+          while (diff > Math.PI) diff -= Math.PI * 2;
+          while (diff < -Math.PI) diff += Math.PI * 2;
+          mob.rotationY += diff * alpha;
+        }
+        if (mob.hurtTimer > 0) {
+          mob.hurtTimer = Math.max(0, mob.hurtTimer - dt);
+        }
+        mob.group.position.copy(mob.position);
+        mob.group.rotation.y = mob.rotationY;
+      }
+      return;
+    }
+
     // Immediately manifest the Ender Dragon when entering The End
     if (
       this.world.currentDimension === 'end' &&

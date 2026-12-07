@@ -23,6 +23,13 @@ export class MainMenu {
   private optionsScreenEl: HTMLElement;
   private controlsScreenEl: HTMLElement;
   private v1MilestoneScreenEl: HTMLElement | null = null;
+  private multiplayerScreenEl: HTMLElement | null = null;
+  private coopStatusMsgEl: HTMLElement | null = null;
+  private coopPlayerNameInput: HTMLInputElement | null = null;
+  private coopRoomCodeInput: HTMLInputElement | null = null;
+  private coopRelayInput: HTMLInputElement | null = null;
+  private coopHostWorldSelect: HTMLSelectElement | null = null;
+  private coopPvpCheckbox: HTMLInputElement | null = null;
   private loadingScreenEl: HTMLElement;
   private loadingBarFill: HTMLElement;
   private loadingStatus: HTMLElement;
@@ -30,6 +37,8 @@ export class MainMenu {
   private selectedWorldId: string | null = null;
   public onStartWorld?: (meta: WorldSaveMetadata) => void;
   public onPlayV1Local?: () => void;
+  public onHostRoom?: (opts: { playerName: string; worldMeta?: WorldSaveMetadata; pvp: boolean }) => Promise<void> | void;
+  public onJoinRoom?: (opts: { roomCode: string; playerName: string; relayUrl?: string }) => Promise<void> | void;
   public onDeleteWorld?: (id: string) => void;
   public onToggleFullscreen?: () => void;
   public onToggleOrientation?: () => void;
@@ -63,6 +72,13 @@ export class MainMenu {
     this.optionsScreenEl = document.getElementById('options-screen')!;
     this.controlsScreenEl = document.getElementById('controls-screen')!;
     this.v1MilestoneScreenEl = document.getElementById('v1-milestone-screen');
+    this.multiplayerScreenEl = document.getElementById('multiplayer-screen');
+    this.coopStatusMsgEl = document.getElementById('coop-status-msg');
+    this.coopPlayerNameInput = document.getElementById('coop-player-name-input') as HTMLInputElement | null;
+    this.coopRoomCodeInput = document.getElementById('coop-room-code-input') as HTMLInputElement | null;
+    this.coopRelayInput = document.getElementById('coop-relay-input') as HTMLInputElement | null;
+    this.coopHostWorldSelect = document.getElementById('coop-host-world-select') as HTMLSelectElement | null;
+    this.coopPvpCheckbox = document.getElementById('coop-pvp-checkbox') as HTMLInputElement | null;
     this.loadingScreenEl = document.getElementById('loading-screen')!;
     this.loadingBarFill = document.getElementById('loading-bar-fill')!;
     this.loadingStatus = document.getElementById('loading-status')!;
@@ -263,6 +279,57 @@ export class MainMenu {
         lastPlayed: Date.now()
       };
       this.launchWorld(v1Meta);
+    });
+
+    document.getElementById('multiplayer-btn')?.addEventListener('click', () => {
+      this.sounds.playClick();
+      this.openMultiplayerModal();
+    });
+
+    document.getElementById('close-multiplayer-btn')?.addEventListener('click', () => {
+      this.sounds.playClick();
+      this.closeMultiplayerModal();
+    });
+
+    this.coopRoomCodeInput?.addEventListener('input', () => {
+      if (this.coopRoomCodeInput) {
+        this.coopRoomCodeInput.value = this.coopRoomCodeInput.value
+          .toUpperCase()
+          .replace(/[^A-Z0-9]/g, '')
+          .slice(0, 6);
+      }
+    });
+
+    document.getElementById('coop-join-btn')?.addEventListener('click', async () => {
+      this.sounds.playClick();
+      const playerName = this.readAndPersistPlayerName();
+      const code = (this.coopRoomCodeInput?.value || '').trim().toUpperCase();
+      const relayUrl = (this.coopRelayInput?.value || '').trim() || undefined;
+      if (code.length !== 6) {
+        this.setMultiplayerStatus('Enter a valid 6-character room code.', true);
+        return;
+      }
+      this.setMultiplayerStatus(`Connecting to room ${code}...`, false);
+      try {
+        await this.onJoinRoom?.({ roomCode: code, playerName, relayUrl });
+      } catch (err) {
+        this.setMultiplayerStatus(err instanceof Error ? err.message : 'Failed to join room', true);
+      }
+    });
+
+    document.getElementById('coop-host-start-btn')?.addEventListener('click', async () => {
+      this.sounds.playClick();
+      const playerName = this.readAndPersistPlayerName();
+      const selectedId = this.coopHostWorldSelect?.value || '';
+      const worlds = this.loadWorldsFromStorage();
+      const worldMeta = worlds.find((w) => w.id === selectedId);
+      const pvp = Boolean(this.coopPvpCheckbox?.checked);
+      this.setMultiplayerStatus('Creating room...', false);
+      try {
+        await this.onHostRoom?.({ playerName, worldMeta, pvp });
+      } catch (err) {
+        this.setMultiplayerStatus(err instanceof Error ? err.message : 'Failed to host room', true);
+      }
     });
 
     // Options Done
@@ -500,7 +567,7 @@ export class MainMenu {
     }
   }
 
-  private saveWorldToStorage(meta: WorldSaveMetadata) {
+  public saveWorldToStorage(meta: WorldSaveMetadata) {
     const worlds = this.loadWorldsFromStorage();
     const existingIdx = worlds.findIndex(w => w.id === meta.id);
     if (existingIdx >= 0) {
@@ -644,5 +711,93 @@ export class MainMenu {
 
   public hideTitleScreen() {
     this.titleScreenEl.classList.add('hidden');
+  }
+
+  public getPreferredPlayerName(): string {
+    let saved = '';
+    try {
+      saved = localStorage?.getItem('mc_coop_name') || '';
+    } catch {
+      saved = '';
+    }
+    const clean = saved.trim().slice(0, 16);
+    if (clean) return clean;
+    const generated = `Builder${Math.floor(10 + Math.random() * 89)}`;
+    try {
+      localStorage?.setItem('mc_coop_name', generated);
+    } catch {
+      // ignore storage failure in restricted environments
+    }
+    return generated;
+  }
+
+  private readAndPersistPlayerName(): string {
+    const raw = (this.coopPlayerNameInput?.value || '').trim().slice(0, 16);
+    const name = raw || this.getPreferredPlayerName();
+    try {
+      localStorage?.setItem('mc_coop_name', name);
+    } catch {
+      // ignore
+    }
+    if (this.coopPlayerNameInput) this.coopPlayerNameInput.value = name;
+    return name;
+  }
+
+  public openMultiplayerModal(prefillRoom?: string, prefillRelay?: string, statusMsg?: string) {
+    if (!this.multiplayerScreenEl && typeof document !== 'undefined') {
+      this.multiplayerScreenEl = document.getElementById('multiplayer-screen');
+      this.coopStatusMsgEl = document.getElementById('coop-status-msg');
+      this.coopPlayerNameInput = document.getElementById('coop-player-name-input') as HTMLInputElement | null;
+      this.coopRoomCodeInput = document.getElementById('coop-room-code-input') as HTMLInputElement | null;
+      this.coopRelayInput = document.getElementById('coop-relay-input') as HTMLInputElement | null;
+      this.coopHostWorldSelect = document.getElementById('coop-host-world-select') as HTMLSelectElement | null;
+      this.coopPvpCheckbox = document.getElementById('coop-pvp-checkbox') as HTMLInputElement | null;
+    }
+
+    if (this.coopPlayerNameInput) {
+      this.coopPlayerNameInput.value = this.getPreferredPlayerName();
+    }
+    if (this.coopRoomCodeInput && prefillRoom) {
+      this.coopRoomCodeInput.value = prefillRoom.toUpperCase().slice(0, 6);
+    }
+    if (this.coopRelayInput && prefillRelay) {
+      this.coopRelayInput.value = prefillRelay;
+    }
+    if (this.coopHostWorldSelect) {
+      const worlds = this.loadWorldsFromStorage();
+      this.coopHostWorldSelect.textContent = '';
+      if (worlds.length === 0) {
+        const opt = document.createElement('option');
+        opt.value = '';
+        opt.textContent = 'New Horizon World (Survival)';
+        this.coopHostWorldSelect.appendChild(opt);
+      } else {
+        for (const w of worlds.slice().sort((a, b) => (b.lastPlayed || 0) - (a.lastPlayed || 0))) {
+          const opt = document.createElement('option');
+          opt.value = w.id;
+          opt.textContent = `${w.name} (${w.gameMode}, ${w.worldType})`;
+          this.coopHostWorldSelect.appendChild(opt);
+        }
+      }
+    }
+    if (statusMsg) {
+      this.setMultiplayerStatus(statusMsg, false);
+    } else {
+      this.setMultiplayerStatus('Enter a 6-character code or host a world.', false);
+    }
+    this.multiplayerScreenEl?.classList.remove('hidden');
+  }
+
+  public closeMultiplayerModal() {
+    this.multiplayerScreenEl?.classList.add('hidden');
+  }
+
+  public setMultiplayerStatus(msg: string, isError: boolean = false) {
+    if (!this.coopStatusMsgEl && typeof document !== 'undefined') {
+      this.coopStatusMsgEl = document.getElementById('coop-status-msg');
+    }
+    if (!this.coopStatusMsgEl) return;
+    this.coopStatusMsgEl.textContent = msg;
+    this.coopStatusMsgEl.classList.toggle('error', isError);
   }
 }

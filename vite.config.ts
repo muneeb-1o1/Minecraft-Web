@@ -2,6 +2,23 @@ import { defineConfig, type Plugin } from 'vite';
 import fs from 'node:fs';
 import path from 'node:path';
 import zlib from 'node:zlib';
+import { attachWsRoomRelay } from './scripts/wsRoomRelay';
+
+function wsRoomRelayPlugin(): Plugin {
+  return {
+    name: 'ws-room-relay',
+    configureServer(server) {
+      if (server.httpServer) {
+        attachWsRoomRelay(server.httpServer);
+      }
+    },
+    configurePreviewServer(server) {
+      if (server.httpServer) {
+        attachWsRoomRelay(server.httpServer);
+      }
+    }
+  };
+}
 
 function precompressAssetsPlugin(): Plugin {
   const compressibleExts = new Set(['.js', '.css', '.html', '.svg', '.json', '.webmanifest']);
@@ -36,7 +53,7 @@ function precompressAssetsPlugin(): Plugin {
 }
 
 export default defineConfig({
-  plugins: [precompressAssetsPlugin()],
+  plugins: [wsRoomRelayPlugin(), precompressAssetsPlugin()],
   server: {
     port: 5173,
     host: true

@@ -59,6 +59,8 @@ export class FluidSimulator {
   private readonly WATER_TICK = 0.10; // ~10 ticks/sec
   private readonly LAVA_TICK = 0.30; // ~3 ticks/sec (slower, viscous lava)
   private readonly eventPosScratch: THREE.Vector3 = new THREE.Vector3();
+  public enabled: boolean = true;
+  private pendingFluidEdits: { x: number; y: number; z: number; block: Block }[] = [];
 
   public onExtinguish?: (pos: THREE.Vector3, resultBlock: Block) => void;
   public onDropItem?: (id: number, count: number, pos: THREE.Vector3) => void;
@@ -76,6 +78,7 @@ export class FluidSimulator {
     this.queueHead = 0;
     this.queuedKeys.clear();
     this.flowMap.clear();
+    this.pendingFluidEdits.length = 0;
     this.waterTimer = 0;
     this.lavaTimer = 0;
   }
@@ -196,6 +199,7 @@ export class FluidSimulator {
   }
 
   public update(dt: number) {
+    if (!this.enabled) return;
     this.waterTimer += dt;
     this.lavaTimer += dt;
 
@@ -229,6 +233,11 @@ export class FluidSimulator {
     } else if (this.queueHead >= 64 && this.queueHead * 2 >= this.updateQueue.length) {
       this.updateQueue = this.updateQueue.slice(this.queueHead);
       this.queueHead = 0;
+    }
+
+    if (this.pendingFluidEdits.length > 0) {
+      const batch = this.pendingFluidEdits.splice(0, this.pendingFluidEdits.length);
+      this.world.recordFluidDeltas?.(batch);
     }
 
     const useAsyncWorkers = typeof this.world.hasActiveWorkers === 'function' && this.world.hasActiveWorkers();
@@ -499,6 +508,11 @@ export class FluidSimulator {
     if (y < 0 || y >= TerrainGenerator.CHUNK_HEIGHT) return;
     const { cx, cz, lx, lz } = this.world.worldToChunkCoords(x, z);
     const chunk = this.world.getOrCreateChunk(cx, cz);
+    const prevBlock =
+      typeof chunk.getBlock === 'function' ? chunk.getBlock(lx, y, lz) : this.world.getBlock(x, y, z);
+    if (prevBlock !== block) {
+      this.pendingFluidEdits.push({ x: Math.floor(x), y: Math.floor(y), z: Math.floor(z), block });
+    }
     chunk.setBlock(lx, y, lz, block);
     dirtyChunks.add(chunk);
 

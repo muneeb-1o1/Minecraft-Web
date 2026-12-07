@@ -115,6 +115,7 @@ function getSharedItemShadowAssets(): { geo: THREE.CircleGeometry; mat: THREE.Me
 }
 
 export class ItemEntity {
+  public uid: string;
   public id: number;
   public count: number;
   public durability?: number;
@@ -141,8 +142,11 @@ export class ItemEntity {
     pos: THREE.Vector3,
     durability?: number,
     maxDurability?: number,
-    enchantments?: ItemEnchantment[]
+    enchantments?: ItemEnchantment[],
+    uid?: string,
+    initialVel?: { x: number; y: number; z: number }
   ) {
+    this.uid = uid || `it_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
     this.scene = scene;
     this.id = id;
     this.count = count;
@@ -150,11 +154,13 @@ export class ItemEntity {
     this.maxDurability = maxDurability;
     this.enchantments = enchantments && enchantments.length > 0 ? enchantments.map((e) => ({ ...e })) : undefined;
     this.position = pos.clone();
-    this.velocity = new THREE.Vector3(
-      (Math.random() - 0.5) * 2,
-      2.5 + Math.random() * 1.5,
-      (Math.random() - 0.5) * 2
-    );
+    this.velocity = initialVel
+      ? new THREE.Vector3(initialVel.x, initialVel.y, initialVel.z)
+      : new THREE.Vector3(
+          (Math.random() - 0.5) * 2,
+          2.5 + Math.random() * 1.5,
+          (Math.random() - 0.5) * 2
+        );
 
     const isEnchanted = Boolean(this.enchantments && this.enchantments.length > 0);
     const extrudedGeo = getCachedExtrudedItemGeometry(world, id);

@@ -56,6 +56,21 @@ import { migrateWorldState } from '../src/persistence/WorldStorage.ts';
 import { buildShareUrl, hashSeedString, parseLaunchParams } from '../src/config/ShareLink.ts';
 import { detectRenderCapabilities } from '../src/render/RenderBackend.ts';
 import { DebugScreen } from '../src/ui/DebugScreen.ts';
+import http from 'node:http';
+import {
+  decodeSparseDeltas,
+  encodeSparseDeltas,
+  generateRoomCode,
+  getDimensionBlockKey,
+  normalizeRoomCode,
+  parseNetPacket,
+  sanitizePlayerName
+} from '../src/multiplayer/Protocol.ts';
+import { MemoryRelayHub, WebSocketRoomTransport } from '../src/multiplayer/Transport.ts';
+import { SessionManager, WorldSyncAdapter } from '../src/multiplayer/SessionManager.ts';
+import { RemotePlayerManager } from '../src/multiplayer/RemotePlayerManager.ts';
+import { PlayerModel } from '../src/player/PlayerModel.ts';
+import { attachWsRoomRelay } from '../scripts/wsRoomRelay.ts';
 
 // 1. Noise Generator Tests
 test('PerlinNoise: deterministic output with identical seed', () => {
@@ -4987,6 +5002,421 @@ test('133. M4.3 & M4.4: Terrain POM self-shadowing, entity lighting cohesion (St
   lambMat.dispose();
   world.dispose();
 });
+
+// 134. M5 Protocol, Room Codes, Sparse Delta RLE & Sanitization
+test('134. M5 Protocol: generates unambiguous 6-char room codes, encodes sparse block deltas, and sanitizes packets', () => {
+  for (let i = 0; i < 40; i++) {
+    const code = generateRoomCode();
+    assert.equal(code.length, 6);
+    assert.equal(/[01OI]/.test(code), false, `Room code must avoid ambiguous chars 0/1/O/I: ${code}`);
+    assert.equal(normalizeRoomCode(` ${code.toLowerCase()} `), code);
+  }
+  assert.equal(normalizeRoomCode('K7M0P2'), null, 'Zero in code should be rejected');
+  assert.equal(normalizeRoomCode('K7M1P2'), null, 'One in code should be rejected');
+  assert.equal(normalizeRoomCode('AB23'), null, 'Short code rejected');
+
+  const deltas = new Map<number, Block>([
+    [0, Block.STONE],
+    [125, Block.GLOWSTONE],
+    [32767, Block.DIAMOND_ORE]
+  ]);
+  const encoded = encodeSparseDeltas(deltas);
+  const decoded = decodeSparseDeltas(encoded);
+  assert.equal(decoded.length, 3);
+  assert.deepEqual(decoded[0], { idx: 0, block: Block.STONE });
+  assert.deepEqual(decoded[1], { idx: 125, block: Block.GLOWSTONE });
+  assert.deepEqual(decoded[2], { idx: 32767, block: Block.DIAMOND_ORE });
+
+  assert.equal(sanitizePlayerName('§4Admin<>Player\x00NameLongerThan16'), 'AdminPlayerNameL');
+  assert.equal(parseNetPacket({ v: 2, t: 'chat' }), null, 'Mismatched protocol version rejected');
+  assert.equal(
+    parseNetPacket({ v: 1, t: 'block_set', peerId: 'p1', dim: 'overworld', x: NaN, y: 64, z: 0, block: 1 }),
+    null,
+    'NaN block coords rejected'
+  );
+  assert.equal(
+    parseNetPacket({ v: 1, t: 'block_set', peerId: 'p1', dim: 'overworld', x: 0, y: 64, z: 0, block: 999 }),
+    null,
+    'Out-of-range block ID rejected'
+  );
+});
+
+// 135. M5 BlockDeltaOverlay, Echo Guard & Chunk Unload/Reload Persistence
+test('135. M5 BlockDeltaOverlay: preserves edits across chunk unload/reload, guards remote echo, and controls fluid authoritativeness', () => {
+  const scene = new THREE.Scene();
+  const atlas = new TextureAtlas();
+  const world = new World(scene, atlas, 2026, 'flat');
+
+  const emittedLocal: { dim: string; x: number; y: number; z: number; block: Block }[] = [];
+  world.onLocalBlockEdit = (dim, x, y, z, block) => {
+    emittedLocal.push({ dim, x, y, z, block });
+  };
+
+  // Remote edit applies to chunk & records in delta overlay WITHOUT re-emitting onLocalBlockEdit
+  world.setBlock(4, 20, 4, Block.GLOWSTONE, { isRemote: true });
+  assert.equal(emittedLocal.length, 0, 'isRemote edit must NOT emit onLocalBlockEdit (echo guard)');
+  assert.equal(world.getBlock(4, 20, 4), Block.GLOWSTONE);
+
+  // Local edit emits callback
+  world.setBlock(5, 20, 5, Block.OBSIDIAN);
+  assert.equal(emittedLocal.length, 1);
+  assert.equal(emittedLocal[0].block, Block.OBSIDIAN);
+
+  // Simulate unloading chunk 0,0 as player walks far away, then regenerating it
+  const chunk = world.getChunk(0, 0)!;
+  chunk.removeAllMeshesFromScene(scene);
+  chunk.dispose();
+  world.chunks.delete(world.getChunkKey(0, 0));
+
+  const reloaded = world.getOrCreateChunk(0, 0);
+  assert.equal(reloaded.getBlock(4, 20, 4), Block.GLOWSTONE, 'Remote delta survives chunk unload/reload');
+  assert.equal(reloaded.getBlock(5, 20, 5), Block.OBSIDIAN, 'Local delta survives chunk unload/reload');
+
+  // Cross-dimension edit records without altering current dimension active chunks
+  world.setBlockInDimension('nether', 2, 18, 2, Block.NETHER_BRICKS, { isRemote: true });
+  assert.equal(world.getBlock(2, 18, 2), Block.AIR, 'Nether edit must not bleed into overworld chunks');
+  world.switchDimension('nether');
+  world.getOrCreateChunk(0, 0);
+  assert.equal(world.getBlock(2, 18, 2), Block.NETHER_BRICKS, 'Nether delta applies upon entering Nether');
+  world.switchDimension('overworld');
+
+  // Guest fluid disable flag skips local fluid mutation
+  world.fluidSimulator.enabled = false;
+  world.fluidSimulator.onBlockChanged(8, 20, 8, Block.WATER);
+  world.fluidSimulator.update(0.25);
+  assert.equal(world.getBlock(9, 20, 8), Block.AIR, 'Disabled fluidSimulator skips guest water flow');
+
+  world.dispose();
+});
+
+// 136. M5/M7 End-to-End RFC 6455 WebSocket Room Relay Roundtrip
+test('136. WebSocket Room Relay: connects two real WebSocket peers, assigns host, relays packets, and migrates host on leave', async () => {
+  const server = http.createServer((_req, res) => {
+    res.writeHead(404);
+    res.end();
+  });
+  const hub = attachWsRoomRelay(server);
+
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+  const addr = server.address() as { port: number };
+  const baseUrl = `http://127.0.0.1:${addr.port}`;
+
+  const ws1 = new WebSocketRoomTransport();
+  const ws2 = new WebSocketRoomTransport();
+
+  try {
+    const p1Packets: any[] = [];
+    const p2Packets: any[] = [];
+    ws1.onPacket((p) => p1Packets.push(p));
+    ws2.onPacket((p) => p2Packets.push(p));
+
+    await ws1.connect('AB23CD', 'peer_host', { baseUrl, playerName: 'HostOne' });
+    await ws2.connect('AB23CD', 'peer_guest', { baseUrl, playerName: 'GuestTwo' });
+    await new Promise((r) => setTimeout(r, 40));
+
+    const init1 = p1Packets.find((p) => p.t === '_relay_init');
+    const init2 = p2Packets.find((p) => p.t === '_relay_init');
+    assert.ok(init1 && init2, 'Both sockets received _relay_init');
+    assert.equal(init1.hostId, 'peer_host');
+    assert.equal(init2.hostId, 'peer_host');
+
+    ws1.send({
+      v: 1,
+      t: 'chat',
+      peerId: 'peer_host',
+      sender: 'HostOne',
+      text: 'Welcome to co-op!',
+      _to: 'peer_guest'
+    });
+    await new Promise((r) => setTimeout(r, 40));
+
+    const chat2 = p2Packets.find((p) => p.t === 'chat');
+    assert.ok(chat2, 'Guest received targeted chat packet over RFC 6455 WebSocket');
+    assert.equal(chat2.text, 'Welcome to co-op!');
+
+    // Close host and verify host migration notice to guest
+    ws1.close();
+    await new Promise((r) => setTimeout(r, 40));
+    const leaveNotice = p2Packets.find((p) => p.t === '_relay_peer_left');
+    assert.ok(leaveNotice, 'Guest receives _relay_peer_left on host disconnect');
+    assert.equal(leaveNotice.newHostId, 'peer_guest');
+    assert.deepEqual(hub.getPeerIds('AB23CD'), ['peer_guest']);
+  } finally {
+    ws1.close();
+    ws2.close();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
+// 137. M5/M7 Multi-Peer SessionManager Sync, Late Join Delta Snapshot, Containers & Host Migration
+test('137. SessionManager: synchronizes late-joiners, block edits, dimension containers, time/weather, and migrates host cleanly', async () => {
+  const hub = new MemoryRelayHub();
+
+  const makeWorldCtx = () => {
+    const scene = new THREE.Scene();
+    const atlas = new TextureAtlas();
+    const world = new World(scene, atlas, 4242, 'flat');
+    const sounds = new SoundManager();
+    const dayNight = new DayNightCycle(scene);
+    const weather = new WeatherSystem(scene, sounds, world);
+    const chests = new ChestManager();
+    const furnaces = new FurnaceManager();
+    const brewing = new BrewingManager();
+    const redstone = new RedstoneManager(world, sounds, scene);
+
+    const adapter: WorldSyncAdapter = {
+      world,
+      getTime: () => dayNight.time,
+      getDayCount: () => dayNight.dayCount,
+      setTime: (t, d) => {
+        dayNight.setTime(t);
+        if (d !== undefined) dayNight.dayCount = d;
+      },
+      getWeather: () => weather.weatherType,
+      setWeather: (w) => weather.setWeather(w),
+      getSpawnPoint: () => [2, 10, 2],
+      exportChests: () => chests.serialize(),
+      importChests: (d) => chests.deserialize(d),
+      applyChestSync: (k, d) => chests.applyRemoteChest(k, d),
+      exportFurnaces: () => furnaces.serialize(),
+      importFurnaces: (d) => furnaces.deserialize(d),
+      applyFurnaceSync: (k, d) => furnaces.applyRemoteFurnace(k, d),
+      exportBrewing: () => brewing.serialize(),
+      importBrewing: (d) => brewing.deserialize(d),
+      applyBrewingSync: (k, d) => brewing.applyRemoteStand(k, d),
+      exportLevers: () => redstone.serializeLevers(),
+      importLevers: (l) => redstone.loadLevers(l),
+      applyLeverSync: (k, a) => redstone.applyRemoteLever(k, a)
+    };
+    return { scene, world, dayNight, weather, chests, furnaces, brewing, redstone, adapter };
+  };
+
+  const hostCtx = makeWorldCtx();
+  const guest1Ctx = makeWorldCtx();
+  const guest2Ctx = makeWorldCtx();
+
+  const hostSession = new SessionManager('peer_host');
+  const guest1Session = new SessionManager('peer_guest1');
+  const guest2Session = new SessionManager('peer_guest2');
+
+  try {
+    // Host edits world before anyone joins
+    hostCtx.dayNight.setTime(18000);
+    hostCtx.weather.setWeather('rain');
+    hostCtx.world.setBlock(3, 18, 3, Block.DIAMOND_ORE);
+    hostCtx.chests.registerPlayerChest(4, 18, 4);
+    hostCtx.chests.setSlot(4, 18, 4, 0, { id: ItemId.DIAMOND, count: 5 });
+
+    // Dimension-safe key check: Nether chest at same XYZ must NOT collide with Overworld chest
+    hostCtx.chests.currentDimension = 'nether';
+    hostCtx.chests.registerPlayerChest(4, 18, 4);
+    hostCtx.chests.setSlot(4, 18, 4, 0, { id: ItemId.BLAZE_POWDER, count: 7 });
+    hostCtx.chests.currentDimension = 'overworld';
+    assert.equal(hostCtx.chests.getChest(4, 18, 4)[0]?.id, ItemId.DIAMOND);
+
+    await hostSession.startHost({
+      roomCode: 'K7M9P2',
+      playerName: 'HostAlice',
+      seed: 4242,
+      worldType: 'flat',
+      worldName: 'Team Base',
+      pvp: true,
+      adapter: hostCtx.adapter,
+      transport: hub.createTransport()
+    });
+
+    const welcome1 = await guest1Session.joinRoom({
+      roomCode: 'K7M9P2',
+      playerName: 'GuestBob',
+      transport: hub.createTransport()
+    });
+    assert.equal(welcome1.seed, 4242);
+    assert.equal(welcome1.pvp, true);
+    guest1Session.bindGuestWorldAdapter(guest1Ctx.adapter);
+
+    await new Promise((r) => setTimeout(r, 20));
+    guest1Ctx.world.getOrCreateChunk(0, 0);
+    assert.equal(guest1Ctx.world.getBlock(3, 18, 3), Block.DIAMOND_ORE, 'Guest1 received host pre-join block edit');
+    assert.equal(guest1Ctx.dayNight.time, 18000, 'Guest1 synced world time');
+    assert.equal(guest1Ctx.weather.weatherType, 'rain', 'Guest1 synced weather');
+    assert.equal(guest1Ctx.chests.getChest(4, 18, 4)[0]?.id, ItemId.DIAMOND, 'Guest1 synced overworld chest');
+    guest1Ctx.chests.currentDimension = 'nether';
+    assert.equal(guest1Ctx.chests.getChest(4, 18, 4)[0]?.id, ItemId.BLAZE_POWDER, 'Guest1 synced nether chest');
+    guest1Ctx.chests.currentDimension = 'overworld';
+    assert.equal(guest1Ctx.world.fluidSimulator.enabled, false, 'Guest disables local fluid spread');
+
+    // Guest1 places a block & host toggles live container -> syncs both ways
+    guest1Ctx.world.setBlock(6, 18, 6, Block.GOLD_ORE);
+    hostCtx.chests.onChestChanged = (k, p) => hostSession.sendContainerSync('chest', k, p);
+    hostCtx.chests.setSlot(4, 18, 4, 1, { id: ItemId.COAL, count: 12 });
+
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(hostCtx.world.getBlock(6, 18, 6), Block.GOLD_ORE, 'Host received guest block edit');
+    assert.equal(guest1Ctx.chests.getChest(4, 18, 4)[1]?.id, ItemId.COAL, 'Guest1 saw live chest slot update');
+
+    // Late joiner (Guest2) joins AFTER both edits happened and gets complete cumulative delta state
+    await guest2Session.joinRoom({
+      roomCode: 'K7M9P2',
+      playerName: 'LateCarol',
+      transport: hub.createTransport()
+    });
+    guest2Session.bindGuestWorldAdapter(guest2Ctx.adapter);
+    await new Promise((r) => setTimeout(r, 20));
+    guest2Ctx.world.getOrCreateChunk(0, 0);
+
+    assert.equal(guest2Ctx.world.getBlock(3, 18, 3), Block.DIAMOND_ORE);
+    assert.equal(guest2Ctx.world.getBlock(6, 18, 6), Block.GOLD_ORE);
+
+    // Host leaves -> Guest1 auto-promotes to host cleanly
+    let migratedCallbackFired = false;
+    guest1Session.onBecameHost = () => {
+      migratedCallbackFired = true;
+    };
+    hostSession.dispose();
+    await new Promise((r) => setTimeout(r, 25));
+
+    assert.equal(guest1Session.isHost, true, 'Guest1 promoted to room host on host disconnect');
+    assert.equal(migratedCallbackFired, true, 'onBecameHost triggered on promoted peer');
+    assert.equal(guest1Ctx.world.fluidSimulator.enabled, true, 'Promoted host re-enables fluid simulation');
+    assert.equal(guest2Session.hostId, 'peer_guest1', 'Remaining peer recognizes new host');
+  } finally {
+    hostSession.dispose();
+    guest1Session.dispose();
+    guest2Session.dispose();
+    hostCtx.world.dispose();
+    guest1Ctx.world.dispose();
+    guest2Ctx.world.dispose();
+  }
+});
+
+// 138. M6 ShareLink Co-op URL, PlayerModel Held Block Atlas UVs, RemotePlayerManager & UI Structural Guards
+test('138. M6 Co-op UI & Avatars: parses ?room= URLs, fixes PlayerModel held-block UVs, culls sneak/dim nametags, and keeps all 5 title buttons', () => {
+  const parsed = parseLaunchParams('?room=k7m9p2&relay=wss://relay.example.com/ws&preset=high');
+  assert.equal(parsed.room, 'K7M9P2');
+  assert.equal(parsed.relay, 'wss://relay.example.com/ws');
+  assert.equal(parsed.preset, 'high');
+
+  const built = buildShareUrl(
+    'https://minecraft-web.pages.dev/',
+    { seed: 777, worldType: 'default', gameMode: 'survival', name: 'Coop' },
+    'high',
+    'photoreal',
+    { room: 'K7M9P2' }
+  );
+  assert.ok(built.includes('room=K7M9P2'), `Built share URL includes room code: ${built}`);
+  assert.equal(parseLaunchParams(new URL(built).search).room, 'K7M9P2');
+
+  const scene = new THREE.Scene();
+  const atlas = new TextureAtlas();
+  const prevDoc = (globalThis as any).document;
+  const makeCtx = () => ({
+    imageSmoothingEnabled: false,
+    fillStyle: '#000',
+    font: '',
+    textAlign: 'center',
+    textBaseline: 'middle',
+    fillRect: () => {},
+    clearRect: () => {},
+    fillText: () => {},
+    measureText: (t: string) => ({ width: t.length * 12 })
+  });
+  (globalThis as any).document = {
+    createElement: (tag: string) => {
+      if (tag === 'canvas') {
+        return { width: 16, height: 16, getContext: () => makeCtx() };
+      }
+      return {};
+    }
+  };
+
+  const model = new PlayerModel(atlas);
+  try {
+    model.setShirtColor('#4ade80');
+    model.updateHeldItem(Block.GRASS);
+    assert.ok(model.heldItemMesh instanceof THREE.Mesh, 'Held block creates mesh');
+    const uv = (model.heldItemMesh as THREE.Mesh).geometry.getAttribute('uv');
+    let minU = 1;
+    let maxU = 0;
+    for (let i = 0; i < uv.count; i++) {
+      minU = Math.min(minU, uv.getX(i));
+      maxU = Math.max(maxU, uv.getX(i));
+    }
+    assert.ok(maxU - minU < 0.2, `Held block UVs must sample atlas tiles rather than full sheet (span=${maxU - minU})`);
+
+    const rpm = new RemotePlayerManager(scene, atlas);
+    rpm.upsertPose(
+      {
+        peerId: 'p2',
+        x: 10,
+        y: 64,
+        z: 10,
+        yaw: 0,
+        pitch: 0,
+        vx: 0,
+        vy: 0,
+        vz: 0,
+        dim: 'overworld',
+        sneaking: false,
+        sprinting: false,
+        swinging: false,
+        held: Block.TORCH,
+        armor: [-1, ItemId.DIAMOND_CHESTPLATE, -1, -1],
+        health: 20,
+        gm: 'survival',
+        updatedAt: Date.now()
+      },
+      {
+        peerId: 'p2',
+        name: 'Friend',
+        colorIndex: 1,
+        isHost: false,
+        joinedAt: 1,
+        pingMs: 12,
+        dimension: 'overworld',
+        gameMode: 'survival',
+        sneaking: false,
+        health: 20
+      }
+    );
+
+    rpm.update(0.05, 'overworld');
+    const avatar = rpm.getAvatar('p2')!;
+    assert.equal(avatar.model.group.visible, true);
+    assert.equal(avatar.nametag?.visible, true);
+
+    // Sneaking hides nametag while keeping model visible
+    rpm.upsertPose({ ...avatar.targetPose, sneaking: true, updatedAt: Date.now() });
+    rpm.update(0.05, 'overworld');
+    assert.equal(avatar.model.group.visible, true);
+    assert.equal(avatar.nametag?.visible, false, 'Sneaking remote player hides floating nametag');
+
+    // Cross-dimension hides remote avatar cleanly
+    rpm.update(0.05, 'nether');
+    assert.equal(avatar.model.group.visible, false, 'Cross-dimension remote avatar must be hidden');
+
+    // PvP raycast hits remote player standing in front of origin
+    rpm.upsertPose({ ...avatar.targetPose, sneaking: false, updatedAt: Date.now() });
+    for (let i = 0; i < 10; i++) rpm.update(0.05, 'overworld');
+    const hit = rpm.raycastPlayers(new THREE.Vector3(10, 65, 13), new THREE.Vector3(0, 0, -1), 4.0, 'overworld');
+    assert.ok(hit && hit.peerId === 'p2', 'raycastPlayers detects remote peer for optional PvP');
+
+    rpm.dispose();
+  } finally {
+    model.dispose();
+    (globalThis as any).document = prevDoc;
+  }
+
+  // Structural DOM guard: keep all 5 title buttons + new co-op DOM landmarks
+  const html = fs.readFileSync(path.join(process.cwd(), 'index.html'), 'utf-8');
+  assert.ok(
+    html.includes('id="multiplayer-btn"') &&
+      html.includes('id="multiplayer-screen"') &&
+      html.includes('id="tab-player-list"') &&
+      html.includes('id="coop-hud-pill"') &&
+      html.includes('id="pause-host-coop-btn"')
+  );
+});
+
 
 
 

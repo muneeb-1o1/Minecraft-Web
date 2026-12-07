@@ -1,9 +1,11 @@
 import * as THREE from 'three';
 import { Block, ItemId } from '../world/BlockTypes';
 import { ItemStack } from './Inventory';
+import { WorkerDimension } from '../world/ChunkWorker';
 
 export interface BrewingStandData {
   key: string;
+  dimension: WorkerDimension;
   x: number;
   y: number;
   z: number;
@@ -15,6 +17,7 @@ export interface BrewingStandData {
 }
 
 export interface SerializedBrewingStand {
+  dimension?: WorkerDimension;
   x: number;
   y: number;
   z: number;
@@ -34,13 +37,24 @@ export class BrewingManager {
   public static readonly CHARGES_PER_POWDER = 20;
 
   private stands: Map<string, BrewingStandData> = new Map();
+  public currentDimension: WorkerDimension = 'overworld';
   public onStandUpdated?: (stand: BrewingStandData) => void;
+  public onStandSynced?: (key: string, data: SerializedBrewingStand | null) => void;
 
-  public getKey(x: number, y: number, z: number): string {
-    return `${Math.floor(x)},${Math.floor(y)},${Math.floor(z)}`;
+  private normalizeKey(rawKey: string): string {
+    return rawKey.includes(':') ? rawKey : `overworld:${rawKey}`;
   }
 
-  public getOrCreateStand(posOrX: THREE.Vector3 | number, y?: number, z?: number): BrewingStandData {
+  public getKey(x: number, y: number, z: number, dim: WorkerDimension = this.currentDimension): string {
+    return `${dim}:${Math.floor(x)},${Math.floor(y)},${Math.floor(z)}`;
+  }
+
+  public getOrCreateStand(
+    posOrX: THREE.Vector3 | number,
+    y?: number,
+    z?: number,
+    dim: WorkerDimension = this.currentDimension
+  ): BrewingStandData {
     let bx: number;
     let by: number;
     let bz: number;
@@ -53,11 +67,12 @@ export class BrewingManager {
       by = Math.floor(posOrX.y);
       bz = Math.floor(posOrX.z);
     }
-    const key = `${bx},${by},${bz}`;
+    const key = this.getKey(bx, by, bz, dim);
     let stand = this.stands.get(key);
     if (!stand) {
       stand = {
         key,
+        dimension: dim,
         x: bx,
         y: by,
         z: bz,
@@ -86,6 +101,7 @@ export class BrewingManager {
         : this.getKey(posOrX.x, posOrX.y, posOrX.z);
     const existing = this.stands.get(key);
     this.stands.delete(key);
+    this.onStandSynced?.(key, null);
     return existing;
   }
 
@@ -220,6 +236,46 @@ export class BrewingManager {
     this.onStandUpdated?.(stand);
   }
 
+  public notifyStandSynced(posOrX: THREE.Vector3 | number, y?: number, z?: number) {
+    const stand = this.getStand(posOrX, y, z);
+    if (!stand) return;
+    this.onStandSynced?.(stand.key, {
+      dimension: stand.dimension,
+      x: stand.x,
+      y: stand.y,
+      z: stand.z,
+      ingredient: stand.ingredient ? { ...stand.ingredient } : null,
+      fuel: stand.fuel ? { ...stand.fuel } : null,
+      bottles: [
+        stand.bottles[0] ? { ...stand.bottles[0] } : null,
+        stand.bottles[1] ? { ...stand.bottles[1] } : null,
+        stand.bottles[2] ? { ...stand.bottles[2] } : null
+      ],
+      fuelCharges: stand.fuelCharges,
+      brewTime: stand.brewTime
+    });
+  }
+
+  public applyRemoteStand(rawKey: string, entry: SerializedBrewingStand | null) {
+    const key = this.normalizeKey(rawKey);
+    if (!entry || typeof entry !== 'object') {
+      this.stands.delete(key);
+      return;
+    }
+    const dim = entry.dimension || (key.split(':')[0] as WorkerDimension) || 'overworld';
+    const stand = this.getOrCreateStand(entry.x, entry.y, entry.z, dim);
+    stand.ingredient = entry.ingredient ? { ...entry.ingredient } : null;
+    stand.fuel = entry.fuel ? { ...entry.fuel } : null;
+    stand.bottles = [
+      entry.bottles?.[0] ? { ...entry.bottles[0] } : null,
+      entry.bottles?.[1] ? { ...entry.bottles[1] } : null,
+      entry.bottles?.[2] ? { ...entry.bottles[2] } : null
+    ];
+    stand.fuelCharges = typeof entry.fuelCharges === 'number' ? entry.fuelCharges : 0;
+    stand.brewTime = typeof entry.brewTime === 'number' ? entry.brewTime : 0;
+    this.onStandUpdated?.(stand);
+  }
+
   public serialize(): SerializedBrewingStand[] {
     const out: SerializedBrewingStand[] = [];
     for (const s of this.stands.values()) {
@@ -231,6 +287,7 @@ export class BrewingManager {
         s.bottles.some((b) => b !== null);
       if (!hasData) continue;
       out.push({
+        dimension: s.dimension,
         x: s.x,
         y: s.y,
         z: s.z,
@@ -253,7 +310,7 @@ export class BrewingManager {
     if (!Array.isArray(items)) return;
     for (const entry of items) {
       if (!entry || typeof entry.x !== 'number') continue;
-      const stand = this.getOrCreateStand(entry.x, entry.y, entry.z);
+      const stand = this.getOrCreateStand(entry.x, entry.y, entry.z, entry.dimension || 'overworld');
       stand.ingredient = entry.ingredient ? { ...entry.ingredient } : null;
       stand.fuel = entry.fuel ? { ...entry.fuel } : null;
       stand.bottles = [

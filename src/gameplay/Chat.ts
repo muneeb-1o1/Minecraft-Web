@@ -57,6 +57,15 @@ export class Chat {
   public dayNight: DayNightCycle;
   public weatherSystem?: WeatherSystem;
 
+  public localPlayerName: string = 'Player';
+  public onBroadcastChat?: (text: string) => void;
+  public canExecuteWorldCommand?: () => boolean;
+  public onTimeWeatherChanged?: () => void;
+  public onTeleportToPlayer?: (targetName: string) => { x: number; y: number; z: number } | null;
+  public onKickPlayer?: (targetName: string) => boolean;
+  public onTogglePvp?: (enabled: boolean) => boolean;
+  public onListPlayers?: () => string;
+
   private containerEl: HTMLElement | null = null;
   private messagesEl: HTMLElement | null = null;
   private inputEl: HTMLInputElement | null = null;
@@ -256,7 +265,8 @@ export class Chat {
           if (text.startsWith('/')) {
             this.handleCommand(text);
           } else {
-            this.addMessage(`<Player> ${text}`);
+            this.addMessage(`<${this.localPlayerName}> ${text}`);
+            this.onBroadcastChat?.(text);
           }
         }
         this.close();
@@ -405,29 +415,40 @@ export class Chat {
       }
 
       case 'time': {
+        if (this.canExecuteWorldCommand && !this.canExecuteWorldCommand()) {
+          this.addMessage('§cOnly the room host can change world time', true);
+          break;
+        }
         if (args[0]?.toLowerCase() === 'set') {
           const timeArg = args[1]?.toLowerCase();
+          let updated = false;
           if (timeArg === 'day') {
             this.dayNight.setTimeOfDay('day');
             this.addMessage('§aSet the time to 1000', true);
+            updated = true;
           } else if (timeArg === 'night') {
             this.dayNight.setTimeOfDay('night');
             this.addMessage('§aSet the time to 18000', true);
+            updated = true;
           } else if (timeArg === 'noon') {
             this.dayNight.setTimeOfDay('noon');
             this.addMessage('§aSet the time to 6000', true);
+            updated = true;
           } else if (timeArg === 'sunset') {
             this.dayNight.setTimeOfDay('sunset');
             this.addMessage('§aSet the time to 12000', true);
+            updated = true;
           } else {
             const num = parseInt(timeArg, 10);
             if (!isNaN(num)) {
               this.dayNight.setTime(num);
               this.addMessage(`§aSet the time to ${num}`, true);
+              updated = true;
             } else {
               this.addMessage('§cUsage: /time set <day|night|noon|sunset|<number>>', true);
             }
           }
+          if (updated) this.onTimeWeatherChanged?.();
         } else {
           this.addMessage('§cUsage: /time set <day|night|noon|sunset|<number>>', true);
         }
@@ -435,7 +456,15 @@ export class Chat {
       }
 
       case 'tp': {
-        if (args.length >= 3) {
+        if (args.length === 1 && args[0] && this.onTeleportToPlayer) {
+          const dest = this.onTeleportToPlayer(args[0]);
+          if (dest) {
+            this.player.setPosition(dest.x, dest.y, dest.z);
+            this.addMessage(`§aTeleported to ${args[0]}`, true);
+          } else {
+            this.addMessage(`§cPlayer not found: ${args[0]}`, true);
+          }
+        } else if (args.length >= 3) {
           const x = parseFloat(args[0]);
           const y = parseFloat(args[1]);
           const z = parseFloat(args[2]);
@@ -443,10 +472,10 @@ export class Chat {
             this.player.setPosition(x, y, z);
             this.addMessage(`§aTeleported to ${x.toFixed(1)}, ${y.toFixed(1)}, ${z.toFixed(1)}`, true);
           } else {
-            this.addMessage('§cUsage: /tp <x> <y> <z>', true);
+            this.addMessage('§cUsage: /tp <x> <y> <z> | /tp <player>', true);
           }
         } else {
-          this.addMessage('§cUsage: /tp <x> <y> <z>', true);
+          this.addMessage('§cUsage: /tp <x> <y> <z> | /tp <player>', true);
         }
         break;
       }
@@ -514,18 +543,70 @@ export class Chat {
       }
 
       case 'weather': {
+        if (this.canExecuteWorldCommand && !this.canExecuteWorldCommand()) {
+          this.addMessage('§cOnly the room host can change weather', true);
+          break;
+        }
         const type = args[0]?.toLowerCase();
+        let updated = false;
         if (type === 'clear' || type === 'sun') {
           this.weatherSystem?.setWeather('clear');
           this.addMessage('§aSet the weather to clear', true);
+          updated = true;
         } else if (type === 'rain') {
           this.weatherSystem?.setWeather('rain');
           this.addMessage('§aSet the weather to rain', true);
+          updated = true;
         } else if (type === 'thunder' || type === 'storm') {
           this.weatherSystem?.setWeather('thunder');
           this.addMessage('§aSet the weather to thunderstorm', true);
+          updated = true;
         } else {
           this.addMessage('§cUsage: /weather <clear|rain|thunder>', true);
+        }
+        if (updated) this.onTimeWeatherChanged?.();
+        break;
+      }
+
+      case 'kick': {
+        if (this.canExecuteWorldCommand && !this.canExecuteWorldCommand()) {
+          this.addMessage('§cOnly the room host can kick players', true);
+          break;
+        }
+        const target = args[0];
+        if (!target || !this.onKickPlayer) {
+          this.addMessage('§cUsage: /kick <player>', true);
+          break;
+        }
+        if (this.onKickPlayer(target)) {
+          this.addMessage(`§eKicked ${target} from the room`, true);
+        } else {
+          this.addMessage(`§cPlayer not found or cannot kick: ${target}`, true);
+        }
+        break;
+      }
+
+      case 'pvp': {
+        if (this.canExecuteWorldCommand && !this.canExecuteWorldCommand()) {
+          this.addMessage('§cOnly the room host can toggle PvP', true);
+          break;
+        }
+        const arg = args[0]?.toLowerCase();
+        if (arg === 'on' || arg === 'true') {
+          this.onTogglePvp?.(true);
+        } else if (arg === 'off' || arg === 'false') {
+          this.onTogglePvp?.(false);
+        } else {
+          this.addMessage('§cUsage: /pvp <on|off>', true);
+        }
+        break;
+      }
+
+      case 'list': {
+        if (this.onListPlayers) {
+          this.addMessage(`§eOnline: ${this.onListPlayers()}`, true);
+        } else {
+          this.addMessage(`§eOnline: ${this.localPlayerName}`, true);
         }
         break;
       }
@@ -537,7 +618,7 @@ export class Chat {
       }
 
       case 'help': {
-        this.addMessage('§eCommands: /gamemode, /time set, /weather, /tp, /give, /enchant, /kill, /help', true);
+        this.addMessage('§eCommands: /gamemode, /time set, /weather, /tp, /give, /enchant, /pvp, /kick, /list, /kill', true);
         break;
       }
 

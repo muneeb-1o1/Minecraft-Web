@@ -12,6 +12,9 @@ export class PauseMenu {
   private pauseFullscreenBtn: HTMLButtonElement | null;
   private pauseRotateBtn: HTMLButtonElement | null;
   private copyShareLinkBtn: HTMLButtonElement | null;
+  private pauseCoopBadge: HTMLElement | null;
+  private pauseHostCoopBtn: HTMLButtonElement | null;
+  private pauseCopyInviteBtn: HTMLButtonElement | null;
 
   public onResume?: () => void;
   public onSaveWorld?: () => Promise<void> | void;
@@ -19,6 +22,8 @@ export class PauseMenu {
   public onToggleFullscreen?: () => void;
   public onToggleOrientation?: () => void;
   public onBuildShareUrl?: () => string | null;
+  public onHostCoopRoom?: () => Promise<void> | void;
+  public onCopyCoopInvite?: () => string | null;
 
   constructor(player: Player, sounds: SoundManager) {
     this.player = player;
@@ -30,6 +35,9 @@ export class PauseMenu {
     this.pauseFullscreenBtn = document.getElementById('pause-fullscreen-btn') as HTMLButtonElement | null;
     this.pauseRotateBtn = document.getElementById('pause-rotate-btn') as HTMLButtonElement | null;
     this.copyShareLinkBtn = document.getElementById('copy-share-link-btn') as HTMLButtonElement | null;
+    this.pauseCoopBadge = document.getElementById('pause-coop-badge');
+    this.pauseHostCoopBtn = document.getElementById('pause-host-coop-btn') as HTMLButtonElement | null;
+    this.pauseCopyInviteBtn = document.getElementById('pause-copy-invite-btn') as HTMLButtonElement | null;
 
     this.initButtons();
   }
@@ -130,6 +138,34 @@ export class PauseMenu {
     });
 
     // Save and Quit
+    this.pauseHostCoopBtn?.addEventListener('click', async () => {
+      this.sounds.playClick();
+      if (this.pauseHostCoopBtn) this.pauseHostCoopBtn.disabled = true;
+      try {
+        await this.onHostCoopRoom?.();
+      } finally {
+        if (this.pauseHostCoopBtn) this.pauseHostCoopBtn.disabled = false;
+      }
+    });
+
+    this.pauseCopyInviteBtn?.addEventListener('click', async () => {
+      this.sounds.playClick();
+      const url = this.onCopyCoopInvite?.() || this.onBuildShareUrl?.();
+      if (!url || !this.pauseCopyInviteBtn) return;
+      try {
+        await navigator.clipboard?.writeText(url);
+      } catch {
+        // fallback in headless contexts
+      }
+      this.pauseCopyInviteBtn.dataset.lastInviteUrl = url;
+      this.pauseCopyInviteBtn.textContent = 'Invite Copied!';
+      setTimeout(() => {
+        if (this.pauseCopyInviteBtn) {
+          this.pauseCopyInviteBtn.textContent = 'Copy Co-op Invite';
+        }
+      }, 1800);
+    });
+
     this.saveQuitBtn?.addEventListener('click', async () => {
       this.sounds.playClick();
       if (this.saveQuitBtn) this.saveQuitBtn.disabled = true;
@@ -140,6 +176,27 @@ export class PauseMenu {
         this.close();
       }
     });
+  }
+
+  public syncCoopState(info: { active: boolean; roomCode?: string; isHost?: boolean; peerCount?: number }) {
+    if (!info.active || !info.roomCode) {
+      this.pauseCoopBadge?.classList.add('hidden');
+      this.pauseHostCoopBtn?.classList.remove('hidden');
+      this.pauseCopyInviteBtn?.classList.add('hidden');
+      if (this.saveQuitBtn) {
+        this.saveQuitBtn.textContent = 'Save & Quit';
+      }
+      return;
+    }
+    if (this.pauseCoopBadge) {
+      this.pauseCoopBadge.textContent = `Room: ${info.roomCode} · ${info.peerCount ?? 1}/8 Players (${info.isHost ? 'Host' : 'Guest'})`;
+      this.pauseCoopBadge.classList.remove('hidden');
+    }
+    this.pauseHostCoopBtn?.classList.add('hidden');
+    this.pauseCopyInviteBtn?.classList.remove('hidden');
+    if (this.saveQuitBtn) {
+      this.saveQuitBtn.textContent = info.isHost ? 'Save & Close Room' : 'Disconnect & Quit';
+    }
   }
 
   public open() {
