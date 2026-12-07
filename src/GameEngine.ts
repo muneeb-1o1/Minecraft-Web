@@ -38,6 +38,9 @@ import type { FurnaceGUI } from './ui/FurnaceGUI';
 import type { ChestGUI } from './ui/ChestGUI';
 import type { EnchantingGUI } from './ui/EnchantingGUI';
 import type { BrewingGUI } from './ui/BrewingGUI';
+import type { SessionManager, WorldSyncAdapter } from './multiplayer/SessionManager';
+import type { RemotePlayerManager } from './multiplayer/RemotePlayerManager';
+import type { WorkerDimension } from './world/ChunkWorker';
 import {
   AdaptiveFpsGuardian,
   AnyGraphicsPreset,
@@ -119,6 +122,21 @@ export class Game {
   public options!: OptionsManager;
   public advancements!: AdvancementManager;
   public deathScreen!: DeathScreen;
+  public multiplayer: SessionManager | null = null;
+  public remotePlayers: RemotePlayerManager | null = null;
+  private pendingJoinRoom: { room: string; relay?: string } | null = null;
+  private mobSyncTimer: number = 0;
+  private coopHudSyncTimer: number = 0;
+  private readonly coopPalette: readonly string[] = [
+    '#38bdf8',
+    '#4ade80',
+    '#f472b6',
+    '#facc15',
+    '#a78bfa',
+    '#fb923c',
+    '#2dd4bf',
+    '#f87171'
+  ];
 
   private caveAmbienceTimer: number = 30.0;
   private biomeAmbienceTimer: number = 8.0;
@@ -239,6 +257,8 @@ export class Game {
     this.mainMenu.onDeleteWorld = (worldId: string) => {
       void WorldStorage.deleteWorld(worldId);
     };
+    this.mainMenu.onHostRoom = (opts) => this.hostCoopFromMenu(opts);
+    this.mainMenu.onJoinRoom = (opts) => this.joinCoopRoom(opts);
     this.mainMenu.onToggleFullscreen = () => {
       void this.handleFullscreenToggle();
     };
@@ -262,6 +282,9 @@ export class Game {
       if (parsed.edition === 'v1.0') {
         this.setLegacyEditionMode(true);
       }
+      if (parsed.room) {
+        this.pendingJoinRoom = { room: parsed.room, relay: parsed.relay };
+      }
       if (parsed.bench) {
         this.isBenchmarkMode = true;
         this.benchPresetOverride = parsed.preset || null;
@@ -280,14 +303,14 @@ export class Game {
         if (parsed.variant) {
           this.launchVariantOverride = parsed.variant;
         }
-        if (parsed.seed !== undefined && !this.pendingLaunchMeta) {
+        if (parsed.seed !== undefined && !this.pendingLaunchMeta && !this.pendingJoinRoom) {
           this.pendingLaunchMeta = this.mainMenu.ensureSharedWorldMeta({
             seed: parsed.seed,
             name: parsed.name,
             gameMode: parsed.gameMode,
             worldType: parsed.worldType
           });
-        } else if (parsed.edition === 'v1.0' && !this.pendingLaunchMeta) {
+        } else if (parsed.edition === 'v1.0' && !this.pendingLaunchMeta && !this.pendingJoinRoom) {
           this.pendingLaunchMeta = {
             id: '__v1_milestone__',
             name: 'Horizon v1.0.0',
@@ -346,7 +369,26 @@ export class Game {
       }
     }
 
-    if (this.pendingLaunchMeta) {
+    if (this.pendingJoinRoom) {
+      const { room, relay } = this.pendingJoinRoom;
+      this.pendingJoinRoom = null;
+      this.isVistaRevealed = true;
+      this.mainMenu.dismissBootSplash();
+      try {
+        await this.joinCoopRoom({
+          roomCode: room,
+          playerName: this.mainMenu.getPreferredPlayerName(),
+          relayUrl: relay
+        });
+      } catch (err) {
+        this.mainMenu.showTitleScreen();
+        this.mainMenu.openMultiplayerModal(
+          room,
+          relay,
+          err instanceof Error ? err.message : `Could not reach room ${room}`
+        );
+      }
+    } else if (this.pendingLaunchMeta) {
       const launch = this.pendingLaunchMeta;
       this.pendingLaunchMeta = null;
       this.isVistaRevealed = true;
@@ -694,6 +736,7 @@ export class Game {
     MobResourceCache.onMaterialCreated = patchMat;
     this.player.playerModel.patchMaterials(patchMat);
     this.player.patchMaterials(patchMat);
+    this.remotePlayers?.setMaterialPatcher(patchMat);
   }
 
   private initSystems() {
@@ -881,6 +924,15 @@ export class Game {
     // Bed & Sleep
     this.bedManager = new BedManager(this.player, this.dayNight, this.sounds, this.chat);
     this.bedManager.advancements = this.advancements;
+    this.bedManager.onSleepComplete = () => {
+      if (this.multiplayer?.isActive) {
+        if (this.multiplayer.isHost) {
+          this.multiplayer.broadcastTimeWeather(this.multiplayer.playerName);
+        } else {
+          this.multiplayer.sendChat(`${this.multiplayer.playerName} slept in a bed`, 'system');
+        }
+      }
+    };
     this.interaction.onOpenBed = (pos) => this.bedManager.trySleep(pos);
 
     // Mobs
@@ -901,6 +953,9 @@ export class Game {
     // Player Death & Respawn
     this.player.onDeath = () => {
       this.controls.unlockPointer();
+      if (this.multiplayer?.isActive) {
+        this.multiplayer.sendChat(`${this.multiplayer.playerName} died`, 'death');
+      }
       const score = Math.floor(
         this.player.level * 100 +
         this.player.xp * 7 +
@@ -908,6 +963,11 @@ export class Game {
       );
       this.deathScreen.show(score);
     };
+
+    this.debugScreen.networkTelemetryProvider = () => {
+      return this.multiplayer?.isActive ? this.multiplayer.getNetStats() : null;
+    };
+    this.wireGameplaySyncCallbacks();
 
     this.deathScreen.onRespawn = () => {
       this.player.respawn();
@@ -1028,7 +1088,7 @@ export class Game {
       this.captureScreenshot();
     };
 
-    this.controls.onOpenChat = () => {
+    this.controls.onOpenChat = (withSlash?: boolean) => {
       if (
         this.isInGame &&
         !this.pauseMenu.isPaused &&
@@ -1039,8 +1099,66 @@ export class Game {
         !this.brewingGui?.isOpen &&
         !this.tradingGui?.isOpen
       ) {
-        this.chat.open();
+        this.hud.setTabListVisible(false);
+        this.chat.open(Boolean(withSlash));
       }
+    };
+
+    this.controls.onTabList = (visible: boolean) => {
+      if (!this.isInGame) return;
+      this.renderCoopTabOverlay(visible);
+    };
+
+    this.chat.onBroadcastChat = (text) => {
+      this.multiplayer?.sendChat(text, 'chat');
+    };
+    this.chat.canExecuteWorldCommand = () => {
+      return !this.multiplayer?.isActive || this.multiplayer.isHost;
+    };
+    this.chat.onTimeWeatherChanged = () => {
+      if (this.multiplayer?.isActive && this.multiplayer.isHost) {
+        this.multiplayer.broadcastTimeWeather();
+      }
+    };
+    this.chat.onTeleportToPlayer = (targetName) => {
+      if (!this.multiplayer?.isActive) return null;
+      const needle = targetName.toLowerCase();
+      for (const peer of this.multiplayer.peers.values()) {
+        if (peer.name.toLowerCase() === needle) {
+          const pose = this.multiplayer.remotePoses.get(peer.peerId);
+          if (pose) {
+            if (pose.dim !== this.world.currentDimension) {
+              this.world.switchDimension(pose.dim);
+            }
+            return { x: pose.x, y: pose.y, z: pose.z };
+          }
+        }
+      }
+      return null;
+    };
+    this.chat.onKickPlayer = (targetName) => {
+      if (!this.multiplayer?.isActive || !this.multiplayer.isHost) return false;
+      const needle = targetName.toLowerCase();
+      for (const peer of this.multiplayer.peers.values()) {
+        if (peer.peerId !== this.multiplayer.peerId && peer.name.toLowerCase() === needle) {
+          return this.multiplayer.kickPeer(peer.peerId, 'Kicked by host');
+        }
+      }
+      return false;
+    };
+    this.chat.onTogglePvp = (enabled) => {
+      if (!this.multiplayer?.isActive || !this.multiplayer.isHost) return false;
+      this.multiplayer.setPvpEnabled(enabled);
+      return true;
+    };
+    this.chat.onListPlayers = () => {
+      if (!this.multiplayer?.isActive) {
+        return `${this.mainMenu.getPreferredPlayerName()} (Solo)`;
+      }
+      return this.multiplayer
+        .getSortedPeers()
+        .map((p) => `${p.name}${p.isHost ? '[Host]' : ''}`)
+        .join(', ');
     };
 
     this.controls.onDropItem = () => {
@@ -1070,18 +1188,19 @@ export class Game {
       this.sounds.playClick();
     };
 
-    // Pause menu Save, Share Link & Quit callbacks
+    // Pause menu Save, Share Link, Co-op Host & Quit callbacks
     this.pauseMenu.onSaveWorld = async () => {
       await this.saveCurrentWorld();
       this.player?.showToast('World saved!');
     };
     this.pauseMenu.onBuildShareUrl = () => {
-      if (!this.currentWorldMeta) return null;
-      const baseHref =
-        typeof window !== 'undefined' && typeof window.location?.href === 'string'
-          ? window.location.href
-          : 'https://minecraft-web.pages.dev/';
-      return buildShareUrl(baseHref, this.currentWorldMeta, this.activeGraphicsPreset, this.activeGraphicsVariant);
+      return this.buildCoopInviteUrl(true);
+    };
+    this.pauseMenu.onHostCoopRoom = async () => {
+      await this.hostCoopFromCurrentWorld();
+    };
+    this.pauseMenu.onCopyCoopInvite = () => {
+      return this.buildCoopInviteUrl(false);
     };
 
     this.pauseMenu.onQuitToTitle = async () => {
@@ -1202,7 +1321,16 @@ export class Game {
   }
 
   public async saveCurrentWorld(): Promise<void> {
-    if (!this.isInGame || !this.currentWorldMeta || this.isSavingWorld || this.currentWorldMeta.id === '__bench__') return;
+    if (
+      !this.isInGame ||
+      !this.currentWorldMeta ||
+      this.isSavingWorld ||
+      this.currentWorldMeta.id === '__bench__' ||
+      this.currentWorldMeta.id === '__coop_guest__' ||
+      (this.multiplayer?.isActive && !this.multiplayer.isHost)
+    ) {
+      return;
+    }
     this.isSavingWorld = true;
     try {
       const modifiedRaw = this.world.exportModifiedChunks();
@@ -1331,7 +1459,10 @@ export class Game {
     this.hud.setHudVisible(true);
     this.fpsGuardian.notifySpawnOrTransition(2.5);
 
-    const saved = meta.id === '__bench__' ? null : await WorldStorage.loadWorld(meta.id);
+    const saved =
+      meta.id === '__bench__' || meta.id === '__coop_guest__'
+        ? null
+        : await WorldStorage.loadWorld(meta.id);
 
     // Reset interaction transient entities
     for (const item of this.interaction.itemEntities) item.dispose();
@@ -1416,6 +1547,9 @@ export class Game {
     this.redstoneManager.onSpawnDropItem = (id, count, pos) => {
       this.interaction.spawnDroppedItem(id, count, pos);
     };
+
+    this.wireGameplaySyncCallbacks();
+    this.syncManagersDimension(this.world.currentDimension);
 
     this.dayNight.isTimeAdvancing = true;
 
@@ -1525,7 +1659,9 @@ export class Game {
       this.dayNight.dayCount = 0;
       this.dayNight.setTime(4200); // Bright golden morning
       this.weatherSystem.setWeather('clear');
-      this.mobManager.spawnNaturalHerds(this.player.position);
+      if (meta.id !== '__coop_guest__') {
+        this.mobManager.spawnNaturalHerds(this.player.position);
+      }
     }
 
     this.player.setHeldItem(this.inventory.getSelectedItem()?.id || 0);
@@ -1535,17 +1671,21 @@ export class Game {
     this.deathScreen.hide();
     this.hud.show();
     this.hud.setFpsPillVisible(this.options.showFps);
+    this.syncCoopMenusAndHud();
     this.sounds.startAmbientMusic();
     this.controls.lockPointer();
   }
 
   private quitToTitle() {
+    this.teardownMultiplayer();
     this.isInGame = false;
     this.currentWorldMeta = null;
     this.setLegacyEditionMode(false);
     this.controls.unlockPointer();
     this.deathScreen.hide();
     this.hud.hide();
+    this.hud.setTabListVisible(false);
+    this.hud.updateCoopStatus(null);
     this.hud.updateBossBar(null, 0);
     this.inventoryGui.close();
     this.tradingGui?.close();
@@ -1591,7 +1731,8 @@ export class Game {
       this.atlas.update(dt, timeSec);
 
       if (this.isInGame) {
-        if (this.pauseMenu.isPaused) {
+        const coopActive = Boolean(this.multiplayer?.isActive);
+        if (this.pauseMenu.isPaused && !coopActive) {
           if (!this.pausedRenderDirty && now - this.lastPausedRenderMs < 250) {
             return;
           }
@@ -1610,21 +1751,25 @@ export class Game {
           this.chat.isOpen ||
           this.deathScreen.isOpen;
 
-        if (!anyUiOpen) {
+        if (!anyUiOpen || coopActive) {
           this.debugScreen.recordFrame(rawDtMs);
-          const adaptedScale = this.isBenchmarkMode ? null : this.fpsGuardian.recordFrame(dt);
-          if (adaptedScale !== null && this.options) {
-            this.currentRenderScale = adaptedScale;
-            this.options.syncRenderScaleUI(adaptedScale);
-          }
+          if (!anyUiOpen) {
+            const adaptedScale = this.isBenchmarkMode ? null : this.fpsGuardian.recordFrame(dt);
+            if (adaptedScale !== null && this.options) {
+              this.currentRenderScale = adaptedScale;
+              this.options.syncRenderScaleUI(adaptedScale);
+            }
 
-          if (this.isBenchmarkMode) {
-            this.advanceBenchmarkFlight(dt, rawDtMs);
-          } else {
-            this.player.update(dt);
+            if (this.isBenchmarkMode) {
+              this.advanceBenchmarkFlight(dt, rawDtMs);
+            } else {
+              this.player.update(dt);
+            }
+            this.interaction.update(dt);
           }
-          this.interaction.update(dt);
           this.mobManager.update(dt, this.player.position, this.dayNight, this.player.currentHeldItemId);
+          this.remotePlayers?.update(dt, this.world.currentDimension);
+          this.tickMultiplayer(dt);
           const activeBoss = this.mobManager.getActiveBossInfo();
           this.hud.updateBossBar(
             activeBoss ? activeBoss.name : null,
@@ -2065,7 +2210,470 @@ export class Game {
     }
   }
 
+  private async loadMultiplayerRuntime() {
+    const [sessionMod, remoteMod, protoMod] = await Promise.all([
+      import('./multiplayer/SessionManager'),
+      import('./multiplayer/RemotePlayerManager'),
+      import('./multiplayer/Protocol')
+    ]);
+    return {
+      SessionManager: sessionMod.SessionManager,
+      RemotePlayerManager: remoteMod.RemotePlayerManager,
+      generateRoomCode: protoMod.generateRoomCode
+    };
+  }
+
+  private syncManagersDimension(dim: WorkerDimension) {
+    if (this.chestManager) this.chestManager.currentDimension = dim;
+    if (this.furnaceManager) this.furnaceManager.currentDimension = dim;
+    if (this.brewingManager) this.brewingManager.currentDimension = dim;
+  }
+
+  private wireGameplaySyncCallbacks() {
+    this.world.onDimensionChanged = (dim) => {
+      this.syncManagersDimension(dim);
+    };
+    this.chestManager.onChestChanged = (key, payload) => {
+      this.multiplayer?.sendContainerSync('chest', key, payload);
+    };
+    this.furnaceManager.onFurnaceSynced = (key, data) => {
+      this.multiplayer?.sendContainerSync('furnace', key, data);
+    };
+    this.brewingManager.onStandSynced = (key, data) => {
+      this.multiplayer?.sendContainerSync('brewing', key, data);
+    };
+    this.redstoneManager.onLeverToggled = (key, active) => {
+      this.multiplayer?.sendContainerSync('lever', key, active);
+    };
+    this.redstoneManager.onTntPrimed = (dim, x, y, z) => {
+      this.multiplayer?.sendTntPrime(dim, x, y, z);
+    };
+    this.interaction.isMultiplayerGuest = Boolean(this.multiplayer?.isActive && !this.multiplayer.isHost);
+    this.interaction.onAttackRemotePlayer = (origin, dir, maxDist, damage) => {
+      if (!this.multiplayer?.isActive || !this.multiplayer.pvpEnabled || !this.remotePlayers) {
+        return false;
+      }
+      const hit = this.remotePlayers.raycastPlayers(origin, dir, maxDist, this.world.currentDimension);
+      if (!hit) return false;
+      this.remotePlayers.triggerHurtFlash(hit.peerId);
+      const kb = dir.clone().setY(0.32).normalize();
+      this.multiplayer.sendPlayerDamage(hit.peerId, damage, kb.x, kb.y, kb.z);
+      return true;
+    };
+    this.interaction.onNetworkMobHit = (mobId, dmg, kb) => {
+      this.multiplayer?.sendMobHit(mobId, dmg, kb.x, kb.y, kb.z);
+    };
+    this.interaction.onNetworkItemSpawn = (item) => {
+      this.multiplayer?.sendItemSpawn({
+        itemUid: item.uid,
+        id: item.id,
+        count: item.count,
+        x: item.position.x,
+        y: item.position.y,
+        z: item.position.z,
+        vx: item.velocity.x,
+        vy: item.velocity.y,
+        vz: item.velocity.z,
+        dur: item.durability,
+        maxDur: item.maxDurability,
+        ench: item.enchantments
+      });
+    };
+    this.interaction.onNetworkItemPickup = (itemUid) => {
+      this.multiplayer?.sendItemPickup(itemUid);
+    };
+  }
+
+  private createWorldSyncAdapter(): WorldSyncAdapter {
+    return {
+      world: this.world,
+      getTime: () => this.dayNight.time,
+      getDayCount: () => this.dayNight.dayCount,
+      setTime: (time, dayCount) => {
+        this.dayNight.setTime(time);
+        if (dayCount !== undefined) this.dayNight.dayCount = dayCount;
+      },
+      getWeather: () => this.weatherSystem.weatherType,
+      setWeather: (weather) => this.weatherSystem.setWeather(weather),
+      getSpawnPoint: () => [
+        Number(this.player.position.x.toFixed(2)),
+        Number(this.player.position.y.toFixed(2)),
+        Number(this.player.position.z.toFixed(2))
+      ],
+      exportChests: () => this.chestManager.serialize(),
+      importChests: (data) => {
+        this.chestManager.deserialize(data as any);
+        if (this.chestGui?.isOpen) this.chestGui.render();
+      },
+      applyChestSync: (key, data) => {
+        this.chestManager.applyRemoteChest(key, data);
+        if (this.chestGui?.isOpen) this.chestGui.render();
+      },
+      exportFurnaces: () => this.furnaceManager.serialize(),
+      importFurnaces: (data) => {
+        this.furnaceManager.deserialize(data);
+        if (this.furnaceGui?.isOpen) this.furnaceGui.render();
+      },
+      applyFurnaceSync: (key, data) => {
+        this.furnaceManager.applyRemoteFurnace(key, data);
+        if (this.furnaceGui?.isOpen) this.furnaceGui.render();
+      },
+      exportBrewing: () => this.brewingManager.serialize(),
+      importBrewing: (data) => {
+        this.brewingManager.deserialize(data as any);
+        if (this.brewingGui?.isOpen) this.brewingGui.render();
+      },
+      applyBrewingSync: (key, data) => {
+        this.brewingManager.applyRemoteStand(key, data);
+        if (this.brewingGui?.isOpen) this.brewingGui.render();
+      },
+      exportLevers: () => this.redstoneManager.serializeLevers(),
+      importLevers: (levers) => this.redstoneManager.loadLevers(levers),
+      applyLeverSync: (key, active) => this.redstoneManager.applyRemoteLever(key, active),
+      getDragonDefeated: () => this.mobManager.dragonDefeated,
+      setDragonDefeated: (defeated) => {
+        this.mobManager.dragonDefeated = defeated;
+      }
+    };
+  }
+
+  private async hostCoopFromMenu(opts: { playerName: string; worldMeta?: WorldSaveMetadata; pvp: boolean }) {
+    if (!this.isBootReady) await this.bootPromise;
+    this.teardownMultiplayer();
+    const { SessionManager, RemotePlayerManager, generateRoomCode } = await this.loadMultiplayerRuntime();
+
+    let targetMeta = opts.worldMeta;
+    if (!targetMeta) {
+      targetMeta = {
+        id: `world_${Date.now()}`,
+        name: `${opts.playerName}'s Co-op`,
+        seed: Math.floor(Math.random() * 2147483647),
+        gameMode: 'survival',
+        worldType: 'default',
+        lastPlayed: Date.now()
+      };
+      this.mainMenu.saveWorldToStorage(targetMeta);
+    }
+
+    this.mainMenu.closeMultiplayerModal();
+    this.mainMenu.hideTitleScreen();
+    await this.startWorld(targetMeta);
+
+    const roomCode = generateRoomCode();
+    const session = new SessionManager();
+    const remoteMgr = new RemotePlayerManager(this.scene, this.atlas, (mat) => this.world.patchEntityMaterial(mat));
+    this.multiplayer = session;
+    this.remotePlayers = remoteMgr;
+    this.chat.localPlayerName = opts.playerName;
+    this.bindSessionCallbacks(session, remoteMgr);
+
+    await session.startHost({
+      roomCode,
+      playerName: opts.playerName,
+      seed: targetMeta.seed,
+      worldType: targetMeta.worldType,
+      worldName: targetMeta.name,
+      pvp: opts.pvp,
+      adapter: this.createWorldSyncAdapter()
+    });
+
+    this.interaction.isMultiplayerGuest = false;
+    this.mobManager.remoteGuestMode = false;
+    this.syncCoopMenusAndHud();
+    this.chat.addMessage(`§aHosting Co-op Room §e${roomCode}§a (Share from Esc menu)`, true);
+    this.player.showToast(`Co-op Room: ${roomCode}`);
+  }
+
+  public async hostCoopFromCurrentWorld() {
+    if (!this.isInGame || !this.currentWorldMeta) return;
+    if (this.multiplayer?.isActive) {
+      this.player.showToast(`Room active: ${this.multiplayer.roomCode}`);
+      return;
+    }
+    const { SessionManager, RemotePlayerManager, generateRoomCode } = await this.loadMultiplayerRuntime();
+    const roomCode = generateRoomCode();
+    const playerName = this.mainMenu.getPreferredPlayerName();
+    const session = new SessionManager();
+    const remoteMgr = new RemotePlayerManager(this.scene, this.atlas, (mat) => this.world.patchEntityMaterial(mat));
+    this.multiplayer = session;
+    this.remotePlayers = remoteMgr;
+    this.chat.localPlayerName = playerName;
+    this.bindSessionCallbacks(session, remoteMgr);
+
+    await session.startHost({
+      roomCode,
+      playerName,
+      seed: this.currentWorldMeta.seed,
+      worldType: this.currentWorldMeta.worldType,
+      worldName: this.currentWorldMeta.name,
+      pvp: false,
+      adapter: this.createWorldSyncAdapter()
+    });
+
+    this.interaction.isMultiplayerGuest = false;
+    this.mobManager.remoteGuestMode = false;
+    this.syncCoopMenusAndHud();
+
+    const url = this.buildCoopInviteUrl(false);
+    if (url && typeof navigator !== 'undefined') {
+      void navigator.clipboard?.writeText(url).catch(() => {});
+    }
+    this.chat.addMessage(`§aOpened world to Co-op! Room Code: §e${roomCode}`, true);
+    this.player.showToast(`Room ${roomCode} Ready`);
+  }
+
+  public async joinCoopRoom(opts: { roomCode: string; playerName: string; relayUrl?: string }) {
+    if (!this.isBootReady) await this.bootPromise;
+    this.teardownMultiplayer();
+    const { SessionManager, RemotePlayerManager } = await this.loadMultiplayerRuntime();
+
+    const session = new SessionManager();
+    this.multiplayer = session;
+    this.chat.localPlayerName = opts.playerName;
+
+    const welcome = await session.joinRoom({
+      roomCode: opts.roomCode,
+      playerName: opts.playerName,
+      connectOptions: { relayUrl: opts.relayUrl }
+    });
+
+    this.mainMenu.closeMultiplayerModal();
+    this.mainMenu.hideTitleScreen();
+
+    const guestMeta: WorldSaveMetadata = {
+      id: '__coop_guest__',
+      name: welcome.worldName || 'Co-op World',
+      seed: welcome.seed,
+      gameMode: 'survival',
+      worldType: welcome.worldType,
+      lastPlayed: Date.now()
+    };
+
+    await this.startWorld(guestMeta);
+
+    const remoteMgr = new RemotePlayerManager(this.scene, this.atlas, (mat) => this.world.patchEntityMaterial(mat));
+    this.remotePlayers = remoteMgr;
+    this.bindSessionCallbacks(session, remoteMgr);
+
+    this.mobManager.remoteGuestMode = !session.isHost;
+    this.interaction.isMultiplayerGuest = !session.isHost;
+
+    session.bindGuestWorldAdapter(this.createWorldSyncAdapter());
+    this.syncCoopMenusAndHud();
+    this.chat.addMessage(`§aJoined Co-op Room §e${welcome.roomCode}`, true);
+    this.player.showToast(`Joined Room ${welcome.roomCode}`);
+  }
+
+  private bindSessionCallbacks(session: SessionManager, remoteMgr: RemotePlayerManager) {
+    session.onChatMessage = (sender, text, kind) => {
+      if (kind === 'chat') {
+        this.chat.addMessage(`<${sender}> ${text}`);
+      } else {
+        this.chat.addMessage(text, true);
+      }
+    };
+    session.onPeerListChanged = () => {
+      this.syncCoopMenusAndHud();
+    };
+    session.onRemotePose = (pose, summary) => {
+      remoteMgr.upsertPose(pose, summary);
+    };
+    session.onPeerRemoved = (peerId) => {
+      remoteMgr.removePeer(peerId);
+      this.syncCoopMenusAndHud();
+    };
+    session.onRemoteBlockFx = (dim, x, y, z, block, fx, prevBlock) => {
+      if (dim !== this.world.currentDimension || !this.isInGame) return;
+      const pos = new THREE.Vector3(x, y, z);
+      if (fx === 'break' || block === Block.AIR) {
+        this.interaction.spawnBlockParticles(pos, prevBlock ?? Block.STONE);
+        this.sounds.playBreak('stone');
+      } else {
+        this.sounds.playPlace('stone');
+      }
+    };
+    session.onRemoteTntPrime = (dim, x, y, z) => {
+      if (dim === this.world.currentDimension) {
+        this.redstoneManager.primeTNT(x, y, z, 3.0, true);
+      }
+    };
+    session.onMobSnapshot = (dim, mobs) => {
+      this.mobManager.applyMobSnapshot(dim, mobs);
+    };
+    session.onMobHitRequest = (_peerId, mobId, damage, kx, ky, kz) => {
+      const mob = this.mobManager.findMobById(mobId);
+      if (mob) {
+        mob.takeDamage(damage, new THREE.Vector3(kx, ky, kz));
+      }
+    };
+    session.onItemSpawn = (pkt) => {
+      this.interaction.spawnRemoteDroppedItem(
+        pkt.itemUid,
+        pkt.id,
+        pkt.count,
+        new THREE.Vector3(pkt.x, pkt.y, pkt.z),
+        pkt.vx !== undefined ? { x: pkt.vx, y: pkt.vy ?? 0, z: pkt.vz ?? 0 } : undefined,
+        pkt.dur,
+        pkt.maxDur,
+        pkt.ench
+      );
+    };
+    session.onItemPickup = (_peerId, itemUid) => {
+      this.interaction.removeDroppedItemByUid(itemUid);
+    };
+    session.onPlayerDamage = (dmg, _attackerId, kx, ky, kz) => {
+      if (this.player.isDead) return;
+      this.player.takeDamage(dmg);
+      this.player.velocity.x += kx * 7.5;
+      this.player.velocity.y += Math.max(2.5, ky * 5.0);
+      this.player.velocity.z += kz * 7.5;
+      this.sounds.playCritHit();
+    };
+    session.onWorldSnapshotApplied = (snap) => {
+      if (snap.dimension !== this.world.currentDimension) {
+        this.world.switchDimension(snap.dimension);
+      }
+      const [sx, sy, sz] = snap.spawn;
+      this.world.updateAroundPlayer(sx, sz, 0.016);
+      this.player.setPosition(sx + 1.5, Math.max(sy, this.world.getSafeSpawnHeight(sx + 1.5, sz) + 0.5), sz);
+      if (this.chestGui?.isOpen) this.chestGui.render();
+      if (this.furnaceGui?.isOpen) this.furnaceGui.render();
+      if (this.brewingGui?.isOpen) this.brewingGui.render();
+    };
+    session.onBecameHost = () => {
+      this.mobManager.remoteGuestMode = false;
+      this.interaction.isMultiplayerGuest = false;
+      this.syncCoopMenusAndHud();
+      this.player.showToast('You are now the Room Host!');
+    };
+    session.onKicked = (reason) => {
+      this.quitToTitle();
+      this.mainMenu.openMultiplayerModal(undefined, undefined, reason);
+    };
+  }
+
+  private tickMultiplayer(dt: number) {
+    const session = this.multiplayer;
+    if (!session || !session.isActive) return;
+
+    const heldId = this.inventory.getSelectedItem()?.id || 0;
+    const armor: [number, number, number, number] = [
+      this.inventory.getArmorSlot(0)?.id ?? -1,
+      this.inventory.getArmorSlot(1)?.id ?? -1,
+      this.inventory.getArmorSlot(2)?.id ?? -1,
+      this.inventory.getArmorSlot(3)?.id ?? -1
+    ];
+
+    session.sendPlayerState({
+      x: this.player.position.x,
+      y: this.player.position.y,
+      z: this.player.position.z,
+      yaw: this.player.yaw,
+      pitch: this.player.pitch,
+      vx: this.player.velocity.x,
+      vy: this.player.velocity.y,
+      vz: this.player.velocity.z,
+      dim: this.world.currentDimension,
+      sneaking: this.player.isSneaking,
+      sprinting: this.player.isSprinting,
+      swinging: this.player.isSwinging,
+      held: heldId,
+      armor,
+      health: this.player.health,
+      gm: this.player.gameMode
+    });
+
+    if (session.isHost) {
+      this.mobSyncTimer += dt;
+      if (this.mobSyncTimer >= 0.1) {
+        this.mobSyncTimer = 0;
+        const snap = this.mobManager.exportMobSnapshot(this.world.currentDimension, 16);
+        session.sendMobSnapshot(this.world.currentDimension, snap);
+      }
+    }
+
+    this.coopHudSyncTimer += dt;
+    if (this.coopHudSyncTimer >= 0.25) {
+      this.coopHudSyncTimer = 0;
+      this.syncCoopMenusAndHud();
+    }
+  }
+
+  private syncCoopMenusAndHud() {
+    const session = this.multiplayer;
+    if (!session || !session.isActive) {
+      this.hud.updateCoopStatus(null);
+      this.pauseMenu.syncCoopState({ active: false });
+      return;
+    }
+    this.hud.updateCoopStatus({
+      active: true,
+      roomCode: session.roomCode,
+      peerCount: session.peers.size,
+      pingMs: session.pingMs
+    });
+    this.pauseMenu.syncCoopState({
+      active: true,
+      roomCode: session.roomCode,
+      isHost: session.isHost,
+      peerCount: session.peers.size
+    });
+  }
+
+  private renderCoopTabOverlay(visible: boolean) {
+    if (!visible || !this.multiplayer?.isActive) {
+      this.hud.setTabListVisible(false);
+      return;
+    }
+    this.hud.setTabListVisible(true, {
+      roomCode: this.multiplayer.roomCode,
+      transport: this.multiplayer.activeTransportKind,
+      peers: this.multiplayer.getSortedPeers(),
+      isHost: this.multiplayer.isHost,
+      localPeerId: this.multiplayer.peerId,
+      paletteColors: this.coopPalette,
+      onKick: (peerId) => {
+        this.multiplayer?.kickPeer(peerId, 'Removed by host');
+        this.renderCoopTabOverlay(true);
+      }
+    });
+  }
+
+  private buildCoopInviteUrl(includeSeedWhenSolo: boolean): string | null {
+    if (!this.currentWorldMeta) return null;
+    const baseHref =
+      typeof window !== 'undefined' && typeof window.location?.href === 'string'
+        ? window.location.href
+        : 'https://minecraft-web.pages.dev/';
+    const activeRoom = this.multiplayer?.isActive ? this.multiplayer.roomCode : undefined;
+    if (!activeRoom && !includeSeedWhenSolo) return null;
+    return buildShareUrl(
+      baseHref,
+      this.currentWorldMeta,
+      this.activeGraphicsPreset,
+      this.activeGraphicsVariant,
+      activeRoom ? { room: activeRoom } : undefined
+    );
+  }
+
+  private teardownMultiplayer() {
+    this.remotePlayers?.dispose();
+    this.remotePlayers = null;
+    this.multiplayer?.dispose();
+    this.multiplayer = null;
+    if (this.mobManager) {
+      this.mobManager.remoteGuestMode = false;
+    }
+    if (this.interaction) {
+      this.interaction.isMultiplayerGuest = false;
+    }
+    this.hud?.setTabListVisible(false);
+    this.hud?.updateCoopStatus(null);
+    this.pauseMenu?.syncCoopState({ active: false });
+  }
+
   public dispose() {
+    this.teardownMultiplayer();
     MobResourceCache.onMaterialCreated = null;
     this.dayNight?.dispose();
     this.world?.dispose();

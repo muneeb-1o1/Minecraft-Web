@@ -55,6 +55,12 @@ export class BlockInteraction {
   public chestManager?: ChestManager;
   public brewingManager?: BrewingManager;
 
+  public isMultiplayerGuest: boolean = false;
+  public onAttackRemotePlayer?: (origin: THREE.Vector3, dir: THREE.Vector3, maxDist: number, damage: number) => boolean;
+  public onNetworkMobHit?: (mobId: number, damage: number, knockback: THREE.Vector3) => void;
+  public onNetworkItemSpawn?: (item: ItemEntity) => void;
+  public onNetworkItemPickup?: (itemUid: string) => void;
+
   // Real-time eating & drinking mechanics
   public isEating: boolean = false;
   public eatingTimer: number = 0;
@@ -327,7 +333,8 @@ export class BlockInteraction {
     pos: THREE.Vector3,
     durability?: number,
     maxDurability?: number,
-    enchantments?: ItemEnchantment[]
+    enchantments?: ItemEnchantment[],
+    opts?: { isRemote?: boolean; uid?: string; vel?: { x: number; y: number; z: number } }
   ): ItemEntity | null {
     if (count <= 0 || id === Block.AIR) return null;
     let remaining = count;
@@ -335,7 +342,7 @@ export class BlockInteraction {
     const hasEnchantments = Array.isArray(enchantments) && enchantments.length > 0;
     const mergeRadiusSq = 1.25 * 1.25;
 
-    if (!hasCustomDurability && !hasEnchantments) {
+    if (!opts?.isRemote && !hasCustomDurability && !hasEnchantments) {
       for (let i = 0; i < this.itemEntities.length && remaining > 0; i++) {
         const existing = this.itemEntities[i];
         if (!existing.isAlive || existing.id !== id) continue;
@@ -364,14 +371,48 @@ export class BlockInteraction {
         pos.clone(),
         durability,
         maxDurability,
-        enchantments
+        enchantments,
+        opts?.uid,
+        opts?.vel
       );
       item.onWaterSplash = (p) => this.spawnWaterSplashParticles(p, 8);
       this.itemEntities.push(item);
       lastSpawned = item;
+      if (!opts?.isRemote) {
+        this.onNetworkItemSpawn?.(item);
+      }
       remaining -= stackCount;
     }
     return lastSpawned;
+  }
+
+  public spawnRemoteDroppedItem(
+    uid: string,
+    id: number,
+    count: number,
+    pos: THREE.Vector3,
+    vel?: { x: number; y: number; z: number },
+    durability?: number,
+    maxDurability?: number,
+    enchantments?: ItemEnchantment[]
+  ): ItemEntity | null {
+    if (this.itemEntities.some((e) => e.uid === uid && e.isAlive)) return null;
+    return this.spawnDroppedItem(id, count, pos, durability, maxDurability, enchantments, {
+      isRemote: true,
+      uid,
+      vel
+    });
+  }
+
+  public removeDroppedItemByUid(uid: string): boolean {
+    for (let i = this.itemEntities.length - 1; i >= 0; i--) {
+      if (this.itemEntities[i].uid === uid) {
+        this.itemEntities[i].dispose();
+        this.itemEntities.splice(i, 1);
+        return true;
+      }
+    }
+    return false;
   }
 
   private addItemStackToInventory(
@@ -498,7 +539,16 @@ export class BlockInteraction {
         return;
       }
 
-      // Check if striking a mob first
+      // Check if striking a remote player (PvP) or a mob first
+      if (this.onAttackRemotePlayer) {
+        const dmg = this.getAttackDamage();
+        if (this.onAttackRemotePlayer(rayOrigin, rayDir, 3.8, dmg)) {
+          this.sounds.playCritHit();
+          this.player.triggerSwing();
+          return;
+        }
+      }
+
       if (this.mobManager) {
         // Deflect incoming Ghast fireball on swing!
         if (this.mobManager.deflectFireball(this.player.position, rayDir)) {
@@ -510,7 +560,11 @@ export class BlockInteraction {
         if (hitMob) {
           const dmg = this.getAttackDamage();
           const knockback = rayDir.clone().setY(0.3).normalize();
-          hitMob.takeDamage(dmg, knockback);
+          if (this.isMultiplayerGuest && this.onNetworkMobHit) {
+            this.onNetworkMobHit(hitMob.id, dmg, knockback);
+          } else {
+            hitMob.takeDamage(dmg, knockback);
+          }
 
           const held = this.inventory.getSelectedItem();
           const fireAspectLevel = this.getEnchantmentLevel(held, 'fire_aspect');
@@ -1341,9 +1395,15 @@ export class BlockInteraction {
     // 3. Update dropped items
     for (let i = this.itemEntities.length - 1; i >= 0; i--) {
       const entity = this.itemEntities[i];
+      let pickedUp = false;
       entity.update(dt, this.world, this.player, this.sounds, (id, count, dur, maxDur, ench) => {
-        return this.addItemStackToInventory(id, count, dur, maxDur, ench);
+        const added = this.addItemStackToInventory(id, count, dur, maxDur, ench);
+        if (added) pickedUp = true;
+        return added;
       });
+      if (pickedUp) {
+        this.onNetworkItemPickup?.(entity.uid);
+      }
       if (!entity.isAlive) {
         this.itemEntities.splice(i, 1);
       }

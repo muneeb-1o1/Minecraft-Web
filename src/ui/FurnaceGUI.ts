@@ -84,6 +84,9 @@ export class FurnaceGUI {
           })
         }
       );
+      if (this.activePos) {
+        this.furnaceManager.notifyFurnaceChanged(this.activePos.x, this.activePos.y, this.activePos.z);
+      }
       this.render();
     });
     this.dragDrop.bindTooltip(this.inputSlotEl, () => this.getActiveFurnace()?.input ?? null);
@@ -105,6 +108,9 @@ export class FurnaceGUI {
           })
         }
       );
+      if (this.activePos) {
+        this.furnaceManager.notifyFurnaceChanged(this.activePos.x, this.activePos.y, this.activePos.z);
+      }
       this.render();
     });
     this.dragDrop.bindTooltip(this.fuelSlotEl, () => this.getActiveFurnace()?.fuel ?? null);
@@ -141,6 +147,9 @@ export class FurnaceGUI {
           }
         }
       );
+      if (this.activePos) {
+        this.furnaceManager.notifyFurnaceChanged(this.activePos.x, this.activePos.y, this.activePos.z);
+      }
       this.render();
     });
     this.dragDrop.bindTooltip(this.outputSlotEl, () => this.getActiveFurnace()?.output ?? null);
@@ -252,12 +261,14 @@ export class FurnaceGUI {
       if (!furnace.fuel) {
         furnace.fuel = { ...stack };
         this.inventory.setSlot(slotIndex, null);
+        if (this.activePos) this.furnaceManager.notifyFurnaceChanged(this.activePos.x, this.activePos.y, this.activePos.z);
         return true;
       } else if (furnace.fuel.id === stack.id && furnace.fuel.count < maxStack) {
         const transfer = Math.min(stack.count, maxStack - furnace.fuel.count);
         furnace.fuel.count += transfer;
         const remaining = stack.count - transfer;
         this.inventory.setSlot(slotIndex, remaining > 0 ? { ...stack, count: remaining } : null);
+        if (transfer > 0 && this.activePos) this.furnaceManager.notifyFurnaceChanged(this.activePos.x, this.activePos.y, this.activePos.z);
         return transfer > 0;
       }
     }
@@ -267,12 +278,14 @@ export class FurnaceGUI {
       if (!furnace.input) {
         furnace.input = { ...stack };
         this.inventory.setSlot(slotIndex, null);
+        if (this.activePos) this.furnaceManager.notifyFurnaceChanged(this.activePos.x, this.activePos.y, this.activePos.z);
         return true;
       } else if (furnace.input.id === stack.id && furnace.input.count < maxStack) {
         const transfer = Math.min(stack.count, maxStack - furnace.input.count);
         furnace.input.count += transfer;
         const remaining = stack.count - transfer;
         this.inventory.setSlot(slotIndex, remaining > 0 ? { ...stack, count: remaining } : null);
+        if (transfer > 0 && this.activePos) this.furnaceManager.notifyFurnaceChanged(this.activePos.x, this.activePos.y, this.activePos.z);
         return transfer > 0;
       }
     }

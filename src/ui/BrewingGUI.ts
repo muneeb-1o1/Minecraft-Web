@@ -95,6 +95,9 @@ export class BrewingGUI {
           onShiftClick: (stack) => this.moveToInventory(stack, () => { stand.fuel = null; })
         }
       );
+      if (this.activePos) {
+        this.brewingManager.notifyStandSynced(this.activePos.x, this.activePos.y, this.activePos.z);
+      }
       this.render();
     });
     this.dragDrop.bindTooltip(this.fuelSlotEl, () => this.getActiveStand()?.fuel ?? null);
@@ -112,6 +115,9 @@ export class BrewingGUI {
           onShiftClick: (stack) => this.moveToInventory(stack, () => { stand.ingredient = null; })
         }
       );
+      if (this.activePos) {
+        this.brewingManager.notifyStandSynced(this.activePos.x, this.activePos.y, this.activePos.z);
+      }
       this.render();
     });
     this.dragDrop.bindTooltip(this.ingredientSlotEl, () => this.getActiveStand()?.ingredient ?? null);
@@ -132,6 +138,9 @@ export class BrewingGUI {
             onShiftClick: (stack) => this.moveToInventory(stack, () => { stand.bottles[bi] = null; })
           }
         );
+        if (this.activePos) {
+          this.brewingManager.notifyStandSynced(this.activePos.x, this.activePos.y, this.activePos.z);
+        }
         this.render();
       });
       this.dragDrop.bindTooltip(slotEl, () => this.getActiveStand()?.bottles[bi] ?? null);
@@ -229,12 +238,14 @@ export class BrewingGUI {
       if (!stand.fuel) {
         stand.fuel = { ...stack };
         this.inventory.setSlot(slotIndex, null);
+        if (this.activePos) this.brewingManager.notifyStandSynced(this.activePos.x, this.activePos.y, this.activePos.z);
         return true;
       } else if (stand.fuel.id === stack.id && stand.fuel.count < maxStack) {
         const transfer = Math.min(stack.count, maxStack - stand.fuel.count);
         stand.fuel.count += transfer;
         const remaining = stack.count - transfer;
         this.inventory.setSlot(slotIndex, remaining > 0 ? { ...stack, count: remaining } : null);
+        if (transfer > 0 && this.activePos) this.brewingManager.notifyStandSynced(this.activePos.x, this.activePos.y, this.activePos.z);
         return transfer > 0;
       }
     }
@@ -248,6 +259,7 @@ export class BrewingGUI {
           } else {
             this.inventory.setSlot(slotIndex, null);
           }
+          if (this.activePos) this.brewingManager.notifyStandSynced(this.activePos.x, this.activePos.y, this.activePos.z);
           return true;
         }
       }
@@ -256,12 +268,14 @@ export class BrewingGUI {
     if (!stand.ingredient) {
       stand.ingredient = { ...stack };
       this.inventory.setSlot(slotIndex, null);
+      if (this.activePos) this.brewingManager.notifyStandSynced(this.activePos.x, this.activePos.y, this.activePos.z);
       return true;
     } else if (stand.ingredient.id === stack.id && stand.ingredient.count < maxStack) {
       const transfer = Math.min(stack.count, maxStack - stand.ingredient.count);
       stand.ingredient.count += transfer;
       const remaining = stack.count - transfer;
       this.inventory.setSlot(slotIndex, remaining > 0 ? { ...stack, count: remaining } : null);
+      if (transfer > 0 && this.activePos) this.brewingManager.notifyStandSynced(this.activePos.x, this.activePos.y, this.activePos.z);
       return transfer > 0;
     }
 

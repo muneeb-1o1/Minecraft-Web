@@ -63,6 +63,12 @@ export class HUD {
   private bossBarContainer: HTMLElement | null;
   private bossBarTitle: HTMLElement | null;
   private bossBarFill: HTMLElement | null;
+  private coopHudPill: HTMLElement | null = null;
+  private tabPlayerListEl: HTMLElement | null = null;
+  private tabRoomTitleEl: HTMLElement | null = null;
+  private tabRoomTransportEl: HTMLElement | null = null;
+  private tabPlayerRowsEl: HTMLElement | null = null;
+  private lastCoopPillText: string = '';
   private touchFullscreenBtn: HTMLElement | null = null;
   private touchRotateBtn: HTMLElement | null = null;
 
@@ -102,6 +108,11 @@ export class HUD {
     this.bossBarContainer = document.getElementById('boss-bar-container');
     this.bossBarTitle = document.getElementById('boss-bar-title');
     this.bossBarFill = document.getElementById('boss-bar-fill');
+    this.coopHudPill = document.getElementById('coop-hud-pill');
+    this.tabPlayerListEl = document.getElementById('tab-player-list');
+    this.tabRoomTitleEl = document.getElementById('tab-room-title');
+    this.tabRoomTransportEl = document.getElementById('tab-room-transport');
+    this.tabPlayerRowsEl = document.getElementById('tab-player-rows');
 
     this.initHotbar();
     this.initTouchQuickButtons();
@@ -117,6 +128,7 @@ export class HUD {
   public hide() {
     this.hudElement.classList.add('hidden');
     this.photoModeToastEl?.classList.add('hidden');
+    this.tabPlayerListEl?.classList.add('hidden');
   }
 
   public setHudVisible(visible: boolean) {
@@ -499,5 +511,119 @@ export class HUD {
       this.bossBarTitle.textContent = title;
     }
     this.bossBarFill.style.width = `${clampedPct}%`;
+  }
+
+  public updateCoopStatus(info: { active: boolean; roomCode?: string; peerCount?: number; pingMs?: number } | null) {
+    if (!this.coopHudPill && typeof document !== 'undefined') {
+      this.coopHudPill = document.getElementById('coop-hud-pill');
+    }
+    if (!this.coopHudPill) return;
+    if (!info || !info.active || !info.roomCode) {
+      if (this.lastCoopPillText !== 'hidden') {
+        this.lastCoopPillText = 'hidden';
+        this.coopHudPill.classList.add('hidden');
+      }
+      return;
+    }
+    const text = `ROOM ${info.roomCode} · ${info.peerCount ?? 1}P · ${info.pingMs ?? 0}ms`;
+    if (text !== this.lastCoopPillText) {
+      this.lastCoopPillText = text;
+      this.coopHudPill.textContent = text;
+      this.coopHudPill.classList.remove('hidden');
+    }
+  }
+
+  public setTabListVisible(
+    visible: boolean,
+    data?: {
+      roomCode: string;
+      transport: string;
+      peers: {
+        peerId: string;
+        name: string;
+        colorIndex: number;
+        isHost: boolean;
+        pingMs: number;
+        dimension: string;
+      }[];
+      isHost: boolean;
+      localPeerId: string;
+      paletteColors: readonly string[];
+      onKick?: (peerId: string) => void;
+    }
+  ) {
+    if (!this.tabPlayerListEl && typeof document !== 'undefined') {
+      this.tabPlayerListEl = document.getElementById('tab-player-list');
+      this.tabRoomTitleEl = document.getElementById('tab-room-title');
+      this.tabRoomTransportEl = document.getElementById('tab-room-transport');
+      this.tabPlayerRowsEl = document.getElementById('tab-player-rows');
+    }
+    if (!this.tabPlayerListEl || !visible || !data) {
+      this.tabPlayerListEl?.classList.add('hidden');
+      return;
+    }
+
+    if (this.tabRoomTitleEl) {
+      this.tabRoomTitleEl.textContent = `Co-op Room: ${data.roomCode} (${data.peers.length}/8)`;
+    }
+    if (this.tabRoomTransportEl) {
+      this.tabRoomTransportEl.textContent = data.transport === 'websocket' ? 'WebSocket Relay' : 'Tab Co-op';
+    }
+    if (this.tabPlayerRowsEl) {
+      this.tabPlayerRowsEl.textContent = '';
+      for (const peer of data.peers) {
+        const row = document.createElement('div');
+        row.className = 'tab-player-row';
+
+        const left = document.createElement('div');
+        left.className = 'tab-player-left';
+
+        const dot = document.createElement('span');
+        dot.className = 'tab-player-dot';
+        dot.style.backgroundColor = data.paletteColors[peer.colorIndex % data.paletteColors.length] || '#38bdf8';
+
+        const nameSpan = document.createElement('span');
+        nameSpan.textContent = peer.name + (peer.peerId === data.localPeerId ? ' (You)' : '');
+
+        left.appendChild(dot);
+        left.appendChild(nameSpan);
+
+        if (peer.isHost) {
+          const badge = document.createElement('span');
+          badge.className = 'tab-player-badge';
+          badge.textContent = '[HOST]';
+          left.appendChild(badge);
+        }
+
+        const right = document.createElement('div');
+        right.className = 'tab-player-right';
+
+        const dimSpan = document.createElement('span');
+        dimSpan.textContent = peer.dimension.toUpperCase();
+        const pingSpan = document.createElement('span');
+        pingSpan.textContent = `${peer.pingMs}ms`;
+
+        right.appendChild(dimSpan);
+        right.appendChild(pingSpan);
+
+        if (data.isHost && peer.peerId !== data.localPeerId && data.onKick) {
+          const kickBtn = document.createElement('button');
+          kickBtn.type = 'button';
+          kickBtn.className = 'tab-kick-btn';
+          kickBtn.textContent = 'Kick';
+          kickBtn.addEventListener('click', (e) => {
+            e.stopPropagation();
+            data.onKick?.(peer.peerId);
+          });
+          right.appendChild(kickBtn);
+        }
+
+        row.appendChild(left);
+        row.appendChild(right);
+        this.tabPlayerRowsEl.appendChild(row);
+      }
+    }
+
+    this.tabPlayerListEl.classList.remove('hidden');
   }
 }

@@ -29,6 +29,8 @@
     </div>
     <!-- Live Corner FPS Pill -->
     <div id="fps-pill" class="fps-pill">60 FPS</div>
+    <!-- Live Co-op Room Pill -->
+    <div id="coop-hud-pill" class="coop-hud-pill hidden"></div>
 
     <!-- Crosshair -->
     <div id="crosshair"></div>
@@ -154,6 +156,15 @@
   <div id="debug-screen" class="hidden">
     <div class="debug-left" id="debug-info-left"></div>
     <div class="debug-right" id="debug-info-right"></div>
+  </div>
+
+  <!-- Tab Player List Overlay -->
+  <div id="tab-player-list" class="tab-player-list hidden">
+    <div class="tab-player-header">
+      <span id="tab-room-title">Co-op Room</span>
+      <span id="tab-room-transport" class="tab-room-transport"></span>
+    </div>
+    <div id="tab-player-rows" class="tab-player-rows"></div>
   </div>
 
   <!-- Chat / Commands Bar -->
@@ -506,6 +517,11 @@
           <button type="button" class="mc-btn" id="pause-fullscreen-btn">Fullscreen: OFF</button>
           <button type="button" class="mc-btn" id="pause-rotate-btn">Rotate View</button>
         </div>
+        <div id="pause-coop-badge" class="pause-coop-badge hidden"></div>
+        <div class="pause-utility-row">
+          <button type="button" class="mc-btn title-btn-coop" id="pause-host-coop-btn">Host Co-op Room</button>
+          <button type="button" class="mc-btn hidden" id="pause-copy-invite-btn">Copy Co-op Invite</button>
+        </div>
         <button class="mc-btn" id="save-quit-btn">Save &amp; Quit</button>
       </div>
     </div>
@@ -617,7 +633,10 @@
       <!-- Main Menu Buttons (Streamlined 4 Rows) -->
       <div class="title-buttons">
         <button class="mc-btn mc-btn-primary title-btn" id="quick-play-btn">Quick Play</button>
-        <button class="mc-btn title-btn" id="singleplayer-btn">Singleplayer</button>
+        <div class="title-btn-row">
+          <button class="mc-btn title-btn" id="singleplayer-btn">Singleplayer</button>
+          <button class="mc-btn title-btn title-btn-coop" id="multiplayer-btn">Multiplayer Co-op</button>
+        </div>
         <div class="title-btn-row">
           <button class="mc-btn title-btn" id="title-options-btn">Options...</button>
           <button class="mc-btn title-btn" id="title-controls-btn">Controls</button>
@@ -692,6 +711,45 @@
         <button type="button" class="mc-btn" id="launch-v1-local-btn">Play v1.0.0 Here (Instant)</button>
         <a class="mc-btn v1-release-link" id="v1-release-link" href="https://github.com/muneeb-1o1/Minecraft-Web/releases/tag/v1.0.0-horizon-wildlife" target="_blank" rel="noopener noreferrer">v1.0.0 Release &amp; Source</a>
         <button type="button" class="mc-btn" id="close-v1-milestone-btn">Back</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Multiplayer Co-op Room Modal -->
+  <div id="multiplayer-screen" class="screen-modal hidden">
+    <div class="menu-dialog coop-dialog">
+      <h2 class="menu-title">Multiplayer Co-op</h2>
+      <div class="coop-section-card">
+        <div class="coop-section-title">Player Name</div>
+        <div class="coop-field-row">
+          <input type="text" id="coop-player-name-input" class="coop-input" maxlength="16" placeholder="Builder name" />
+        </div>
+      </div>
+      <div class="coop-section-card">
+        <div class="coop-section-title">Join Friend by Room Code</div>
+        <div class="coop-field-row">
+          <input type="text" id="coop-room-code-input" class="coop-input coop-code-input" maxlength="6" placeholder="K7M9P2" />
+          <button type="button" class="mc-btn mc-btn-primary" id="coop-join-btn">Join Room</button>
+        </div>
+        <div class="coop-field-row">
+          <input type="text" id="coop-relay-input" class="coop-input" placeholder="Relay WS URL (optional)" />
+        </div>
+      </div>
+      <div class="coop-section-card">
+        <div class="coop-section-title">Host a Co-op Room</div>
+        <div class="coop-field-row">
+          <select id="coop-host-world-select" class="coop-input"></select>
+        </div>
+        <div class="coop-field-row" style="justify-content: space-between;">
+          <label style="display:flex;align-items:center;gap:6px;font-size:13px;cursor:pointer;">
+            <input type="checkbox" id="coop-pvp-checkbox" /> Enable PvP
+          </label>
+          <button type="button" class="mc-btn title-btn-coop" id="coop-host-start-btn">Create &amp; Host</button>
+        </div>
+      </div>
+      <div id="coop-status-msg" class="coop-status-msg">Enter a 6-character code or host a world.</div>
+      <div class="menu-button-group">
+        <button type="button" class="mc-btn" id="close-multiplayer-btn">Back</button>
       </div>
     </div>
   </div>

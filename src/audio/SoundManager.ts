@@ -1325,6 +1325,7 @@ export class SoundManager {
   private isRainPlaying: boolean = false;
 
   public startRainSound(intensity: number = 1.0) {
+    if (typeof window === 'undefined') return;
     if (this.isRainPlaying) {
       this.setRainIntensity(intensity);
       return;

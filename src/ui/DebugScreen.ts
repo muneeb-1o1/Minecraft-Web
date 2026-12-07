@@ -27,6 +27,19 @@ export class DebugScreen {
   public world: World;
   public renderer?: THREE.WebGLRenderer;
   public renderBackendLabel: string = 'WebGL2 (Three.js)';
+  public networkTelemetryProvider:
+    | (() => {
+        roomCode: string;
+        role: string;
+        transportKind: string;
+        status: string;
+        peerCount: number;
+        pingMs: number;
+        txPerSec: number;
+        rxPerSec: number;
+        pvp: boolean;
+      } | null)
+    | null = null;
   public isVisible: boolean = false;
 
   private debugContainer: HTMLElement;
@@ -220,7 +233,11 @@ export class DebugScreen {
       Draw Calls: ${snap.drawCalls} &bull; Tris: ${(snap.triangles / 1000).toFixed(1)}k<br>
       GPU Memory: ${snap.geometries} geos &bull; ${snap.textures} texs<br>
       Queues: prio ${snap.priorityQueue} | gen ${snap.genQueue} | mesh ${snap.meshQueue} | workers ${snap.pendingWorkers}<br>
-      Gamemode: ${this.player.gameMode.toUpperCase()}
+      Gamemode: ${this.player.gameMode.toUpperCase()}${(() => {
+        const net = this.networkTelemetryProvider?.();
+        if (!net) return '';
+        return `<br>Net: ${net.roomCode} (${net.role} &bull; ${net.transportKind.toUpperCase()}) &bull; ${net.peerCount}p &bull; ${net.pingMs}ms &bull; TX ${Math.round(net.txPerSec / 1024)}k / RX ${Math.round(net.rxPerSec / 1024)}k B/s &bull; PvP ${net.pvp ? 'ON' : 'OFF'}`;
+      })()}
     `;
   }
 

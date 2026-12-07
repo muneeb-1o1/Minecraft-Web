@@ -19,6 +19,8 @@ export interface ParsedLaunchParams {
   variant?: GraphicsVariant;
   edition?: 'v1.0';
   bench?: boolean;
+  room?: string;
+  relay?: string;
 }
 
 const VALID_PRESETS = new Set<string>([
@@ -113,6 +115,16 @@ export function parseLaunchParams(search: string): ParsedLaunchParams {
     out.name = nameRaw.slice(0, 40);
   }
 
+  const roomRaw = params.get('room')?.trim().toUpperCase().replace(/[\s-]+/g, '');
+  if (roomRaw && /^[ABCDEFGHJKLMNPQRSTUVWXYZ23456789]{6}$/.test(roomRaw)) {
+    out.room = roomRaw;
+  }
+
+  const relayRaw = params.get('relay')?.trim();
+  if (relayRaw && /^(wss?|https?):\/\//i.test(relayRaw)) {
+    out.relay = relayRaw.slice(0, 180);
+  }
+
   return out;
 }
 
@@ -125,7 +137,11 @@ export function buildShareUrl(
     name?: string;
   },
   preset?: GraphicsPreset,
-  variant?: GraphicsVariant
+  variant?: GraphicsVariant,
+  coOp?: {
+    room?: string;
+    relay?: string;
+  }
 ): string {
   const url = new URL(baseHref);
   url.searchParams.delete('bench');
@@ -147,6 +163,16 @@ export function buildShareUrl(
     url.searchParams.set('name', meta.name.trim().slice(0, 40));
   } else {
     url.searchParams.delete('name');
+  }
+  if (coOp?.room && /^[ABCDEFGHJKLMNPQRSTUVWXYZ23456789]{6}$/.test(coOp.room.trim().toUpperCase())) {
+    url.searchParams.set('room', coOp.room.trim().toUpperCase());
+  } else {
+    url.searchParams.delete('room');
+  }
+  if (coOp?.relay && /^(wss?|https?):\/\//i.test(coOp.relay.trim())) {
+    url.searchParams.set('relay', coOp.relay.trim().slice(0, 180));
+  } else {
+    url.searchParams.delete('relay');
   }
   return url.toString();
 }

@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { ItemStack } from './Inventory';
 import { ItemId, Block } from '../world/BlockTypes';
+import { WorkerDimension } from '../world/ChunkWorker';
 
 export interface SerializedChests {
   chests: Record<string, (ItemStack | null)[]>;
@@ -8,12 +9,21 @@ export interface SerializedChests {
 }
 
 export class ChestManager {
-  // Key: 'x,y,z' -> Array of 27 slots (ItemStack | null)
+  // Key: 'dim:x,y,z' -> Array of 27 slots (ItemStack | null)
   private chests: Map<string, (ItemStack | null)[]> = new Map();
   private playerPlacedKeys: Set<string> = new Set();
+  public currentDimension: WorkerDimension = 'overworld';
+  public onChestChanged?: (
+    key: string,
+    payload: { slots: (ItemStack | null)[]; isPlayerPlaced: boolean } | null
+  ) => void;
 
-  public getKey(x: number, y: number, z: number): string {
-    return `${Math.floor(x)},${Math.floor(y)},${Math.floor(z)}`;
+  private normalizeKey(rawKey: string): string {
+    return rawKey.includes(':') ? rawKey : `overworld:${rawKey}`;
+  }
+
+  public getKey(x: number, y: number, z: number, dim: WorkerDimension = this.currentDimension): string {
+    return `${dim}:${Math.floor(x)},${Math.floor(y)},${Math.floor(z)}`;
   }
 
   private getCoordsKey(posOrX: THREE.Vector3 | number, y?: number, z?: number): {
@@ -26,12 +36,12 @@ export class ChestManager {
       const bx = Math.floor(posOrX);
       const by = Math.floor(y ?? 0);
       const bz = Math.floor(z ?? 0);
-      return { key: `${bx},${by},${bz}`, x: bx, y: by, z: bz };
+      return { key: this.getKey(bx, by, bz), x: bx, y: by, z: bz };
     }
     const bx = Math.floor(posOrX.x);
     const by = Math.floor(posOrX.y);
     const bz = Math.floor(posOrX.z);
-    return { key: `${bx},${by},${bz}`, x: bx, y: by, z: bz };
+    return { key: this.getKey(bx, by, bz), x: bx, y: by, z: bz };
   }
 
   public registerPlayerChest(posOrX: THREE.Vector3 | number, y?: number, z?: number): (ItemStack | null)[] {
@@ -42,6 +52,7 @@ export class ChestManager {
       slots = new Array(27).fill(null);
       this.chests.set(key, slots);
     }
+    this.notifyChestChanged(posOrX, y, z);
     return slots;
   }
 
@@ -75,6 +86,7 @@ export class ChestManager {
     const existing = this.chests.get(key);
     this.chests.delete(key);
     this.playerPlacedKeys.delete(key);
+    this.onChestChanged?.(key, null);
     return existing;
   }
 
@@ -163,6 +175,45 @@ export class ChestManager {
     const chest = this.getChest(x, y, z);
     if (slotIndex >= 0 && slotIndex < 27) {
       chest[slotIndex] = stack ? { ...stack } : null;
+      this.notifyChestChanged(x, y, z);
+    }
+  }
+
+  public notifyChestChanged(posOrX: THREE.Vector3 | number, y?: number, z?: number) {
+    if (!this.onChestChanged) return;
+    const { key } = this.getCoordsKey(posOrX, y, z);
+    const slots = this.chests.get(key);
+    if (!slots) {
+      this.onChestChanged(key, null);
+      return;
+    }
+    this.onChestChanged(key, {
+      slots: slots.map((s) => (s ? { ...s } : null)),
+      isPlayerPlaced: this.playerPlacedKeys.has(key)
+    });
+  }
+
+  public applyRemoteChest(
+    rawKey: string,
+    payload: { slots?: (ItemStack | null)[]; isPlayerPlaced?: boolean } | null
+  ) {
+    const key = this.normalizeKey(rawKey);
+    if (!payload || !Array.isArray(payload.slots)) {
+      this.chests.delete(key);
+      this.playerPlacedKeys.delete(key);
+      return;
+    }
+    if (payload.isPlayerPlaced) {
+      this.playerPlacedKeys.add(key);
+    }
+    let existing = this.chests.get(key);
+    if (!existing) {
+      existing = new Array(27).fill(null);
+      this.chests.set(key, existing);
+    }
+    for (let i = 0; i < 27; i++) {
+      const s = payload.slots[i];
+      existing[i] = s && typeof s === 'object' && typeof s.id === 'number' && typeof s.count === 'number' ? { ...s } : null;
     }
   }
 
@@ -194,7 +245,7 @@ export class ChestManager {
 
     if (Array.isArray(parsed.playerPlacedKeys)) {
       for (const k of parsed.playerPlacedKeys) {
-        if (typeof k === 'string') this.playerPlacedKeys.add(k);
+        if (typeof k === 'string') this.playerPlacedKeys.add(this.normalizeKey(k));
       }
     }
 
@@ -208,7 +259,7 @@ export class ChestManager {
           normalized[i] = { ...s };
         }
       }
-      this.chests.set(key, normalized);
+      this.chests.set(this.normalizeKey(key), normalized);
     }
   }
 }

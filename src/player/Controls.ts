@@ -33,7 +33,8 @@ export class Controls {
   public onTogglePerspective?: () => void;
   public onToggleHud?: () => void;
   public onTakeScreenshot?: () => void;
-  public onOpenChat?: () => void;
+  public onOpenChat?: (withSlash?: boolean) => void;
+  public onTabList?: (visible: boolean) => void;
   public onDropItem?: () => void;
   public onPointerLock?: () => void;
   public onPointerUnlock?: () => void;
@@ -277,7 +278,12 @@ export class Controls {
       } else if (e.code === 'KeyT' || e.code === 'Slash') {
         if (this.isLocked) {
           e.preventDefault();
-          this.onOpenChat?.();
+          this.onOpenChat?.(e.code === 'Slash');
+        }
+      } else if (e.code === 'Tab') {
+        if (this.isLocked) {
+          e.preventDefault();
+          this.onTabList?.(true);
         }
       } else if (e.code === 'Escape') {
         this.onTogglePause?.();
@@ -286,6 +292,9 @@ export class Controls {
 
     window.addEventListener('keyup', (e) => {
       this.keys.set(e.code, false);
+      if (e.code === 'Tab') {
+        this.onTabList?.(false);
+      }
     });
   }
 

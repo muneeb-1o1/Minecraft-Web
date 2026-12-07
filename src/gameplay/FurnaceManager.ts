@@ -1,5 +1,6 @@
 import { Block, ItemId } from '../world/BlockTypes';
 import { ItemStack } from './Inventory';
+import { WorkerDimension } from '../world/ChunkWorker';
 
 export interface FurnaceData {
   input: ItemStack | null;
@@ -46,10 +47,16 @@ export const FUEL_DURATIONS: Record<number, number> = {
 
 export class FurnaceManager {
   private furnaces: Map<string, FurnaceData> = new Map();
+  public currentDimension: WorkerDimension = 'overworld';
   public onFurnaceUpdate?: (posKey: string, data: FurnaceData) => void;
+  public onFurnaceSynced?: (key: string, data: FurnaceData | null) => void;
 
-  public getKey(x: number, y: number, z: number): string {
-    return `${Math.floor(x)},${Math.floor(y)},${Math.floor(z)}`;
+  private normalizeKey(rawKey: string): string {
+    return rawKey.includes(':') ? rawKey : `overworld:${rawKey}`;
+  }
+
+  public getKey(x: number, y: number, z: number, dim: WorkerDimension = this.currentDimension): string {
+    return `${dim}:${Math.floor(x)},${Math.floor(y)},${Math.floor(z)}`;
   }
 
   public getFurnace(x: number, y: number, z: number): FurnaceData {
@@ -158,7 +165,53 @@ export class FurnaceManager {
   }
 
   public removeFurnace(x: number, y: number, z: number) {
-    this.furnaces.delete(this.getKey(x, y, z));
+    const key = this.getKey(x, y, z);
+    this.furnaces.delete(key);
+    this.onFurnaceSynced?.(key, null);
+  }
+
+  public notifyFurnaceChanged(x: number, y: number, z: number) {
+    const key = this.getKey(x, y, z);
+    const data = this.furnaces.get(key);
+    this.onFurnaceSynced?.(
+      key,
+      data
+        ? {
+            input: data.input ? { ...data.input } : null,
+            fuel: data.fuel ? { ...data.fuel } : null,
+            output: data.output ? { ...data.output } : null,
+            fuelTimeLeft: data.fuelTimeLeft,
+            maxFuelTime: data.maxFuelTime,
+            cookProgress: data.cookProgress
+          }
+        : null
+    );
+  }
+
+  public applyRemoteFurnace(rawKey: string, val: FurnaceData | null) {
+    const key = this.normalizeKey(rawKey);
+    if (!val || typeof val !== 'object') {
+      this.furnaces.delete(key);
+      return;
+    }
+    const existing = this.furnaces.get(key);
+    if (existing) {
+      existing.input = val.input ? { ...val.input } : null;
+      existing.fuel = val.fuel ? { ...val.fuel } : null;
+      existing.output = val.output ? { ...val.output } : null;
+      existing.fuelTimeLeft = typeof val.fuelTimeLeft === 'number' ? val.fuelTimeLeft : 0;
+      existing.maxFuelTime = typeof val.maxFuelTime === 'number' ? val.maxFuelTime : 0;
+      existing.cookProgress = typeof val.cookProgress === 'number' ? val.cookProgress : 0;
+    } else {
+      this.furnaces.set(key, {
+        input: val.input ? { ...val.input } : null,
+        fuel: val.fuel ? { ...val.fuel } : null,
+        output: val.output ? { ...val.output } : null,
+        fuelTimeLeft: typeof val.fuelTimeLeft === 'number' ? val.fuelTimeLeft : 0,
+        maxFuelTime: typeof val.maxFuelTime === 'number' ? val.maxFuelTime : 0,
+        cookProgress: typeof val.cookProgress === 'number' ? val.cookProgress : 0
+      });
+    }
   }
 
   public serialize(): Record<string, FurnaceData> {
@@ -193,7 +246,7 @@ export class FurnaceManager {
 
     for (const [key, val] of Object.entries(parsed)) {
       if (!val || typeof val !== 'object') continue;
-      this.furnaces.set(key, {
+      this.furnaces.set(this.normalizeKey(key), {
         input: val.input ? { ...val.input } : null,
         fuel: val.fuel ? { ...val.fuel } : null,
         output: val.output ? { ...val.output } : null,

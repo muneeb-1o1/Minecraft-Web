@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { Block, ItemId, ITEM_DEFS, BLOCK_DEFS } from '../world/BlockTypes';
 import { Inventory } from '../gameplay/Inventory';
 import { TextureAtlas } from '../textures/TextureAtlas';
+import { getAtlasUV } from '../world/ChunkMesher';
 
 export class PlayerModel {
   public group: THREE.Group;
@@ -508,8 +509,28 @@ export class PlayerModel {
     }
 
     if (BLOCK_DEFS[heldItemId]) {
-      // Mini voxel block using atlas tile UVs on a BoxGeometry
+      // Mini voxel block mapped per-face to crisp atlas tile UVs
+      const blockDef = BLOCK_DEFS[heldItemId];
       const blockGeo = new THREE.BoxGeometry(0.22, 0.22, 0.22);
+      const uvAttr = blockGeo.getAttribute('uv');
+      if (uvAttr && blockDef.textures) {
+        const pad = 0.25 / 512;
+        for (let f = 0; f < 6; f++) {
+          const tileIdx = blockDef.textures[f] ?? blockDef.textures[0] ?? 0;
+          const [uMinRaw, vMinRaw, uMaxRaw, vMaxRaw] = getAtlasUV(tileIdx);
+          const uMin = uMinRaw + pad;
+          const vMin = vMinRaw + pad;
+          const uMax = uMaxRaw - pad;
+          const vMax = vMaxRaw - pad;
+          const base = f * 4;
+          for (let c = 0; c < 4; c++) {
+            const u = uvAttr.getX(base + c);
+            const v = uvAttr.getY(base + c);
+            uvAttr.setXY(base + c, uMin + u * (uMax - uMin), vMin + v * (vMax - vMin));
+          }
+        }
+        uvAttr.needsUpdate = true;
+      }
       const blockMat = new THREE.MeshStandardMaterial({ map: this.atlas.texture, roughness: 0.85 });
       this.materialPatcher?.(blockMat);
       const blockMesh = new THREE.Mesh(blockGeo, blockMat);
@@ -519,6 +540,29 @@ export class PlayerModel {
       this.handAttachment.add(blockMesh);
       this.heldItemMesh = blockMesh;
     }
+  }
+
+  public setShirtColor(color: THREE.ColorRepresentation) {
+    this.shirtMaterial.color.set(color);
+  }
+
+  public setHurtFlash(active: boolean) {
+    const tint = active ? 0xaa1111 : 0x000000;
+    const inten = active ? 0.55 : 0.0;
+    this.skinMaterial.emissive.setHex(tint);
+    this.skinMaterial.emissiveIntensity = inten;
+    this.shirtMaterial.emissive.setHex(tint);
+    this.shirtMaterial.emissiveIntensity = inten;
+  }
+
+  public updateArmorIds(helmetId: number, chestplateId: number, leggingsId: number, bootsId: number) {
+    const ids = [helmetId, chestplateId, leggingsId, bootsId];
+    this.updateArmor({
+      getArmorSlot: (slot: number) => {
+        const id = ids[slot] ?? -1;
+        return id > 0 ? { id, count: 1 } : null;
+      }
+    } as unknown as Inventory);
   }
 
   public patchMaterials(patcher: (mat: THREE.Material) => void) {

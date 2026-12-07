@@ -94,6 +94,19 @@ export class World {
   public renderDistance: number = 6;
   public rebuildCount: number = 0;
 
+  public onLocalBlockEdit:
+    | ((dim: WorkerDimension, x: number, y: number, z: number, block: Block, prevBlock: Block) => void)
+    | null = null;
+  public onLocalBlocksBatch:
+    | ((dim: WorkerDimension, edits: ReadonlyArray<BatchBlockEdit>, fx?: 'fluid' | 'place' | 'explosion' | 'portal') => void)
+    | null = null;
+  public onDimensionChanged: ((dim: WorkerDimension) => void) | null = null;
+  private blockDeltas: Record<WorkerDimension, Map<string, Map<number, Block>>> = {
+    overworld: new Map(),
+    nether: new Map(),
+    end: new Map()
+  };
+
   public smoothLighting: boolean = true;
   public waterShimmer: boolean = true;
   public cutoutShadows: boolean = false;
@@ -513,8 +526,13 @@ export class World {
       if (dimMap.has(key)) return;
 
       const chunk = new Chunk(meta.cx, meta.cz, msg.data, msg.biomes, msg.light, msg.rgbLight);
+      const deltaApplied = this.applyChunkDeltasToChunk(meta.dimension, chunk);
       dimMap.set(key, chunk);
       this.invalidateChunkCache();
+
+      if (deltaApplied > 0 && meta.dimension === this.currentDimension) {
+        chunk.isLightDirty = true;
+      }
 
       // Re-mesh neighbors in active dimension for seam AO; only cascade full BFS relight when border has light emitters
       if (meta.dimension === this.currentDimension) {
@@ -2434,6 +2452,7 @@ export class World {
       const biomes = new Uint8Array(CHUNK_COLUMN_AREA);
       const data = this.generator.generateChunkData(cx, cz, biomes);
       chunk = new Chunk(cx, cz, data, biomes);
+      this.applyChunkDeltasToChunk(this.currentDimension, chunk);
       chunk.computeLighting(this.gatherNeighborLightData(cx, cz), this.hasSkyLight());
       this.chunks.set(key, chunk);
       this.lastChunkCX = cx;
@@ -2601,7 +2620,7 @@ export class World {
     wy: number,
     wz: number,
     block: Block,
-    opts?: { deferMesh?: boolean }
+    opts?: { deferMesh?: boolean; isRemote?: boolean }
   ): boolean {
     const bx = Math.floor(wx);
     const by = Math.floor(wy);
@@ -2612,8 +2631,13 @@ export class World {
     const lx = bx & 15;
     const lz = bz & 15;
     const chunk = this.getOrCreateChunk(cx, cz);
+    const prevBlock = chunk.getBlock(lx, by, lz);
     chunk.setBlock(lx, by, lz, block);
+    this.recordBlockDelta(this.currentDimension, bx, by, bz, block);
     this.fluidSimulator.onBlockChanged(bx, by, bz, block);
+    if (prevBlock !== block && !opts?.isRemote) {
+      this.onLocalBlockEdit?.(this.currentDimension, bx, by, bz, block, prevBlock);
+    }
 
     const dirtyNeighbors: Chunk[] = [];
     if (lx === 0) {
@@ -2655,12 +2679,13 @@ export class World {
 
   public setBlocksBatch(
     edits: ReadonlyArray<BatchBlockEdit>,
-    opts?: { syncImmediate?: boolean }
+    opts?: { syncImmediate?: boolean; isRemote?: boolean }
   ): number {
     if (!edits || edits.length === 0) return 0;
 
     const touchedChunks = new Set<Chunk>();
     const touchedNeighbors = new Set<Chunk>();
+    const changedEdits: BatchBlockEdit[] = [];
     let applied = 0;
 
     for (let i = 0; i < edits.length; i++) {
@@ -2675,8 +2700,13 @@ export class World {
       const lx = bx & 15;
       const lz = bz & 15;
       const chunk = this.getOrCreateChunk(cx, cz);
+      const prevBlock = chunk.getBlock(lx, by, lz);
       chunk.setBlock(lx, by, lz, e.block);
+      this.recordBlockDelta(this.currentDimension, bx, by, bz, e.block);
       this.fluidSimulator.onBlockChanged(bx, by, bz, e.block);
+      if (prevBlock !== e.block) {
+        changedEdits.push({ x: bx, y: by, z: bz, block: e.block });
+      }
       touchedChunks.add(chunk);
       applied++;
 
@@ -2735,6 +2765,10 @@ export class World {
           this.rebuildChunkMesh(nb);
         }
       }
+    }
+
+    if (changedEdits.length > 0 && !opts?.isRemote) {
+      this.onLocalBlocksBatch?.(this.currentDimension, changedEdits);
     }
 
     return applied;
@@ -3512,6 +3546,210 @@ export class World {
       this.scene.background = new THREE.Color(0x87ceeb);
       this.scene.fog = new THREE.FogExp2(0x87ceeb, 0.008);
     }
+    this.onDimensionChanged?.(dim);
+  }
+
+  private recordBlockDelta(dim: WorkerDimension, bx: number, by: number, bz: number, block: Block) {
+    if (by < 0 || by >= TerrainGenerator.CHUNK_HEIGHT) return;
+    const cx = bx >> 4;
+    const cz = bz >> 4;
+    const lx = bx & 15;
+    const lz = bz & 15;
+    const key = this.getChunkKey(cx, cz);
+    const dimDeltas = this.blockDeltas[dim];
+    let chunkMap = dimDeltas.get(key);
+    if (!chunkMap) {
+      chunkMap = new Map();
+      dimDeltas.set(key, chunkMap);
+    }
+    const idx = (by * TerrainGenerator.CHUNK_DEPTH + lz) * TerrainGenerator.CHUNK_WIDTH + lx;
+    chunkMap.set(idx, block);
+  }
+
+  public recordFluidDeltas(edits: ReadonlyArray<BatchBlockEdit>) {
+    if (!edits || edits.length === 0) return;
+    for (let i = 0; i < edits.length; i++) {
+      const e = edits[i];
+      this.recordBlockDelta(this.currentDimension, e.x, e.y, e.z, e.block);
+    }
+    this.onLocalBlocksBatch?.(this.currentDimension, edits, 'fluid');
+  }
+
+  public applyChunkDeltasToChunk(dim: WorkerDimension, chunk: Chunk): number {
+    const key = this.getChunkKey(chunk.chunkX, chunk.chunkZ);
+    const chunkMap = this.blockDeltas[dim].get(key);
+    if (!chunkMap || chunkMap.size === 0) return 0;
+
+    let count = 0;
+    for (const [idx, block] of chunkMap.entries()) {
+      if (idx < 0 || idx >= CHUNK_VOLUME) continue;
+      if (chunk.data[idx] !== block) {
+        chunk.data[idx] = block;
+        const y = Math.floor(idx / (TerrainGenerator.CHUNK_WIDTH * TerrainGenerator.CHUNK_DEPTH));
+        chunk.markSectionDirty(y);
+        count++;
+      }
+    }
+    if (count > 0) {
+      chunk.isModified = true;
+      chunk.isLightDirty = true;
+      chunk.meshVersion++;
+    }
+    return count;
+  }
+
+  public setBlockInDimension(
+    dim: WorkerDimension,
+    wx: number,
+    wy: number,
+    wz: number,
+    block: Block,
+    opts?: { deferMesh?: boolean; isRemote?: boolean }
+  ): boolean {
+    if (dim === this.currentDimension) {
+      return this.setBlock(wx, wy, wz, block, opts);
+    }
+    const bx = Math.floor(wx);
+    const by = Math.floor(wy);
+    const bz = Math.floor(wz);
+    if (by < 0 || by >= TerrainGenerator.CHUNK_HEIGHT) return false;
+    this.recordBlockDelta(dim, bx, by, bz, block);
+    const cx = bx >> 4;
+    const cz = bz >> 4;
+    const lx = bx & 15;
+    const lz = bz & 15;
+    const chunk = this.getChunkMapForDimension(dim).get(this.getChunkKey(cx, cz));
+    if (chunk) {
+      chunk.setBlock(lx, by, lz, block);
+      chunk.isLightDirty = true;
+    }
+    return true;
+  }
+
+  public setBlocksBatchInDimension(
+    dim: WorkerDimension,
+    edits: ReadonlyArray<BatchBlockEdit>,
+    opts?: { syncImmediate?: boolean; isRemote?: boolean }
+  ): number {
+    if (!edits || edits.length === 0) return 0;
+    if (dim === this.currentDimension) {
+      return this.setBlocksBatch(edits, opts);
+    }
+    let applied = 0;
+    const map = this.getChunkMapForDimension(dim);
+    for (let i = 0; i < edits.length; i++) {
+      const e = edits[i];
+      const bx = Math.floor(e.x);
+      const by = Math.floor(e.y);
+      const bz = Math.floor(e.z);
+      if (by < 0 || by >= TerrainGenerator.CHUNK_HEIGHT) continue;
+      this.recordBlockDelta(dim, bx, by, bz, e.block);
+      const cx = bx >> 4;
+      const cz = bz >> 4;
+      const lx = bx & 15;
+      const lz = bz & 15;
+      const chunk = map.get(this.getChunkKey(cx, cz));
+      if (chunk) {
+        chunk.setBlock(lx, by, lz, e.block);
+        chunk.isLightDirty = true;
+      }
+      applied++;
+    }
+    return applied;
+  }
+
+  public exportDeltaPairs(): { dimension: WorkerDimension; cx: number; cz: number; pairsRle: number[] }[] {
+    const out: { dimension: WorkerDimension; cx: number; cz: number; pairsRle: number[] }[] = [];
+    const dims: WorkerDimension[] = ['overworld', 'nether', 'end'];
+    for (const dim of dims) {
+      for (const [key, map] of this.blockDeltas[dim].entries()) {
+        if (map.size === 0) continue;
+        const comma = key.indexOf(',');
+        if (comma === -1) continue;
+        const cx = Number(key.slice(0, comma));
+        const cz = Number(key.slice(comma + 1));
+        if (!Number.isFinite(cx) || !Number.isFinite(cz)) continue;
+        const sorted = Array.from(map.entries()).sort((a, b) => a[0] - b[0]);
+        const pairsRle: number[] = [];
+        let prev = 0;
+        for (let i = 0; i < sorted.length; i++) {
+          const [idx, block] = sorted[i];
+          if (idx < 0 || idx >= CHUNK_VOLUME) continue;
+          pairsRle.push(idx - prev, block & 0xff);
+          prev = idx;
+        }
+        if (pairsRle.length > 0) {
+          out.push({ dimension: dim, cx, cz, pairsRle });
+        }
+      }
+    }
+    return out;
+  }
+
+  public applyDeltaPairs(
+    deltas: ReadonlyArray<{ dimension: WorkerDimension; cx: number; cz: number; pairsRle: ReadonlyArray<number> }>
+  ): number {
+    if (!deltas || deltas.length === 0) return 0;
+    let totalApplied = 0;
+    const dirtyActiveChunks = new Set<Chunk>();
+
+    for (let dIdx = 0; dIdx < deltas.length; dIdx++) {
+      const entry = deltas[dIdx];
+      if (!entry || !entry.pairsRle || entry.pairsRle.length === 0) continue;
+      const dim = entry.dimension;
+      if (dim !== 'overworld' && dim !== 'nether' && dim !== 'end') continue;
+      const key = this.getChunkKey(entry.cx, entry.cz);
+      const dimDeltas = this.blockDeltas[dim];
+      let chunkMap = dimDeltas.get(key);
+      if (!chunkMap) {
+        chunkMap = new Map();
+        dimDeltas.set(key, chunkMap);
+      }
+
+      const loadedChunk = this.getChunkMapForDimension(dim).get(key);
+      let cursor = 0;
+      for (let i = 0; i + 1 < entry.pairsRle.length; i += 2) {
+        const delta = Math.trunc(entry.pairsRle[i]);
+        const block = (Math.trunc(entry.pairsRle[i + 1]) & 0xff) as Block;
+        if (!Number.isFinite(delta) || delta < 0) continue;
+        cursor += delta;
+        if (cursor < 0 || cursor >= CHUNK_VOLUME) break;
+        chunkMap.set(cursor, block);
+        totalApplied++;
+
+        if (loadedChunk) {
+          const by = Math.floor(cursor / (TerrainGenerator.CHUNK_WIDTH * TerrainGenerator.CHUNK_DEPTH));
+          const rem = cursor - by * (TerrainGenerator.CHUNK_WIDTH * TerrainGenerator.CHUNK_DEPTH);
+          const lz = Math.floor(rem / TerrainGenerator.CHUNK_WIDTH);
+          const lx = rem - lz * TerrainGenerator.CHUNK_WIDTH;
+          loadedChunk.setBlock(lx, by, lz, block);
+          dirtyActiveChunks.add(loadedChunk);
+        }
+      }
+    }
+
+    for (const chunk of dirtyActiveChunks) {
+      chunk.isLightDirty = true;
+      if (this.chunks.get(this.getChunkKey(chunk.chunkX, chunk.chunkZ)) === chunk) {
+        if (this.workers.length > 0) {
+          this.enqueuePriorityMesh(chunk);
+        } else {
+          this.rebuildChunkMesh(chunk);
+        }
+      }
+    }
+
+    return totalApplied;
+  }
+
+  public getDeltaCount(): number {
+    let total = 0;
+    for (const dim of ['overworld', 'nether', 'end'] as WorkerDimension[]) {
+      for (const map of this.blockDeltas[dim].values()) {
+        total += map.size;
+      }
+    }
+    return total;
   }
 
   public exportModifiedChunks(): SerializedModifiedChunk[] {
@@ -3537,6 +3775,7 @@ export class World {
 
   public importModifiedChunks(saved: SerializedModifiedChunk[]) {
     if (!Array.isArray(saved)) return;
+    const prevDim = this.generator.dimension;
     for (const entry of saved) {
       if (!entry || !(entry.data instanceof Uint8Array) || entry.data.length !== CHUNK_VOLUME) continue;
       const map = this.getChunkMapForDimension(entry.dimension);
@@ -3549,10 +3788,26 @@ export class World {
       chunk.markAllSectionsDirty();
       chunk.isLightDirty = true;
       map.set(key, chunk);
+
+      // Capture sparse diff vs procedural terrain so hosted saves sync cleanly to late-joining guests
+      this.generator.dimension = entry.dimension;
+      const baseData = this.generator.generateChunkData(entry.cx, entry.cz);
+      let chunkDeltas = this.blockDeltas[entry.dimension].get(key);
+      for (let idx = 0; idx < CHUNK_VOLUME; idx++) {
+        if (entry.data[idx] !== baseData[idx]) {
+          if (!chunkDeltas) {
+            chunkDeltas = new Map();
+            this.blockDeltas[entry.dimension].set(key, chunkDeltas);
+          }
+          chunkDeltas.set(idx, entry.data[idx] as Block);
+        }
+      }
+
       if (entry.dimension === this.currentDimension) {
         this.enqueueChunkMesh(chunk);
       }
     }
+    this.generator.dimension = prevDim;
   }
 
   public dispose() {
@@ -3567,6 +3822,11 @@ export class World {
     this.priorityMeshQueue = [];
     this.priorityQueuedKeys.clear();
     this.readyMeshQueue = [];
+    this.blockDeltas.overworld.clear();
+    this.blockDeltas.nether.clear();
+    this.blockDeltas.end.clear();
+    this.onLocalBlockEdit = null;
+    this.onLocalBlocksBatch = null;
     this.invalidateChunkCache();
     this.fluidSimulator.clear();
     this.lodManager.dispose();

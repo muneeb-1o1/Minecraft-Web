@@ -77,6 +77,9 @@ export class ChestGUI {
             onShiftClick: (stack) => this.handleChestShiftClick(chest, i, stack)
           }
         );
+        if (this.activePos) {
+          this.chestManager.notifyChestChanged(this.activePos.x, this.activePos.y, this.activePos.z);
+        }
         this.render();
       });
       this.dragDrop.bindTooltip(slot, () => {
@@ -165,6 +168,9 @@ export class ChestGUI {
     );
     if (added) {
       chest[slotIndex] = null;
+      if (this.activePos) {
+        this.chestManager.notifyChestChanged(this.activePos.x, this.activePos.y, this.activePos.z);
+      }
       return true;
     }
     return false;
@@ -214,9 +220,15 @@ export class ChestGUI {
 
     if (remaining === 0) {
       this.inventory.setSlot(slotIndex, null);
+      if (this.activePos) {
+        this.chestManager.notifyChestChanged(this.activePos.x, this.activePos.y, this.activePos.z);
+      }
       return true;
     } else if (remaining < stack.count) {
       this.inventory.setSlot(slotIndex, { ...stack, count: remaining });
+      if (this.activePos) {
+        this.chestManager.notifyChestChanged(this.activePos.x, this.activePos.y, this.activePos.z);
+      }
       return true;
     }
     return false;

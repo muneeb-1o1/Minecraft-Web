@@ -5,6 +5,7 @@ import { SoundManager } from '../audio/SoundManager';
 import { Player } from '../player/Player';
 import { MobManager } from '../entities/MobManager';
 import type { ParticleEmitterSystem } from './ParticleEmitter';
+import type { WorkerDimension } from '../world/ChunkWorker';
 
 const _sharedTntGeo = new THREE.BoxGeometry(0.98, 0.98, 0.98);
 const _sharedExplosionGeo = new THREE.BoxGeometry(0.2, 0.2, 0.2);
@@ -74,8 +75,15 @@ export class RedstoneManager {
     this.mobManager = mobManager;
   }
 
-  private getKey(x: number, y: number, z: number): string {
-    return `${Math.floor(x)},${Math.floor(y)},${Math.floor(z)}`;
+  public onLeverToggled?: (key: string, active: boolean) => void;
+  public onTntPrimed?: (dim: WorkerDimension, x: number, y: number, z: number) => void;
+
+  private normalizeKey(rawKey: string): string {
+    return rawKey.includes(':') ? rawKey : `overworld:${rawKey}`;
+  }
+
+  private getKey(x: number, y: number, z: number, dim: WorkerDimension = this.world.currentDimension): string {
+    return `${dim}:${Math.floor(x)},${Math.floor(y)},${Math.floor(z)}`;
   }
 
   // Check if a block is a redstone conductor or component
@@ -91,7 +99,7 @@ export class RedstoneManager {
   }
 
   // Toggle lever state (right-click)
-  public toggleLever(x: number, y: number, z: number): boolean {
+  public toggleLever(x: number, y: number, z: number, isRemote: boolean = false): boolean {
     const key = this.getKey(x, y, z);
     const currentState = this.leverStates.get(key) || false;
     const newState = !currentState;
@@ -99,7 +107,21 @@ export class RedstoneManager {
 
     this.sounds.playClick();
     this.updateNetworkAround(x, y, z, 16);
+    if (!isRemote) {
+      this.onLeverToggled?.(key, newState);
+    }
     return newState;
+  }
+
+  public applyRemoteLever(rawKey: string, active: boolean) {
+    const key = this.normalizeKey(rawKey);
+    this.leverStates.set(key, active);
+    const colon = key.indexOf(':');
+    const dim = key.slice(0, colon) as WorkerDimension;
+    const coords = key.slice(colon + 1).split(',').map(Number);
+    if (dim === this.world.currentDimension && coords.length === 3 && coords.every((n) => Number.isFinite(n))) {
+      this.updateNetworkAround(coords[0], coords[1], coords[2], 16);
+    }
   }
 
   public isLeverActive(x: number, y: number, z: number): boolean {
@@ -150,10 +172,13 @@ export class RedstoneManager {
     if (!Array.isArray(entries)) return;
     for (const entry of entries) {
       if (Array.isArray(entry) && typeof entry[0] === 'string' && typeof entry[1] === 'boolean') {
-        this.leverStates.set(entry[0], entry[1]);
+        const key = this.normalizeKey(entry[0]);
+        this.leverStates.set(key, entry[1]);
         if (entry[1]) {
-          const parts = entry[0].split(',').map(Number);
-          if (parts.length === 3 && parts.every((n) => !Number.isNaN(n))) {
+          const colon = key.indexOf(':');
+          const dim = key.slice(0, colon) as WorkerDimension;
+          const parts = key.slice(colon + 1).split(',').map(Number);
+          if (dim === this.world.currentDimension && parts.length === 3 && parts.every((n) => !Number.isNaN(n))) {
             this.updateNetworkAround(parts[0], parts[1], parts[2], 16);
           }
         }
@@ -325,8 +350,8 @@ export class RedstoneManager {
   }
 
   // Prime TNT block (spawns flashing white TNT entity and starts fuse)
-  public primeTNT(x: number, y: number, z: number, fuseSeconds: number = 3.0) {
-    this.world.setBlock(x, y, z, Block.AIR);
+  public primeTNT(x: number, y: number, z: number, fuseSeconds: number = 3.0, isRemote: boolean = false) {
+    this.world.setBlock(x, y, z, Block.AIR, { isRemote });
 
     // Create 3D primed TNT mesh using shared pooled geometry
     const mat = new THREE.MeshLambertMaterial({ color: 0xdb2b2b });
@@ -351,6 +376,9 @@ export class RedstoneManager {
 
     this.primedTntList.push(tnt);
     this.sounds.playBowPull(); // Authentic fuse sizzle
+    if (!isRemote) {
+      this.onTntPrimed?.(this.world.currentDimension, Math.floor(x), Math.floor(y), Math.floor(z));
+    }
   }
 
   // Update primed TNT physics, flashing, and detonation
