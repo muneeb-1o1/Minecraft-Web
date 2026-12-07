@@ -13,8 +13,244 @@ import {
   normalizeGraphicsVariant
 } from '../config/GraphicsSettings';
 
-// Combined Depth-Aware Contact AO (SSAO) + Depth-Occluded Volumetric God Rays Shader
-const AtmosphereDepthShader = {
+export interface OpaqueSnapshotInfo {
+  colorTexture: THREE.Texture;
+  depthTexture: THREE.DepthTexture | null;
+  puddleColorTexture: THREE.Texture | null;
+  prevViewProjMatrix: THREE.Matrix4;
+  width: number;
+  height: number;
+  camera: THREE.PerspectiveCamera;
+}
+
+const CopyOpaqueShader = {
+  uniforms: {
+    tOpaqueColor: { value: null },
+    tOpaqueDepth: { value: null }
+  },
+  vertexShader: /* glsl */ `
+    varying vec2 vUv;
+    void main() {
+      vUv = uv;
+      gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+    }
+  `,
+  fragmentShader: /* glsl */ `
+    uniform sampler2D tOpaqueColor;
+    uniform sampler2D tOpaqueDepth;
+    varying vec2 vUv;
+    void main() {
+      gl_FragColor = texture2D(tOpaqueColor, vUv);
+      #if __VERSION__ >= 300
+        gl_FragDepth = texture2D(tOpaqueDepth, vUv).r;
+      #endif
+    }
+  `
+};
+
+const BlitCopyShader = {
+  uniforms: {
+    tDiffuse: { value: null }
+  },
+  vertexShader: /* glsl */ `
+    varying vec2 vUv;
+    void main() {
+      vUv = uv;
+      gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+    }
+  `,
+  fragmentShader: /* glsl */ `
+    uniform sampler2D tDiffuse;
+    varying vec2 vUv;
+    void main() {
+      gl_FragColor = texture2D(tDiffuse, vUv);
+    }
+  `
+};
+
+// Splits scene rendering into Opaque/Cutout/Sky (Layer 0 -> snapshot) + Translucent Water/Ice/Glass (Layer 1)
+class SplitSceneRenderPass extends RenderPass {
+  public opaqueTarget: THREE.WebGLRenderTarget | null = null;
+  public halfHistoryTarget: THREE.WebGLRenderTarget | null = null;
+  public surfaceWetness: number = 0;
+  public ssrActive: boolean = true;
+  public onSnapshot?: (info: OpaqueSnapshotInfo) => void;
+
+  private copyMat: THREE.ShaderMaterial;
+  private blitMat: THREE.ShaderMaterial;
+  private fsQuadMesh: THREE.Mesh<THREE.PlaneGeometry, THREE.ShaderMaterial>;
+  private fsScene: THREE.Scene;
+  private fsCam: THREE.OrthographicCamera;
+  private prevViewProj: THREE.Matrix4 = new THREE.Matrix4();
+  private hasPrevViewProj: boolean = false;
+
+  constructor(
+    scene: THREE.Scene,
+    camera: THREE.PerspectiveCamera,
+    onSnapshot?: (info: OpaqueSnapshotInfo) => void
+  ) {
+    super(scene, camera);
+    this.onSnapshot = onSnapshot;
+    this.copyMat = new THREE.ShaderMaterial({
+      uniforms: THREE.UniformsUtils.clone(CopyOpaqueShader.uniforms),
+      vertexShader: CopyOpaqueShader.vertexShader,
+      fragmentShader: CopyOpaqueShader.fragmentShader,
+      depthTest: true,
+      depthWrite: true,
+      depthFunc: THREE.AlwaysDepth
+    });
+    this.blitMat = new THREE.ShaderMaterial({
+      uniforms: THREE.UniformsUtils.clone(BlitCopyShader.uniforms),
+      vertexShader: BlitCopyShader.vertexShader,
+      fragmentShader: BlitCopyShader.fragmentShader,
+      depthTest: false,
+      depthWrite: false
+    });
+    this.fsQuadMesh = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), this.copyMat);
+    this.fsQuadMesh.frustumCulled = false;
+    this.fsScene = new THREE.Scene();
+    this.fsScene.add(this.fsQuadMesh);
+    this.fsCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+  }
+
+  private ensureTargets(effW: number, effH: number, isWebGL2: boolean) {
+    if (
+      !this.opaqueTarget ||
+      this.opaqueTarget.width !== effW ||
+      this.opaqueTarget.height !== effH
+    ) {
+      this.opaqueTarget?.depthTexture?.dispose();
+      this.opaqueTarget?.dispose();
+      const depthTex = new THREE.DepthTexture(effW, effH, THREE.UnsignedIntType);
+      depthTex.minFilter = THREE.NearestFilter;
+      depthTex.magFilter = THREE.NearestFilter;
+      this.opaqueTarget = new THREE.WebGLRenderTarget(effW, effH, {
+        type: isWebGL2 ? THREE.HalfFloatType : THREE.UnsignedByteType,
+        minFilter: THREE.LinearFilter,
+        magFilter: THREE.LinearFilter,
+        format: THREE.RGBAFormat,
+        depthBuffer: true,
+        depthTexture: depthTex
+      });
+      this.opaqueTarget.texture.name = 'RTXPipeline.OpaqueSnapshot';
+    }
+
+    if (this.surfaceWetness > 0.03 && this.ssrActive) {
+      const halfW = Math.max(1, Math.round(effW / 2));
+      const halfH = Math.max(1, Math.round(effH / 2));
+      if (
+        !this.halfHistoryTarget ||
+        this.halfHistoryTarget.width !== halfW ||
+        this.halfHistoryTarget.height !== halfH
+      ) {
+        this.halfHistoryTarget?.dispose();
+        this.halfHistoryTarget = new THREE.WebGLRenderTarget(halfW, halfH, {
+          type: isWebGL2 ? THREE.HalfFloatType : THREE.UnsignedByteType,
+          minFilter: THREE.LinearFilter,
+          magFilter: THREE.LinearFilter,
+          format: THREE.RGBAFormat,
+          depthBuffer: false,
+          stencilBuffer: false
+        });
+        this.halfHistoryTarget.texture.name = 'RTXPipeline.HalfHistory';
+      }
+    }
+  }
+
+  public override render(
+    renderer: THREE.WebGLRenderer,
+    writeBuffer: THREE.WebGLRenderTarget,
+    readBuffer: THREE.WebGLRenderTarget,
+    deltaTime: number,
+    maskActive: boolean
+  ) {
+    const isWebGL2 = renderer.capabilities?.isWebGL2 ?? true;
+    const canSplit = Boolean(readBuffer && isWebGL2 && typeof THREE.DepthTexture === 'function');
+    if (!canSplit) {
+      super.render(renderer, writeBuffer, readBuffer, deltaTime, maskActive);
+      return;
+    }
+
+    const effW = Math.max(1, readBuffer.width);
+    const effH = Math.max(1, readBuffer.height);
+    this.ensureTargets(effW, effH, isWebGL2);
+
+    const cam = this.camera as THREE.PerspectiveCamera;
+    if (!this.hasPrevViewProj) {
+      this.prevViewProj.multiplyMatrices(cam.projectionMatrix, cam.matrixWorldInverse);
+      this.hasPrevViewProj = true;
+    }
+
+    const prevMask = cam.layers.mask;
+    const prevAutoClear = renderer.autoClear;
+    const prevShadowAuto = renderer.shadowMap.autoUpdate;
+    const prevBackground = this.scene.background;
+
+    try {
+      // 1. Layer 0 (Opaque + Cutout + SkyDome + Mobs + Clouds) -> opaqueTarget
+      cam.layers.set(0);
+      renderer.setRenderTarget(this.opaqueTarget);
+      renderer.autoClear = true;
+      renderer.clear(true, true, true);
+      renderer.render(this.scene, cam);
+
+      // 2. Expose completed Opaque Color + Depth (+ previous-frame half history for puddles) to Water/Terrain shaders
+      const wantPuddle = this.surfaceWetness > 0.03 && this.ssrActive && this.halfHistoryTarget !== null;
+      this.onSnapshot?.({
+        colorTexture: this.opaqueTarget!.texture,
+        depthTexture: this.opaqueTarget!.depthTexture,
+        puddleColorTexture: wantPuddle ? this.halfHistoryTarget!.texture : null,
+        prevViewProjMatrix: this.prevViewProj,
+        width: effW,
+        height: effH,
+        camera: cam
+      });
+
+      // 3. Blit opaque color + hardware depth onto composer readBuffer (renderTarget1)
+      this.copyMat.uniforms.tOpaqueColor.value = this.opaqueTarget!.texture;
+      this.copyMat.uniforms.tOpaqueDepth.value = this.opaqueTarget!.depthTexture;
+      this.fsQuadMesh.material = this.copyMat;
+      renderer.setRenderTarget(this.renderToScreen ? null : readBuffer);
+      renderer.autoClear = false;
+      renderer.clear(true, true, true);
+      renderer.render(this.fsScene, this.fsCam);
+
+      // 4. Layer 1 (Translucent Water, Ice, Glass, Portals) -> readBuffer (reuse shadow map from Step 1)
+      // Temporarily null scene.background so WebGLRenderer does not repaint background over the opaque blit in caves/Nether/End
+      this.scene.background = null;
+      cam.layers.set(1);
+      renderer.shadowMap.autoUpdate = false;
+      renderer.render(this.scene, cam);
+
+      // 5. Update previous-frame half-res history only while rainy/wet (0 ms cost on dry frames)
+      if (this.surfaceWetness > 0.03 && this.ssrActive && this.halfHistoryTarget) {
+        this.blitMat.uniforms.tDiffuse.value = this.opaqueTarget!.texture;
+        this.fsQuadMesh.material = this.blitMat;
+        renderer.setRenderTarget(this.halfHistoryTarget);
+        renderer.render(this.fsScene, this.fsCam);
+        this.prevViewProj.multiplyMatrices(cam.projectionMatrix, cam.matrixWorldInverse);
+      }
+    } finally {
+      this.scene.background = prevBackground;
+      cam.layers.mask = prevMask;
+      renderer.autoClear = prevAutoClear;
+      renderer.shadowMap.autoUpdate = prevShadowAuto;
+    }
+  }
+
+  public override dispose() {
+    this.opaqueTarget?.depthTexture?.dispose();
+    this.opaqueTarget?.dispose();
+    this.halfHistoryTarget?.dispose();
+    this.copyMat.dispose();
+    this.blitMat.dispose();
+    this.fsQuadMesh.geometry.dispose();
+    super.dispose?.();
+  }
+}
+
+// Half-Res Depth/Normal-Reconstructed Horizon GTAO + Sun/Moon Volumetric Shafts Shader
+const HalfResAtmosShader = {
   uniforms: {
     tDiffuse: { value: null },
     tDepth: { value: null },
@@ -22,16 +258,23 @@ const AtmosphereDepthShader = {
     resolution: { value: new THREE.Vector2(1280, 720) },
     cameraNear: { value: 0.1 },
     cameraFar: { value: 1200.0 },
+    uProjectionMatrix: { value: new THREE.Matrix4() },
+    uInvProjectionMatrix: { value: new THREE.Matrix4() },
+    uSunDirView: { value: new THREE.Vector3(0.4, 0.8, -0.3) },
+    uSunEl: { value: 0.6 },
     ssaoStrength: { value: 0.55 },
     raysEnabled: { value: 0.0 },
     sunScreenPos: { value: new THREE.Vector2(0.5, 0.5) },
     sunColor: { value: new THREE.Color(1.0, 0.90, 0.68) },
     sunVisibility: { value: 0.0 },
+    moonScreenPos: { value: new THREE.Vector2(0.5, 0.5) },
+    moonColor: { value: new THREE.Color(0.52, 0.72, 1.0) },
+    moonVisibility: { value: 0.0 },
     godRaysMult: { value: 1.0 },
-    density: { value: 0.88 },
-    weight: { value: 0.011 },
-    decay: { value: 0.945 },
-    exposure: { value: 0.24 }
+    density: { value: 0.90 },
+    weight: { value: 0.012 },
+    decay: { value: 0.942 },
+    exposure: { value: 0.25 }
   },
   vertexShader: /* glsl */ `
     varying vec2 vUv;
@@ -47,11 +290,18 @@ const AtmosphereDepthShader = {
     uniform vec2 resolution;
     uniform float cameraNear;
     uniform float cameraFar;
+    uniform mat4 uProjectionMatrix;
+    uniform mat4 uInvProjectionMatrix;
+    uniform vec3 uSunDirView;
+    uniform float uSunEl;
     uniform float ssaoStrength;
     uniform float raysEnabled;
     uniform vec2 sunScreenPos;
     uniform vec3 sunColor;
     uniform float sunVisibility;
+    uniform vec2 moonScreenPos;
+    uniform vec3 moonColor;
+    uniform float moonVisibility;
     uniform float godRaysMult;
     uniform float density;
     uniform float weight;
@@ -59,11 +309,250 @@ const AtmosphereDepthShader = {
     uniform float exposure;
     varying vec2 vUv;
 
-    // Jorge Jimenez's Interleaved Gradient Noise to eliminate radial & AO banding
     float interleavedGradientNoise(vec2 screenPos) {
       vec3 magic = vec3(0.06711056, 0.00583715, 52.9829189);
       return fract(magic.z * fract(dot(screenPos, magic.xy)));
     }
+
+    vec3 getViewPos(vec2 uv, float rawD) {
+      vec4 clipPos = vec4(uv * 2.0 - 1.0, rawD * 2.0 - 1.0, 1.0);
+      vec4 viewPos = uInvProjectionMatrix * clipPos;
+      return viewPos.xyz / max(viewPos.w, 0.0001);
+    }
+
+    void main() {
+      float ao = 1.0;
+      vec3 shafts = vec3(0.0);
+      float noise = interleavedGradientNoise(gl_FragCoord.xy);
+
+      // 1. Half-Res Normal-Reconstructed Horizon GTAO (6 spiral taps) + 4-step Micro Contact Shadows
+      if (hasDepth > 0.5 && ssaoStrength > 0.01) {
+        float centerRaw = texture2D(tDepth, vUv).r;
+        if (centerRaw < 0.9990) {
+          vec3 centerV = getViewPos(vUv, centerRaw);
+          float viewZ = -centerV.z;
+          float distFade = 1.0 - smoothstep(54.0, 96.0, viewZ);
+          if (distFade > 0.01) {
+            vec2 fullTexel = 1.0 / max(resolution, vec2(1.0));
+            float dL = texture2D(tDepth, clamp(vUv - vec2(fullTexel.x, 0.0), 0.001, 0.999)).r;
+            float dR = texture2D(tDepth, clamp(vUv + vec2(fullTexel.x, 0.0), 0.001, 0.999)).r;
+            float dD = texture2D(tDepth, clamp(vUv - vec2(0.0, fullTexel.y), 0.001, 0.999)).r;
+            float dU = texture2D(tDepth, clamp(vUv + vec2(0.0, fullTexel.y), 0.001, 0.999)).r;
+
+            vec3 dx = abs(dR - centerRaw) < abs(centerRaw - dL)
+              ? getViewPos(vUv + vec2(fullTexel.x, 0.0), dR) - centerV
+              : centerV - getViewPos(vUv - vec2(fullTexel.x, 0.0), dL);
+            vec3 dy = abs(dU - centerRaw) < abs(centerRaw - dD)
+              ? getViewPos(vUv + vec2(0.0, fullTexel.y), dU) - centerV
+              : centerV - getViewPos(vUv - vec2(0.0, fullTexel.y), dD);
+
+            vec3 viewN = cross(dx, dy);
+            float nLen2 = dot(viewN, viewN);
+            viewN = nLen2 > 1e-8 ? viewN * inversesqrt(nLen2) : vec3(0.0, 0.0, 1.0);
+            if (dot(viewN, -centerV) < 0.0) viewN = -viewN;
+
+            float pxRadius = clamp((0.88 * resolution.y * 0.5) / max(viewZ, 0.9), 2.5, 24.0);
+            float baseAngle = noise * 6.2831853;
+            float occ = 0.0;
+
+            for (int i = 0; i < 6; i++) {
+              float fi = float(i);
+              float ang = baseAngle + fi * 2.3999632;
+              float ring = (fi + 0.5) / 6.0;
+              vec2 tapUv = clamp(vUv + vec2(cos(ang), sin(ang)) * fullTexel * pxRadius * ring, 0.001, 0.999);
+              float tapRaw = texture2D(tDepth, tapUv).r;
+              if (tapRaw < 0.9995) {
+                vec3 diff = getViewPos(tapUv, tapRaw) - centerV;
+                float d2 = dot(diff, diff);
+                if (d2 > 0.0004 && d2 < 4.4) {
+                  float horizon = max(0.0, dot(viewN, diff * inversesqrt(d2)) - 0.14);
+                  float falloff = 1.0 - smoothstep(0.65, 4.4, d2);
+                  occ += horizon * falloff;
+                }
+              }
+            }
+
+            ao = 1.0 - clamp((occ / 6.0) * ssaoStrength * distFade * 1.15, 0.0, 0.50);
+
+            if (uSunEl > 0.05 && viewZ < 42.0) {
+              vec3 rayD = normalize(uSunDirView);
+              float cShadow = 1.0;
+              vec3 p0 = centerV + viewN * 0.03;
+              float stepD = 0.15;
+              float sunWeight = smoothstep(0.05, 0.22, uSunEl);
+              for (int k = 0; k < 4; k++) {
+                vec3 p = p0 + rayD * (stepD * (float(k) + 0.35 + noise * 0.6));
+                vec4 clip = uProjectionMatrix * vec4(p, 1.0);
+                if (clip.w > 0.05) {
+                  vec2 cUv = (clip.xy / clip.w) * 0.5 + 0.5;
+                  if (cUv.x >= 0.002 && cUv.x <= 0.998 && cUv.y >= 0.002 && cUv.y <= 0.998) {
+                    float tapD = texture2D(tDepth, cUv).r;
+                    if (tapD < 0.9995) {
+                      float tapZ = -getViewPos(cUv, tapD).z;
+                      float rayZ = -p.z;
+                      float diff = rayZ - tapZ;
+                      if (diff > 0.015 && diff < 0.22) {
+                        cShadow *= (1.0 - 0.32 * (1.0 - float(k) * 0.20) * sunWeight);
+                        break;
+                      }
+                    }
+                  }
+                }
+              }
+              float contactFade = 1.0 - smoothstep(26.0, 42.0, viewZ);
+              ao *= mix(1.0, clamp(cShadow, 0.60, 1.0), contactFade);
+            }
+          }
+        }
+      }
+
+      // 2. Half-Res Sun & Moon Volumetric Shafts (strict sky occlusion >= 0.99990)
+      if (raysEnabled > 0.5) {
+        bool useSun = sunVisibility >= moonVisibility;
+        float activeVis = useSun ? sunVisibility : moonVisibility;
+        vec2 activePos = useSun ? sunScreenPos : moonScreenPos;
+        vec3 activeCol = useSun ? sunColor : moonColor;
+
+        if (activeVis > 0.001) {
+          const int NUM_SAMPLES = 10;
+          vec2 deltaTextCoord = (vUv - activePos) * (1.0 / float(NUM_SAMPLES)) * density;
+          vec2 textCoord = vUv - deltaTextCoord * noise;
+          float illuminationDecay = pow(decay, noise);
+          vec3 rayAccum = vec3(0.0);
+
+          for (int i = 0; i < NUM_SAMPLES; i++) {
+            textCoord -= deltaTextCoord;
+            vec2 clampedUv = clamp(textCoord, 0.0, 1.0);
+            vec3 sampleCol = texture2D(tDiffuse, clampedUv).rgb;
+            float luma = dot(sampleCol, vec3(0.2126, 0.7152, 0.0722));
+
+            float shaftMask;
+            if (hasDepth > 0.5) {
+              float sampleDepth = texture2D(tDepth, clampedUv).r;
+              float skyOccluded = smoothstep(0.99990, 0.99999, sampleDepth);
+              shaftMask = skyOccluded * smoothstep(0.28, 0.95, luma);
+            } else {
+              shaftMask = smoothstep(0.62, 1.15, luma);
+            }
+
+            rayAccum += sampleCol * shaftMask * illuminationDecay * weight;
+            illuminationDecay *= decay;
+          }
+
+          shafts = clamp(rayAccum * activeCol * exposure * activeVis * godRaysMult * 1.72, vec3(0.0), vec3(1.2));
+        }
+      }
+
+      gl_FragColor = vec4(ao, shafts);
+    }
+  `
+};
+
+// Separable Depth-Aware Bilateral Filter (smooths GTAO + shafts without halo bleeding)
+const BilateralBlurShader = {
+  uniforms: {
+    tHalfTex: { value: null },
+    tDepth: { value: null },
+    hasDepth: { value: 0.0 },
+    uDirection: { value: new THREE.Vector2(1 / 640, 0) },
+    cameraNear: { value: 0.1 },
+    cameraFar: { value: 1200.0 }
+  },
+  vertexShader: /* glsl */ `
+    varying vec2 vUv;
+    void main() {
+      vUv = uv;
+      gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+    }
+  `,
+  fragmentShader: /* glsl */ `
+    uniform sampler2D tHalfTex;
+    uniform sampler2D tDepth;
+    uniform float hasDepth;
+    uniform vec2 uDirection;
+    uniform float cameraNear;
+    uniform float cameraFar;
+    varying vec2 vUv;
+
+    float linearizeDepth(float d, float nearZ, float farZ) {
+      float ndcZ = d * 2.0 - 1.0;
+      return (2.0 * nearZ * farZ) / max(0.0001, farZ + nearZ - ndcZ * (farZ - nearZ));
+    }
+
+    void main() {
+      vec4 centerVal = texture2D(tHalfTex, vUv);
+      float centerZ = hasDepth > 0.5
+        ? linearizeDepth(texture2D(tDepth, vUv).r, cameraNear, cameraFar)
+        : 10.0;
+
+      vec4 sum = centerVal * 0.28;
+      float wSum = 0.28;
+
+      for (int i = -2; i <= 2; i++) {
+        if (i == 0) continue;
+        float fi = float(i);
+        vec2 tapUv = clamp(vUv + uDirection * fi, 0.001, 0.999);
+        vec4 tapVal = texture2D(tHalfTex, tapUv);
+        float tapZ = hasDepth > 0.5
+          ? linearizeDepth(texture2D(tDepth, tapUv).r, cameraNear, cameraFar)
+          : 10.0;
+        float spatialW = (i == 1 || i == -1) ? 0.22 : 0.14;
+        float depthW = hasDepth > 0.5 ? exp(-abs(centerZ - tapZ) * 0.62) : 1.0;
+        float w = spatialW * depthW;
+        sum += tapVal * w;
+        wSum += w;
+      }
+
+      gl_FragColor = sum / max(wSum, 0.0001);
+    }
+  `
+};
+
+// Full-Res Depth-Weighted Bilateral Upsample Composite Shader
+const AtmosphereDepthShader = {
+  uniforms: {
+    tDiffuse: { value: null },
+    tDepth: { value: null },
+    tHalfAtmos: { value: null },
+    hasDepth: { value: 0.0 },
+    resolution: { value: new THREE.Vector2(1280, 720) },
+    halfResolution: { value: new THREE.Vector2(640, 360) },
+    cameraNear: { value: 0.1 },
+    cameraFar: { value: 1200.0 },
+    ssaoStrength: { value: 0.55 },
+    raysEnabled: { value: 0.0 },
+    sunScreenPos: { value: new THREE.Vector2(0.5, 0.5) },
+    sunColor: { value: new THREE.Color(1.0, 0.90, 0.68) },
+    sunVisibility: { value: 0.0 },
+    moonScreenPos: { value: new THREE.Vector2(0.5, 0.5) },
+    moonColor: { value: new THREE.Color(0.52, 0.72, 1.0) },
+    moonVisibility: { value: 0.0 },
+    godRaysMult: { value: 1.0 },
+    density: { value: 0.90 },
+    weight: { value: 0.012 },
+    decay: { value: 0.942 },
+    exposure: { value: 0.25 }
+  },
+  vertexShader: /* glsl */ `
+    varying vec2 vUv;
+    void main() {
+      vUv = uv;
+      gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+    }
+  `,
+  fragmentShader: /* glsl */ `
+    uniform sampler2D tDiffuse;
+    uniform sampler2D tDepth;
+    uniform sampler2D tHalfAtmos;
+    uniform float hasDepth;
+    uniform vec2 halfResolution;
+    uniform float cameraNear;
+    uniform float cameraFar;
+    uniform float ssaoStrength;
+    uniform float raysEnabled;
+    uniform float sunVisibility;
+    uniform float moonVisibility;
+    varying vec2 vUv;
 
     float linearizeDepth(float d, float nearZ, float farZ) {
       float ndcZ = d * 2.0 - 1.0;
@@ -73,68 +562,38 @@ const AtmosphereDepthShader = {
     void main() {
       vec4 baseColor = texture2D(tDiffuse, vUv);
       vec3 outRgb = baseColor.rgb;
-      float noise = interleavedGradientNoise(gl_FragCoord.xy);
+      bool wantAo = hasDepth > 0.5 && ssaoStrength > 0.01;
+      bool wantRays = raysEnabled > 0.5 && (sunVisibility > 0.001 || moonVisibility > 0.001);
 
-      // 1. 8-Tap Horizon-Aware Screen-Space Contact AO (grounds corners, grass blades & blocks cleanly)
-      if (hasDepth > 0.5 && ssaoStrength > 0.01) {
-        float centerRaw = texture2D(tDepth, vUv).r;
-        if (centerRaw < 0.9990) {
-          float viewZ = linearizeDepth(centerRaw, cameraNear, cameraFar);
-          float distFade = 1.0 - smoothstep(56.0, 96.0, viewZ);
-          if (distFade > 0.01) {
-            vec2 texel = 1.0 / max(resolution, vec2(1.0));
-            float pxRadius = clamp(32.0 / max(viewZ, 1.2), 2.5, 22.0);
-            float baseAngle = noise * 6.2831853;
-            float occ = 0.0;
+      if (wantAo || wantRays) {
+        vec4 accum = vec4(0.0);
+        float wSum = 0.0;
+        vec2 hTexel = 1.0 / max(halfResolution, vec2(1.0));
+        float centerZ = hasDepth > 0.5
+          ? linearizeDepth(texture2D(tDepth, vUv).r, cameraNear, cameraFar)
+          : 10.0;
 
-            for (int i = 0; i < 8; i++) {
-              float fi = float(i);
-              float ang = baseAngle + fi * 2.3999632; // golden angle spiral
-              float ring = (fi + 0.5) / 8.0;
-              vec2 tapUv = clamp(vUv + vec2(cos(ang), sin(ang)) * texel * pxRadius * ring, 0.001, 0.999);
-              float tapRaw = texture2D(tDepth, tapUv).r;
-              float tapZ = linearizeDepth(tapRaw, cameraNear, cameraFar);
-              float dz = viewZ - tapZ;
-              // Strict range check prevents dark halo outlines against distant sky/mountains
-              float hit = smoothstep(0.055, 0.26, dz) * (1.0 - smoothstep(0.95, 2.15, dz));
-              occ += hit;
-            }
-
-            float ao = 1.0 - clamp((occ / 8.0) * ssaoStrength * distFade * 0.68, 0.0, 0.48);
-            outRgb *= ao;
+        for (int j = 0; j < 2; j++) {
+          for (int i = 0; i < 2; i++) {
+            vec2 off = (vec2(float(i), float(j)) - 0.5) * hTexel;
+            vec2 tapUv = clamp(vUv + off, 0.001, 0.999);
+            vec4 hSample = texture2D(tHalfAtmos, tapUv);
+            float tapZ = hasDepth > 0.5
+              ? linearizeDepth(texture2D(tDepth, tapUv).r, cameraNear, cameraFar)
+              : 10.0;
+            float w = hasDepth > 0.5 ? (1.0 / (0.04 + abs(centerZ - tapZ))) : 1.0;
+            accum += hSample * w;
+            wSum += w;
           }
         }
-      }
 
-      // 2. Depth-Occluded 12-Tap Volumetric God Rays (shafts originate strictly from sky pixels)
-      if (raysEnabled > 0.5 && sunVisibility > 0.001) {
-        const int NUM_SAMPLES = 12;
-        vec2 deltaTextCoord = (vUv - sunScreenPos) * (1.0 / float(NUM_SAMPLES)) * density;
-        vec2 textCoord = vUv - deltaTextCoord * noise;
-        float illuminationDecay = pow(decay, noise);
-        vec3 rayAccum = vec3(0.0);
-
-        for (int i = 0; i < NUM_SAMPLES; i++) {
-          textCoord -= deltaTextCoord;
-          vec2 clampedUv = clamp(textCoord, 0.0, 1.0);
-          vec3 sampleCol = texture2D(tDiffuse, clampedUv).rgb;
-          float luma = dot(sampleCol, vec3(0.2126, 0.7152, 0.0722));
-
-          float shaftMask;
-          if (hasDepth > 0.5) {
-            float sampleDepth = texture2D(tDepth, clampedUv).r;
-            float skyOccluded = smoothstep(0.9975, 0.9993, sampleDepth);
-            shaftMask = skyOccluded * smoothstep(0.32, 0.95, luma);
-          } else {
-            shaftMask = smoothstep(0.62, 1.15, luma);
-          }
-
-          rayAccum += sampleCol * shaftMask * illuminationDecay * weight;
-          illuminationDecay *= decay;
+        vec4 atmos = accum / max(wSum, 0.0001);
+        if (wantAo) {
+          outRgb *= clamp(atmos.r, 0.45, 1.0);
         }
-
-        vec3 finalRays = rayAccum * sunColor * exposure * sunVisibility * godRaysMult * 1.60;
-        outRgb += finalRays;
+        if (wantRays) {
+          outRgb += max(atmos.gba, vec3(0.0));
+        }
       }
 
       gl_FragColor = vec4(outRgb, baseColor.a);
@@ -143,10 +602,81 @@ const AtmosphereDepthShader = {
 };
 
 class AtmosphereDepthPass extends ShaderPass {
+  public primaryDepthTexture: THREE.DepthTexture | null = null;
+  private projMatrix: THREE.Matrix4 = new THREE.Matrix4();
+  private invProjMatrix: THREE.Matrix4 = new THREE.Matrix4();
+  private sunDirView: THREE.Vector3 = new THREE.Vector3(0.4, 0.8, -0.3);
+  private sunEl: number = 0.6;
+  private halfResTargetA: THREE.WebGLRenderTarget | null = null;
+  private halfResTargetB: THREE.WebGLRenderTarget | null = null;
+  private halfAtmosMat: THREE.ShaderMaterial;
+  private blurMat: THREE.ShaderMaterial;
+  private halfQuad: THREE.Mesh<THREE.PlaneGeometry, THREE.ShaderMaterial>;
+  private halfScene: THREE.Scene;
+  private halfCam: THREE.OrthographicCamera;
+
   constructor() {
     super(AtmosphereDepthShader);
     this.material.depthTest = false;
     this.material.depthWrite = false;
+
+    this.halfAtmosMat = new THREE.ShaderMaterial({
+      uniforms: THREE.UniformsUtils.clone(HalfResAtmosShader.uniforms),
+      vertexShader: HalfResAtmosShader.vertexShader,
+      fragmentShader: HalfResAtmosShader.fragmentShader,
+      depthTest: false,
+      depthWrite: false
+    });
+    this.blurMat = new THREE.ShaderMaterial({
+      uniforms: THREE.UniformsUtils.clone(BilateralBlurShader.uniforms),
+      vertexShader: BilateralBlurShader.vertexShader,
+      fragmentShader: BilateralBlurShader.fragmentShader,
+      depthTest: false,
+      depthWrite: false
+    });
+
+    this.halfQuad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), this.halfAtmosMat);
+    this.halfQuad.frustumCulled = false;
+    this.halfScene = new THREE.Scene();
+    this.halfScene.add(this.halfQuad);
+    this.halfCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+  }
+
+  public setInvProjectionMatrix(m: THREE.Matrix4) {
+    this.invProjMatrix.copy(m);
+  }
+
+  public setProjectionMatrix(m: THREE.Matrix4) {
+    this.projMatrix.copy(m);
+  }
+
+  public setSunView(dirView: THREE.Vector3, sunElevation: number) {
+    this.sunDirView.copy(dirView);
+    this.sunEl = sunElevation;
+  }
+
+  private ensureHalfResTargets(halfW: number, halfH: number, isWebGL2: boolean) {
+    const texType = isWebGL2 ? THREE.HalfFloatType : THREE.UnsignedByteType;
+    if (
+      !this.halfResTargetA ||
+      this.halfResTargetA.width !== halfW ||
+      this.halfResTargetA.height !== halfH
+    ) {
+      this.halfResTargetA?.dispose();
+      this.halfResTargetB?.dispose();
+      const opts: THREE.RenderTargetOptions = {
+        type: texType,
+        minFilter: THREE.LinearFilter,
+        magFilter: THREE.LinearFilter,
+        format: THREE.RGBAFormat,
+        depthBuffer: false,
+        stencilBuffer: false
+      };
+      this.halfResTargetA = new THREE.WebGLRenderTarget(halfW, halfH, opts);
+      this.halfResTargetA.texture.name = 'Atmosphere.HalfA';
+      this.halfResTargetB = new THREE.WebGLRenderTarget(halfW, halfH, opts);
+      this.halfResTargetB.texture.name = 'Atmosphere.HalfB';
+    }
   }
 
   public override render(
@@ -156,14 +686,95 @@ class AtmosphereDepthPass extends ShaderPass {
     deltaTime: number,
     maskActive: boolean
   ) {
-    const depthTex = readBuffer?.depthTexture ?? null;
+    const depthTex = this.primaryDepthTexture ?? readBuffer?.depthTexture ?? null;
     this.uniforms.tDepth.value = depthTex;
     this.uniforms.hasDepth.value = depthTex ? 1.0 : 0.0;
+
+    const res: THREE.Vector2 = this.uniforms.resolution.value;
+    const effW = Math.max(1, Math.round(res.x));
+    const effH = Math.max(1, Math.round(res.y));
+    const halfW = Math.max(1, Math.round(effW / 2));
+    const halfH = Math.max(1, Math.round(effH / 2));
+    this.uniforms.halfResolution.value.set(halfW, halfH);
+
+    const ssaoStr = this.uniforms.ssaoStrength.value;
+    const raysOn =
+      this.uniforms.raysEnabled.value > 0.5 &&
+      (this.uniforms.sunVisibility.value > 0.001 || this.uniforms.moonVisibility.value > 0.001);
+
+    if ((depthTex && ssaoStr > 0.01) || raysOn) {
+      const isWebGL2 = renderer.capabilities?.isWebGL2 ?? true;
+      this.ensureHalfResTargets(halfW, halfH, isWebGL2);
+
+      const prevTarget = renderer.getRenderTarget();
+
+      // 1. Half-res Horizon GTAO + Micro Contact Shadows + Sun/Moon Volumetric Shafts -> halfResTargetA
+      const ha = this.halfAtmosMat.uniforms;
+      ha.tDiffuse.value = readBuffer.texture;
+      ha.tDepth.value = depthTex;
+      ha.hasDepth.value = depthTex ? 1.0 : 0.0;
+      ha.resolution.value.set(effW, effH);
+      ha.cameraNear.value = this.uniforms.cameraNear.value;
+      ha.cameraFar.value = this.uniforms.cameraFar.value;
+      ha.uProjectionMatrix.value.copy(this.projMatrix);
+      ha.uInvProjectionMatrix.value.copy(this.invProjMatrix);
+      ha.uSunDirView.value.copy(this.sunDirView);
+      ha.uSunEl.value = this.sunEl;
+      ha.ssaoStrength.value = ssaoStr;
+      ha.raysEnabled.value = this.uniforms.raysEnabled.value;
+      ha.sunScreenPos.value.copy(this.uniforms.sunScreenPos.value);
+      ha.sunColor.value.copy(this.uniforms.sunColor.value);
+      ha.sunVisibility.value = this.uniforms.sunVisibility.value;
+      ha.moonScreenPos.value.copy(this.uniforms.moonScreenPos.value);
+      ha.moonColor.value.copy(this.uniforms.moonColor.value);
+      ha.moonVisibility.value = this.uniforms.moonVisibility.value;
+      ha.godRaysMult.value = this.uniforms.godRaysMult.value;
+      ha.density.value = this.uniforms.density.value;
+      ha.weight.value = this.uniforms.weight.value;
+      ha.decay.value = this.uniforms.decay.value;
+      ha.exposure.value = this.uniforms.exposure.value;
+
+      this.halfQuad.material = this.halfAtmosMat;
+      renderer.setRenderTarget(this.halfResTargetA);
+      renderer.render(this.halfScene, this.halfCam);
+
+      // 2. Separable Depth-Aware Bilateral Blur Horizontal (A -> B)
+      const bl = this.blurMat.uniforms;
+      bl.tHalfTex.value = this.halfResTargetA!.texture;
+      bl.tDepth.value = depthTex;
+      bl.hasDepth.value = depthTex ? 1.0 : 0.0;
+      bl.cameraNear.value = this.uniforms.cameraNear.value;
+      bl.cameraFar.value = this.uniforms.cameraFar.value;
+      bl.uDirection.value.set(1.0 / halfW, 0.0);
+
+      this.halfQuad.material = this.blurMat;
+      renderer.setRenderTarget(this.halfResTargetB);
+      renderer.render(this.halfScene, this.halfCam);
+
+      // 3. Separable Depth-Aware Bilateral Blur Vertical (B -> A)
+      bl.tHalfTex.value = this.halfResTargetB!.texture;
+      bl.uDirection.value.set(0.0, 1.0 / halfH);
+      renderer.setRenderTarget(this.halfResTargetA);
+      renderer.render(this.halfScene, this.halfCam);
+
+      renderer.setRenderTarget(prevTarget);
+      this.uniforms.tHalfAtmos.value = this.halfResTargetA!.texture;
+    }
+
     super.render(renderer, writeBuffer, readBuffer, deltaTime, maskActive);
+  }
+
+  public override dispose() {
+    this.halfResTargetA?.dispose();
+    this.halfResTargetB?.dispose();
+    this.halfAtmosMat.dispose();
+    this.blurMat.dispose();
+    this.halfQuad.geometry.dispose();
+    super.dispose();
   }
 }
 
-// Cinematic RTX Grading, 5-Tap CAS-Lite Sharpening, Shadow-Safe ACES Filmic & Underwater Caustics
+// Cinematic ACES Filmic Grading & Output Encoding (outputs display sRGB in RGB and luma in A)
 const RTXGradingShader = {
   uniforms: {
     tDiffuse: { value: null },
@@ -187,7 +798,6 @@ const RTXGradingShader = {
   `,
   fragmentShader: /* glsl */ `
     uniform sampler2D tDiffuse;
-    uniform vec2 resolution;
     uniform float time;
     uniform float vignetteStrength;
     uniform float saturation;
@@ -195,11 +805,9 @@ const RTXGradingShader = {
     uniform float exposure;
     uniform float warmth;
     uniform float shadowCoolness;
-    uniform float sharpenStrength;
     uniform float isUnderwater;
     varying vec2 vUv;
 
-    // Three.js / Narkowicz RRT+ODT ACES Filmic tonemapping curve
     vec3 ACESFilmic(vec3 color) {
       const mat3 ACESInputMat = mat3(
         vec3(0.59719, 0.07600, 0.02840),
@@ -254,39 +862,9 @@ const RTXGradingShader = {
       return smoothstep(0.18, 0.0, edge);
     }
 
-    vec3 sampleCasSharpened(sampler2D tex, vec2 uv, vec2 res, float strength) {
-      vec4 centerSample = texture2D(tex, uv);
-      vec3 c = centerSample.rgb;
-      if (strength <= 0.01) return c;
-
-      vec2 texel = 1.0 / max(res, vec2(1.0));
-      vec3 n = texture2D(tex, clamp(uv + vec2(0.0, texel.y), 0.001, 0.999)).rgb;
-      vec3 s = texture2D(tex, clamp(uv - vec2(0.0, texel.y), 0.001, 0.999)).rgb;
-      vec3 e = texture2D(tex, clamp(uv + vec2(texel.x, 0.0), 0.001, 0.999)).rgb;
-      vec3 w = texture2D(tex, clamp(uv - vec2(texel.x, 0.0), 0.001, 0.999)).rgb;
-
-      float lc = dot(c, vec3(0.299, 0.587, 0.114));
-      float ln = dot(n, vec3(0.299, 0.587, 0.114));
-      float ls = dot(s, vec3(0.299, 0.587, 0.114));
-      float le = dot(e, vec3(0.299, 0.587, 0.114));
-      float lw = dot(w, vec3(0.299, 0.587, 0.114));
-
-      float mnL = min(lc, min(min(ln, ls), min(le, lw)));
-      float mxL = max(lc, max(max(ln, ls), max(le, lw)));
-      float softRange = max(mxL - mnL, 0.0001);
-      float amp = clamp(min(mnL, max(1.0 - mxL, 0.0)) / max(mxL, 0.02), 0.0, 1.0);
-      // Suppress sharpening on already high-contrast silhouettes to prevent aliasing halo
-      float edgeMask = 1.0 - smoothstep(0.35, 0.85, softRange);
-      float wTap = -0.14 * strength * sqrt(amp) * edgeMask;
-
-      vec3 sharp = (c + (n + s + e + w) * wTap) / (1.0 + 4.0 * wTap);
-      return clamp(sharp, min(c, min(min(n, s), min(e, w))) * 0.92, max(c, max(max(n, s), max(e, w))) * 1.08);
-    }
-
     void main() {
       vec2 uv = vUv;
       vec3 rgb;
-      float alpha = 1.0;
 
       // Underwater wave refraction + subtle chromatic edge dispersion
       if (isUnderwater > 0.5) {
@@ -299,14 +877,11 @@ const RTXGradingShader = {
         vec2 chromaShift = radial * (0.0028 + edgeDist * 0.012);
 
         float r = texture2D(tDiffuse, clamp(refractedUv + chromaShift, 0.001, 0.999)).r;
-        vec4 gSample = texture2D(tDiffuse, refractedUv);
+        float g = texture2D(tDiffuse, refractedUv).g;
         float b = texture2D(tDiffuse, clamp(refractedUv - chromaShift, 0.001, 0.999)).b;
-        rgb = vec3(r, gSample.g, b);
-        alpha = gSample.a;
+        rgb = vec3(r, g, b);
       } else {
-        vec4 tex = texture2D(tDiffuse, uv);
-        rgb = sampleCasSharpened(tDiffuse, uv, resolution, sharpenStrength);
-        alpha = tex.a;
+        rgb = texture2D(tDiffuse, uv).rgb;
       }
 
       // Single-stage HDR exposure & ACES Filmic tonemapping (linear HDR -> display [0,1])
@@ -343,32 +918,190 @@ const RTXGradingShader = {
         rgb += vec3(0.24, 0.70, 0.98) * submergedCaustics * (0.055 * dappleMask);
       }
 
-      // Encode linear output to sRGB once at final output
-      rgb = linearToSrgb(clamp(rgb, 0.0, 1.0));
-      gl_FragColor = vec4(rgb, alpha);
+      // Encode linear output to sRGB once & pack perceptual luma into alpha for FXAA 3.11
+      vec3 srgb = linearToSrgb(clamp(rgb, 0.0, 1.0));
+      float fxaaLuma = dot(srgb, vec3(0.299, 0.587, 0.114));
+      gl_FragColor = vec4(srgb, fxaaLuma);
+    }
+  `
+};
+
+// Post-Tonemap FXAA 3.11 Quality + Post-AA 5-Tap Contrast-Adaptive Sharpening (CAS)
+const FXAACasShader = {
+  uniforms: {
+    tDiffuse: { value: null },
+    resolution: { value: new THREE.Vector2(1280, 720) },
+    sharpenStrength: { value: 0.28 },
+    fxaaEnabled: { value: 1.0 }
+  },
+  vertexShader: /* glsl */ `
+    varying vec2 vUv;
+    void main() {
+      vUv = uv;
+      gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+    }
+  `,
+  fragmentShader: /* glsl */ `
+    uniform sampler2D tDiffuse;
+    uniform vec2 resolution;
+    uniform float sharpenStrength;
+    uniform float fxaaEnabled;
+    varying vec2 vUv;
+
+    vec3 applyPostCas(vec3 c, vec3 n, vec3 s, vec3 e, vec3 w, float strength) {
+      if (strength <= 0.01) return c;
+      float lc = dot(c, vec3(0.299, 0.587, 0.114));
+      float ln = dot(n, vec3(0.299, 0.587, 0.114));
+      float ls = dot(s, vec3(0.299, 0.587, 0.114));
+      float le = dot(e, vec3(0.299, 0.587, 0.114));
+      float lw = dot(w, vec3(0.299, 0.587, 0.114));
+
+      float mnL = min(lc, min(min(ln, ls), min(le, lw)));
+      float mxL = max(lc, max(max(ln, ls), max(le, lw)));
+      float softRange = max(mxL - mnL, 0.0001);
+      float amp = clamp(min(mnL, max(1.0 - mxL, 0.0)) / max(mxL, 0.02), 0.0, 1.0);
+      float edgeMask = 1.0 - smoothstep(0.32, 0.82, softRange);
+      float wTap = -0.10 * strength * sqrt(amp) * edgeMask;
+
+      vec3 sharp = (c + (n + s + e + w) * wTap) / (1.0 + 4.0 * wTap);
+      return clamp(sharp, min(c, min(min(n, s), min(e, w))) * 0.94, max(c, max(max(n, s), max(e, w))) * 1.06);
+    }
+
+    void main() {
+      vec2 rcpFrame = 1.0 / max(resolution, vec2(1.0));
+      vec4 rgbyM = texture2D(tDiffuse, vUv);
+      vec4 rgbyN = texture2D(tDiffuse, clamp(vUv + vec2(0.0, rcpFrame.y), 0.0005, 0.9995));
+      vec4 rgbyS = texture2D(tDiffuse, clamp(vUv - vec2(0.0, rcpFrame.y), 0.0005, 0.9995));
+      vec4 rgbyE = texture2D(tDiffuse, clamp(vUv + vec2(rcpFrame.x, 0.0), 0.0005, 0.9995));
+      vec4 rgbyW = texture2D(tDiffuse, clamp(vUv - vec2(rcpFrame.x, 0.0), 0.0005, 0.9995));
+
+      vec3 aaColor = rgbyM.rgb;
+      if (fxaaEnabled > 0.5) {
+        float lumaM = rgbyM.a;
+        float lumaN = rgbyN.a;
+        float lumaS = rgbyS.a;
+        float lumaE = rgbyE.a;
+        float lumaW = rgbyW.a;
+
+        float lumaMin = min(lumaM, min(min(lumaN, lumaS), min(lumaE, lumaW)));
+        float lumaMax = max(lumaM, max(max(lumaN, lumaS), max(lumaE, lumaW)));
+        float range = lumaMax - lumaMin;
+
+        if (range >= max(0.0312, lumaMax * 0.125)) {
+          float lumaNW = texture2D(tDiffuse, clamp(vUv + vec2(-rcpFrame.x, rcpFrame.y), 0.0005, 0.9995)).a;
+          float lumaNE = texture2D(tDiffuse, clamp(vUv + vec2(rcpFrame.x, rcpFrame.y), 0.0005, 0.9995)).a;
+          float lumaSW = texture2D(tDiffuse, clamp(vUv + vec2(-rcpFrame.x, -rcpFrame.y), 0.0005, 0.9995)).a;
+          float lumaSE = texture2D(tDiffuse, clamp(vUv + vec2(rcpFrame.x, -rcpFrame.y), 0.0005, 0.9995)).a;
+
+          float lumaNS = lumaN + lumaS;
+          float lumaWE = lumaW + lumaE;
+          float subpixAvg = (2.0 * (lumaNS + lumaWE) + (lumaNW + lumaNE + lumaSW + lumaSE)) * (1.0 / 12.0);
+          float subpixL = clamp(abs(subpixAvg - lumaM) / range, 0.0, 1.0);
+          float subpixBlend = pow(smoothstep(0.0, 1.0, subpixL), 2.0) * 0.72;
+
+          float edgeHorz =
+            abs(-2.0 * lumaW + lumaNW + lumaSW) +
+            abs(-2.0 * lumaM + lumaN + lumaS) * 2.0 +
+            abs(-2.0 * lumaE + lumaNE + lumaSE);
+          float edgeVert =
+            abs(-2.0 * lumaS + lumaSW + lumaSE) +
+            abs(-2.0 * lumaM + lumaW + lumaE) * 2.0 +
+            abs(-2.0 * lumaN + lumaNW + lumaNE);
+          bool isHorz = edgeHorz >= edgeVert;
+
+          float luma1 = isHorz ? lumaS : lumaW;
+          float luma2 = isHorz ? lumaN : lumaE;
+          float grad1 = abs(luma1 - lumaM);
+          float grad2 = abs(luma2 - lumaM);
+          bool is1Steeper = grad1 >= grad2;
+          float gradScaled = 0.25 * max(grad1, grad2);
+
+          float stepLen = isHorz ? rcpFrame.y : rcpFrame.x;
+          float lumaLocalAvg = is1Steeper ? 0.5 * (luma1 + lumaM) : 0.5 * (luma2 + lumaM);
+          if (is1Steeper) stepLen = -stepLen;
+
+          vec2 currentUv = vUv;
+          if (isHorz) currentUv.y += stepLen * 0.5;
+          else currentUv.x += stepLen * 0.5;
+
+          vec2 offset = isHorz ? vec2(rcpFrame.x, 0.0) : vec2(0.0, rcpFrame.y);
+          vec2 uv1 = currentUv - offset;
+          vec2 uv2 = currentUv + offset;
+          float lumaEnd1 = 0.0;
+          float lumaEnd2 = 0.0;
+          bool reached1 = false;
+          bool reached2 = false;
+
+          for (int i = 0; i < 4; i++) {
+            float mul = (i == 0) ? 1.0 : (i == 1) ? 1.5 : (i == 2) ? 2.0 : 4.0;
+            if (!reached1) {
+              lumaEnd1 = texture2D(tDiffuse, clamp(uv1, 0.0005, 0.9995)).a - lumaLocalAvg;
+              reached1 = abs(lumaEnd1) >= gradScaled;
+              if (!reached1) uv1 -= offset * mul;
+            }
+            if (!reached2) {
+              lumaEnd2 = texture2D(tDiffuse, clamp(uv2, 0.0005, 0.9995)).a - lumaLocalAvg;
+              reached2 = abs(lumaEnd2) >= gradScaled;
+              if (!reached2) uv2 += offset * mul;
+            }
+            if (reached1 && reached2) break;
+          }
+
+          float dist1 = isHorz ? (vUv.x - uv1.x) : (vUv.y - uv1.y);
+          float dist2 = isHorz ? (uv2.x - vUv.x) : (uv2.y - vUv.y);
+          bool isDir1 = dist1 < dist2;
+          float distMin = min(dist1, dist2);
+          float edgeSpan = max(dist1 + dist2, 0.0001);
+          bool isLumaCenterSmaller = lumaM < lumaLocalAvg;
+          bool goodSpan = ((isDir1 ? lumaEnd1 : lumaEnd2) < 0.0) != isLumaCenterSmaller;
+          float edgeOffset = goodSpan ? (0.5 - distMin / edgeSpan) : 0.0;
+          float finalOffset = max(edgeOffset, subpixBlend);
+
+          vec2 finalUv = vUv;
+          if (isHorz) finalUv.y += finalOffset * stepLen;
+          else finalUv.x += finalOffset * stepLen;
+          aaColor = texture2D(tDiffuse, clamp(finalUv, 0.0005, 0.9995)).rgb;
+        }
+      }
+
+      vec3 sharpened = applyPostCas(aaColor, rgbyN.rgb, rgbyS.rgb, rgbyE.rgb, rgbyW.rgb, sharpenStrength);
+      gl_FragColor = vec4(clamp(sharpened, 0.0, 1.0), 1.0);
     }
   `
 };
 
 export class RTXPipeline {
   public composer: EffectComposer | null = null;
-  public renderPass: RenderPass | null = null;
+  public renderPass: SplitSceneRenderPass | null = null;
   public atmospherePass: AtmosphereDepthPass | null = null;
   public bloomPass: UnrealBloomPass | null = null;
   public godRaysPass: ShaderPass | null = null;
   public gradingPass: ShaderPass | null = null;
+  public aaPass: ShaderPass | null = null;
+  private _onOpaqueSnapshot?: (info: OpaqueSnapshotInfo) => void;
+  public get onOpaqueSnapshot(): ((info: OpaqueSnapshotInfo) => void) | undefined {
+    return this._onOpaqueSnapshot;
+  }
+  public set onOpaqueSnapshot(cb: ((info: OpaqueSnapshotInfo) => void) | undefined) {
+    this._onOpaqueSnapshot = cb;
+    if (this.renderPass) {
+      this.renderPass.onSnapshot = cb;
+    }
+  }
 
   public isEnabled: boolean = false;
   public godRaysEnabled: boolean = false;
   public bloomEnabled: boolean = false;
   public currentPreset: GraphicsPreset = 'medium';
   public currentVariant: GraphicsVariant = 'photoreal';
+  public surfaceWetness: number = 0.0;
 
   private scene: THREE.Scene;
   private camera: THREE.PerspectiveCamera;
   private renderer: THREE.WebGLRenderer;
   private hdrRenderTarget: THREE.WebGLRenderTarget | null = null;
   private tempVec: THREE.Vector3 = new THREE.Vector3();
+  private tempMoonPos: THREE.Vector3 = new THREE.Vector3();
   private sizeScratch: THREE.Vector2 = new THREE.Vector2();
   private savedToneMapping: THREE.ToneMapping;
   private savedExposure: number;
@@ -394,6 +1127,8 @@ export class RTXPipeline {
     this.renderer = renderer;
     this.scene = scene;
     this.camera = camera;
+    this.camera.layers?.enable?.(0);
+    this.camera.layers?.enable?.(1);
     this.savedToneMapping = renderer.toneMapping === THREE.NoToneMapping
       ? THREE.ACESFilmicToneMapping
       : renderer.toneMapping;
@@ -421,24 +1156,28 @@ export class RTXPipeline {
     const isWebGL2 = this.renderer.capabilities?.isWebGL2 ?? true;
     if (!isWebGL2 || typeof THREE.DepthTexture !== 'function') return;
 
-    const seenSources = new Set<any>();
-    for (const rt of [this.composer.renderTarget1, this.composer.renderTarget2]) {
-      if (!rt) continue;
+    const rt1 = this.composer.renderTarget1;
+    const rt2 = this.composer.renderTarget2;
+    if (rt2?.depthTexture) {
+      rt2.depthTexture.dispose();
+      (rt2 as { depthTexture: THREE.DepthTexture | null }).depthTexture = null;
+      rt2.dispose();
+    }
+    if (rt1) {
       const needsFresh =
-        !rt.depthTexture ||
-        seenSources.has(rt.depthTexture.source) ||
-        rt.depthTexture.image?.width !== effW ||
-        rt.depthTexture.image?.height !== effH;
+        !rt1.depthTexture ||
+        rt1.depthTexture.image?.width !== effW ||
+        rt1.depthTexture.image?.height !== effH;
       if (needsFresh) {
-        rt.depthTexture?.dispose();
+        rt1.depthTexture?.dispose();
         const depthTex = new THREE.DepthTexture(effW, effH, THREE.UnsignedIntType);
         depthTex.minFilter = THREE.NearestFilter;
         depthTex.magFilter = THREE.NearestFilter;
-        rt.depthTexture = depthTex;
-        rt.dispose();
+        rt1.depthTexture = depthTex;
+        rt1.dispose();
       }
-      if (rt.depthTexture?.source) {
-        seenSources.add(rt.depthTexture.source);
+      if (this.atmospherePass) {
+        this.atmospherePass.primaryDepthTexture = rt1.depthTexture;
       }
     }
   }
@@ -457,23 +1196,30 @@ export class RTXPipeline {
     this.gradingVignette = pCfg.vignetteStrength * vCfg.vignetteMult;
     this.gradingWarmth = vCfg.warmth;
     this.gradingShadowCoolness = vCfg.shadowCoolness;
-    this.gradingSharpen = pCfg.sharpenStrength * vCfg.sharpenMult;
+    this.gradingSharpen = Math.min(0.65, pCfg.sharpenStrength * vCfg.sharpenMult);
     this.effectiveSsao = pCfg.ssaoStrength * vCfg.ssaoMult;
     this.godRaysMult = vCfg.godRaysMult;
   }
 
   private applyUniforms() {
+    if (this.renderPass) {
+      this.renderPass.ssrActive = GRAPHICS_PRESET_CONFIGS[this.currentPreset].ssrEnabled;
+      this.renderPass.onSnapshot = this.onOpaqueSnapshot;
+    }
     if (this.bloomPass) {
       this.bloomPass.strength = this.bloomStrength;
       this.bloomPass.radius = this.bloomRadius;
       this.bloomPass.threshold = this.bloomThreshold;
-      this.bloomPass.enabled = this.bloomEnabled && this.isEnabled;
+      this.bloomPass.enabled = this.isEnabled && this.bloomEnabled;
     }
     if (this.atmospherePass) {
       this.atmospherePass.uniforms.ssaoStrength.value = this.effectiveSsao;
+      this.atmospherePass.uniforms.raysEnabled.value = this.godRaysEnabled ? 1.0 : 0.0;
       this.atmospherePass.uniforms.godRaysMult.value = this.godRaysMult;
       this.atmospherePass.uniforms.cameraNear.value = this.camera.near;
       this.atmospherePass.uniforms.cameraFar.value = this.camera.far;
+      this.atmospherePass.setProjectionMatrix(this.camera.projectionMatrix);
+      this.atmospherePass.setInvProjectionMatrix(this.camera.projectionMatrixInverse);
       this.atmospherePass.enabled = this.isEnabled && (this.godRaysEnabled || this.effectiveSsao > 0.01);
     }
     if (this.gradingPass) {
@@ -484,6 +1230,10 @@ export class RTXPipeline {
       this.gradingPass.uniforms.warmth.value = this.gradingWarmth;
       this.gradingPass.uniforms.shadowCoolness.value = this.gradingShadowCoolness;
       this.gradingPass.uniforms.sharpenStrength.value = this.gradingSharpen;
+    }
+    if (this.aaPass) {
+      this.aaPass.uniforms.sharpenStrength.value = this.gradingSharpen;
+      this.aaPass.uniforms.fxaaEnabled.value = 1.0;
     }
     if (!this.isEnabled) {
       this.renderer.toneMappingExposure = this.gradingExposure;
@@ -512,15 +1262,17 @@ export class RTXPipeline {
     this.composer.setSize(width, height);
     this.syncComposerDepthTextures(effW, effH);
 
-    // 1. Scene render pass (captures linear HDR color + hardware depth)
-    this.renderPass = new RenderPass(this.scene, this.camera);
+    // 1. Split Opaque (Layer 0 -> snapshot) + Translucent (Layer 1) render pass
+    this.renderPass = new SplitSceneRenderPass(this.scene, this.camera, this.onOpaqueSnapshot);
     this.composer.addPass(this.renderPass);
 
-    // 2. Combined Depth-Aware Contact AO (SSAO) + Depth-Occluded Volumetric God Rays pass
+    // 2. Half-Res Bilateral GTAO + Depth-Occluded Sun/Moon Volumetric Shafts composite
     this.atmospherePass = new AtmosphereDepthPass();
     this.atmospherePass.uniforms.resolution.value.set(effW, effH);
+    this.atmospherePass.uniforms.halfResolution.value.set(Math.max(1, Math.round(effW / 2)), Math.max(1, Math.round(effH / 2)));
     this.atmospherePass.uniforms.cameraNear.value = this.camera.near;
     this.atmospherePass.uniforms.cameraFar.value = this.camera.far;
+    this.atmospherePass.setInvProjectionMatrix(this.camera.projectionMatrixInverse);
     this.godRaysPass = this.atmospherePass;
     this.composer.addPass(this.atmospherePass);
 
@@ -534,12 +1286,19 @@ export class RTXPipeline {
     this.bloomPass.enabled = this.bloomEnabled;
     this.composer.addPass(this.bloomPass);
 
-    // 4. Final 5-Tap CAS-Lite Sharpening + ACES Filmic Grading & Output pass (tonemap + sRGB once)
+    // 4. HDR ACES Filmic Grading & sRGB pass
     this.gradingPass = new ShaderPass(RTXGradingShader);
     this.gradingPass.material.depthTest = false;
     this.gradingPass.material.depthWrite = false;
     this.gradingPass.uniforms.resolution.value.set(effW, effH);
     this.composer.addPass(this.gradingPass);
+
+    // 5. Post-Tonemap FXAA 3.11 Quality + Post-AA 5-Tap CAS Sharpening
+    this.aaPass = new ShaderPass(FXAACasShader);
+    this.aaPass.material.depthTest = false;
+    this.aaPass.material.depthWrite = false;
+    this.aaPass.uniforms.resolution.value.set(effW, effH);
+    this.composer.addPass(this.aaPass);
 
     this.applyUniforms();
   }
@@ -571,12 +1330,16 @@ export class RTXPipeline {
     }
     if (this.atmospherePass) {
       this.atmospherePass.uniforms.resolution.value.set(effW, effH);
+      this.atmospherePass.uniforms.halfResolution.value.set(Math.max(1, Math.round(effW / 2)), Math.max(1, Math.round(effH / 2)));
     }
     if (this.bloomPass) {
       this.bloomPass.setSize(Math.max(1, Math.round(effW / 2)), Math.max(1, Math.round(effH / 2)));
     }
     if (this.gradingPass) {
       this.gradingPass.uniforms.resolution.value.set(effW, effH);
+    }
+    if (this.aaPass) {
+      this.aaPass.uniforms.resolution.value.set(effW, effH);
     }
     this.renderer.setSize(safeW, safeH, false);
     if (this.renderer.domElement) {
@@ -596,23 +1359,38 @@ export class RTXPipeline {
       return;
     }
 
+    this.atmospherePass.setProjectionMatrix(this.camera.projectionMatrix);
+    this.atmospherePass.setInvProjectionMatrix(this.camera.projectionMatrixInverse);
+    this.tempVec.copy(sunWorldPos).sub(this.camera.position).normalize().transformDirection(this.camera.matrixWorldInverse);
+    this.atmospherePass.setSunView(this.tempVec, sunElevation);
+
     this.tempVec.copy(sunWorldPos).project(this.camera);
 
     const inFront = this.tempVec.z < 1.0;
     const screenX = (this.tempVec.x + 1.0) / 2.0;
     const screenY = (this.tempVec.y + 1.0) / 2.0;
-
     const onScreen = inFront && screenX >= -0.25 && screenX <= 1.25 && screenY >= -0.25 && screenY <= 1.25;
-    const shouldRunRays = this.isEnabled && this.godRaysEnabled && onScreen && sunElevation > -0.02 && !isHeadUnderwater;
+
+    // Project antipodal moon world position relative to camera for night moonlight shafts
+    this.tempMoonPos.copy(this.camera.position).multiplyScalar(2.0).sub(sunWorldPos);
+    this.tempMoonPos.project(this.camera);
+    const moonInFront = this.tempMoonPos.z < 1.0;
+    const moonScreenX = (this.tempMoonPos.x + 1.0) / 2.0;
+    const moonScreenY = (this.tempMoonPos.y + 1.0) / 2.0;
+    const moonOnScreen =
+      moonInFront && moonScreenX >= -0.25 && moonScreenX <= 1.25 && moonScreenY >= -0.25 && moonScreenY <= 1.25;
+
+    const sunRaysActive = this.isEnabled && this.godRaysEnabled && onScreen && sunElevation > -0.02 && !isHeadUnderwater;
+    const moonRaysActive = this.isEnabled && this.godRaysEnabled && moonOnScreen && sunElevation < -0.02 && !isHeadUnderwater;
     const effectiveSsao = isHeadUnderwater ? 0.0 : this.effectiveSsao;
 
     this.atmospherePass.uniforms.cameraNear.value = this.camera.near;
     this.atmospherePass.uniforms.cameraFar.value = this.camera.far;
     this.atmospherePass.uniforms.ssaoStrength.value = effectiveSsao;
-    this.atmospherePass.uniforms.raysEnabled.value = shouldRunRays ? 1.0 : 0.0;
-    this.atmospherePass.enabled = this.isEnabled && (shouldRunRays || effectiveSsao > 0.01);
+    this.atmospherePass.uniforms.raysEnabled.value = (sunRaysActive || moonRaysActive) ? 1.0 : 0.0;
+    this.atmospherePass.enabled = this.isEnabled && (sunRaysActive || moonRaysActive || effectiveSsao > 0.01);
 
-    if (shouldRunRays) {
+    if (sunRaysActive) {
       const centerDist = Math.hypot(screenX - 0.5, screenY - 0.5);
       const rayFactor = Math.max(0, 1.0 - centerDist * 0.72);
       const elevFade = Math.min(1.0, Math.max(0.0, (sunElevation + 0.02) * 4.5));
@@ -628,6 +1406,17 @@ export class RTXPipeline {
       }
     } else {
       this.atmospherePass.uniforms.sunVisibility.value = 0.0;
+    }
+
+    if (moonRaysActive) {
+      const mDist = Math.hypot(moonScreenX - 0.5, moonScreenY - 0.5);
+      const mFactor = Math.max(0, 1.0 - mDist * 0.75);
+      const mElevFade = Math.min(1.0, Math.max(0.0, (-sunElevation - 0.02) * 4.0));
+      const weatherAtten = 0.40 + 0.60 * THREE.MathUtils.clamp(sunIntensity, 0.0, 1.0);
+      this.atmospherePass.uniforms.moonScreenPos.value.set(moonScreenX, moonScreenY);
+      this.atmospherePass.uniforms.moonVisibility.value = mFactor * mElevFade * weatherAtten * 0.62;
+    } else {
+      this.atmospherePass.uniforms.moonVisibility.value = 0.0;
     }
 
     this.gradingPass.uniforms.time.value = timeSeconds;
@@ -650,6 +1439,9 @@ export class RTXPipeline {
 
     if (!cfg.pipelineEnabled) {
       this.isEnabled = false;
+      this.camera.layers?.enable?.(0);
+      this.camera.layers?.enable?.(1);
+      if (this.renderPass) this.renderPass.ssrActive = cfg.ssrEnabled;
       if (this.bloomPass) this.bloomPass.enabled = false;
       if (this.atmospherePass) this.atmospherePass.enabled = false;
       const directToneMapping =
@@ -708,12 +1500,23 @@ export class RTXPipeline {
   public render(dt: number) {
     if (this.isEnabled) {
       this.ensureInitialized();
+      if (this.renderPass) {
+        this.renderPass.surfaceWetness = this.surfaceWetness;
+        this.renderPass.ssrActive = GRAPHICS_PRESET_CONFIGS[this.currentPreset].ssrEnabled;
+        this.renderPass.onSnapshot = this.onOpaqueSnapshot;
+      }
       if (this.renderer.toneMapping !== THREE.NoToneMapping) {
         this.savedToneMapping = this.renderer.toneMapping;
         this.renderer.toneMapping = THREE.NoToneMapping;
       }
+      if (this.composer && this.composer.readBuffer !== this.composer.renderTarget1) {
+        this.composer.readBuffer = this.composer.renderTarget1;
+        this.composer.writeBuffer = this.composer.renderTarget2;
+      }
       this.composer!.render(dt);
     } else {
+      this.camera.layers?.enable?.(0);
+      this.camera.layers?.enable?.(1);
       if (this.renderer.toneMapping === THREE.NoToneMapping && this.savedToneMapping !== THREE.NoToneMapping) {
         this.renderer.toneMapping = this.savedToneMapping;
       }
@@ -727,9 +1530,11 @@ export class RTXPipeline {
     this.composer?.dispose();
     this.hdrRenderTarget?.depthTexture?.dispose();
     this.hdrRenderTarget?.dispose();
+    this.renderPass?.dispose?.();
     this.atmospherePass?.dispose();
     this.bloomPass?.dispose();
     this.gradingPass?.dispose();
+    this.aaPass?.dispose();
     this.composer = null;
     this.hdrRenderTarget = null;
     this.renderPass = null;
@@ -737,5 +1542,6 @@ export class RTXPipeline {
     this.godRaysPass = null;
     this.bloomPass = null;
     this.gradingPass = null;
+    this.aaPass = null;
   }
 }

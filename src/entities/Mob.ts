@@ -51,6 +51,7 @@ class MobResourceCacheImpl {
   private cachedTextures: Set<THREE.Texture> = new Set();
   private cachedGeometries: Set<THREE.BufferGeometry> = new Set();
   private cachedMaterials: Set<THREE.Material> = new Set();
+  public onMaterialCreated: ((mat: THREE.Material) => void) | null = null;
 
   public getOrCreate(
     speciesKey: string,
@@ -76,6 +77,7 @@ class MobResourceCacheImpl {
     }
     for (const mat of Object.values(entry.materials)) {
       this.cachedMaterials.add(mat);
+      this.onMaterialCreated?.(mat);
     }
 
     this.speciesCache.set(speciesKey, entry);
@@ -96,6 +98,12 @@ class MobResourceCacheImpl {
 
   public hasMaterial(mat: THREE.Material | null | undefined): boolean {
     return !!mat && this.cachedMaterials.has(mat);
+  }
+
+  public forEachMaterial(cb: (mat: THREE.Material) => void): void {
+    for (const mat of this.cachedMaterials) {
+      cb(mat);
+    }
   }
 
   public get size(): number {
@@ -1924,6 +1932,7 @@ export class Mob {
 
     // Warm Orange Flame Light
     const light = new THREE.PointLight(0xff9900, 2.0, 8);
+    light.layers.enable(1);
     this.headGroup.add(light);
 
     // 12 Orbiting Fire Rods in 3 Tiers

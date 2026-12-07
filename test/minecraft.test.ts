@@ -21,6 +21,7 @@ import {
   AdaptiveFpsGuardian,
   calculateRenderDimensions,
   detectRecommendedPreset,
+  GRAPHICS_PRESET_CONFIGS,
   GRAPHICS_PRESET_ORDER,
   GRAPHICS_VARIANT_CONFIGS,
   GRAPHICS_VARIANT_ORDER,
@@ -2103,8 +2104,8 @@ test('AmbientSoundscapes: validates biome ambient soundscape methods on SoundMan
   });
 });
 
-import { computeChunkLighting } from '../src/world/VoxelLighting.ts';
-import { meshChunkData } from '../src/world/ChunkMesher.ts';
+import { computeChunkLighting, getBlockLightRGB } from '../src/world/VoxelLighting.ts';
+import { meshChunkData, extractNeighborBoundarySlabs } from '../src/world/ChunkMesher.ts';
 import { rleEncode, rleDecode, WorldStorage } from '../src/persistence/WorldStorage.ts';
 import { EnchantingManager } from '../src/gameplay/EnchantingManager.ts';
 import { RedstoneManager } from '../src/gameplay/RedstoneManager.ts';
@@ -3030,8 +3031,17 @@ test('AdaptiveFpsGuardian: steps down cleanly on sustained low FPS and respects 
   }
   assert.ok(reduced !== null && reduced < 1.0 && reduced >= AdaptiveFpsGuardian.MIN_SCALE);
 
-  // High preset disables AdaptiveFpsGuardian
+  // High & Ultra keep AdaptiveFpsGuardian active down to HIGH_TIER_MIN_SCALE (0.75); Cinematic disables it
   guardian.configure('ultra', 1.0);
+  assert.equal(guardian.isActive(), true);
+  let ultraFloor: number | null = null;
+  for (let i = 0; i < 200; i++) {
+    const res = guardian.recordFrame(0.04);
+    if (res !== null) ultraFloor = res;
+  }
+  assert.ok(ultraFloor !== null && ultraFloor >= AdaptiveFpsGuardian.HIGH_TIER_MIN_SCALE);
+
+  guardian.configure('cinematic', 1.0);
   assert.equal(guardian.isActive(), false);
 
   // Manual override pauses scaling on medium
@@ -4410,3 +4420,575 @@ test('Simplified Menus: index.html consolidates How-To-Play into Controls & remo
   assert.ok(!html.includes('id="save-progress-btn"'), 'Redundant #save-progress-btn should be removed since Save & Quit and autosave handle persistence');
   assert.ok(html.includes('id="quick-play-btn"') && html.includes('id="singleplayer-btn"') && html.includes('id="title-options-btn"') && html.includes('id="title-controls-btn"') && html.includes('id="play-v1-btn"'));
 });
+
+// 109. M1 Foundation: Single-Pass Linear Fog, Medium PBR + Anisotropy, No Duplicate MoonLight/HandLight
+test('M1 Efficiency & Correctness: medium enables normal+roughness PBR and anisotropy while eliminating duplicate lights', () => {
+  const scene = new THREE.Scene();
+  const atlas = new TextureAtlas();
+  const world = new World(scene, atlas, 2026, 'default');
+  try {
+    assert.equal(world.terrainMaterial.alphaTest, 0, 'Opaque terrainMaterial must keep alphaTest=0 for hardware Early-Z');
+
+    world.setMaxAnisotropy(8);
+    world.setGraphicsPreset('medium');
+    assert.ok(world.terrainMaterial.normalMap !== null, 'Medium tier must enable normalMap');
+    assert.ok(world.terrainMaterial.roughnessMap !== null, 'Medium tier must enable roughnessMap');
+    assert.equal(world.terrainMaterial.metalnessMap, null, 'Medium tier must skip heavy metalnessMap');
+    assert.equal(atlas.texture.anisotropy, 4, 'Medium tier sets anisotropy=4 when hardware allows 8');
+
+    world.setGraphicsPreset('ultra');
+    assert.equal(atlas.texture.anisotropy, 8, 'Ultra tier sets anisotropy=8 when hardware allows 8');
+
+    const dayNight = new DayNightCycle(scene);
+    const dirLights = scene.children.filter((c): c is THREE.DirectionalLight => c instanceof THREE.DirectionalLight);
+    assert.equal(dirLights.length, 1, 'DayNightCycle must use a single DirectionalLight (no duplicate moonLight)');
+    dayNight.setTime(18000);
+    dayNight.update(0.016, new THREE.Vector3(0, 70, 0));
+    assert.equal(dayNight.moonMesh.visible, true, 'Fallback billboard moonMesh renders in headless mode when skyDome is null');
+    assert.ok(dirLights[0].intensity > 0.35, 'Single DirectionalLight provides balanced night moonlight');
+    const skyDome = new SkyDome(720);
+    dayNight.skyDome = skyDome;
+    scene.add(skyDome.mesh);
+    dayNight.update(0.016, new THREE.Vector3(0, 70, 0));
+    assert.equal(dayNight.sunMesh.visible, false, 'Fallback billboard sunMesh stays hidden when GPU SkyDome is active');
+    assert.equal(dayNight.moonMesh.visible, false, 'Fallback billboard moonMesh stays hidden when GPU SkyDome is active');
+    assert.equal(dayNight.moonGlowMesh.visible, false, 'Fallback billboard moonGlowMesh stays hidden when GPU SkyDome is active');
+    assert.equal(skyDome.uniforms.uMoonPhase.value, dayNight.getMoonPhase());
+    skyDome.dispose();
+
+    const prevDoc = (globalThis as any).document;
+    const prevWin = (globalThis as any).window;
+    (globalThis as any).document = {
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      getElementById: () => null,
+      createElement: () => ({
+        width: 16,
+        height: 16,
+        getContext: () => ({
+          imageSmoothingEnabled: false,
+          fillStyle: '',
+          fillRect: () => {},
+          clearRect: () => {},
+          getImageData: () => ({ data: new Uint8ClampedArray(16 * 16 * 4) })
+        })
+      }),
+      pointerLockElement: null,
+      fullscreenElement: null
+    };
+    (globalThis as any).window = {
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      matchMedia: () => ({ matches: false })
+    };
+    try {
+      const camera = new THREE.PerspectiveCamera(75, 1.33, 0.1, 200);
+      const canvas = {
+        width: 1280,
+        height: 720,
+        focus: () => {},
+        addEventListener: () => {},
+        removeEventListener: () => {}
+      } as unknown as HTMLCanvasElement;
+      const controls = new Controls(canvas);
+      const player = new Player(camera, controls, world, new SoundManager(), atlas);
+      player.setWorldManagedHeldLight(true);
+      player.setDynamicTorchEnabled(true);
+      player.setHeldItem(Block.TORCH);
+      assert.equal(player.handContainer.children.includes(player.handTorchLight), false, 'World-managed held light must detach handTorchLight from handContainer');
+      assert.equal(player.handTorchLight.visible, true);
+      assert.ok(player.handTorchLight.intensity > 0);
+    } finally {
+      (globalThis as any).document = prevDoc;
+      (globalThis as any).window = prevWin;
+    }
+  } finally {
+    world.dispose();
+  }
+});
+
+// 110. M2 Half-Res GTAO, 3D Volumetric Clouds, Polar Aurora & Post-Tonemap FXAA 3.11 + CAS
+test('M2 Pipeline & SkyDome: scales 3D cloud steps across tiers, activates polar aurora, and exposes half-res GTAO + FXAA/CAS passes', () => {
+  assert.equal(GRAPHICS_PRESET_CONFIGS.medium.cloudSteps, 2);
+  assert.equal(GRAPHICS_PRESET_CONFIGS.high.cloudSteps, 6);
+  assert.equal(GRAPHICS_PRESET_CONFIGS.ultra.cloudSteps, 8);
+  assert.equal(GRAPHICS_PRESET_CONFIGS.cinematic.cloudSteps, 10);
+
+  const skyDome = new SkyDome(720);
+  const fragSrc = skyDome.material.fragmentShader;
+  assert.ok(fragSrc.includes('uCloudSteps'), 'SkyDome shader must include uCloudSteps uniform');
+  assert.ok(fragSrc.includes('Beer-Powder') || fragSrc.includes('exp(-dens * 2.6)'), 'SkyDome clouds must use Beer-Powder volumetric lighting');
+  assert.ok(fragSrc.includes('aurCol * curtain'), 'SkyDome computeAurora must render live polar curtain gradients');
+
+  skyDome.update({
+    center: new THREE.Vector3(0, 70, 0),
+    sunDir: new THREE.Vector3(0, -1, 0),
+    sunColor: new THREE.Color(0x9ac4ff),
+    zenithColor: new THREE.Color(0x04091a),
+    horizonColor: new THREE.Color(0x0f1a34),
+    nightFactor: 1.0,
+    rainFactor: 0.0,
+    lightning: 0.0,
+    timeSeconds: 12.0,
+    dimension: 'overworld',
+    auroraStrength: 0.9,
+    realisticClouds: 1.0,
+    cloudSteps: 8
+  });
+  assert.equal(skyDome.uniforms.uCloudSteps.value, 8);
+  skyDome.dispose();
+
+  const dummyRenderer = {
+    capabilities: { isWebGL2: false, maxTextureSize: 8192 },
+    getPixelRatio: () => 1,
+    getSize: (out: THREE.Vector2) => out.set(1280, 720),
+    setSize: () => {},
+    toneMapping: THREE.ACESFilmicToneMapping,
+    toneMappingExposure: 1.0,
+    domElement: null
+  } as unknown as THREE.WebGLRenderer;
+
+  const scene = new THREE.Scene();
+  const cam = new THREE.PerspectiveCamera(75, 16 / 9, 0.1, 1000);
+  cam.position.set(0, 70, 0);
+  cam.lookAt(0, 75, -50);
+  cam.updateMatrixWorld();
+  cam.updateProjectionMatrix();
+
+  const pipe = new RTXPipeline(dummyRenderer, scene, cam);
+  pipe.setGraphicsPreset('ultra');
+  assert.ok(pipe.aaPass !== null, 'RTXPipeline must initialize post-tonemap FXAA + CAS aaPass');
+  assert.equal(pipe.aaPass!.uniforms.fxaaEnabled.value, 1.0);
+  assert.ok(pipe.aaPass!.uniforms.sharpenStrength.value > 0.2, 'aaPass must sync post-tonemap CAS sharpenStrength');
+  assert.ok(pipe.atmospherePass!.material.fragmentShader.includes('tHalfAtmos'), 'AtmosphereDepthPass must composite half-res bilateral GTAO/shafts');
+
+  // Verify night moonlight shafts update when sun is below horizon in view of moon
+  pipe.updateSun(new THREE.Vector3(0, -400, 350), -0.65, 25.0, false, 1.0);
+  assert.ok(pipe.atmospherePass!.uniforms.moonVisibility.value > 0.1, 'Night sun elevation with moon in view activates moonlight shafts');
+  assert.equal(pipe.atmospherePass!.uniforms.sunVisibility.value, 0.0);
+  pipe.dispose();
+});
+
+test('129. M3: Water meshes route to Layer 1 and World manages SSR/refraction opaque snapshots cleanly', () => {
+  assert.equal(GRAPHICS_PRESET_CONFIGS.potato.ssrEnabled, false);
+  assert.equal(GRAPHICS_PRESET_CONFIGS.low.ssrEnabled, false);
+  assert.equal(GRAPHICS_PRESET_CONFIGS.medium.ssrEnabled, false);
+  assert.equal(GRAPHICS_PRESET_CONFIGS.high.ssrEnabled, true);
+  assert.equal(GRAPHICS_PRESET_CONFIGS.high.ssrSteps, 6);
+  assert.equal(GRAPHICS_PRESET_CONFIGS.ultra.ssrSteps, 12);
+  assert.equal(GRAPHICS_PRESET_CONFIGS.cinematic.ssrSteps, 16);
+
+  const scene = new THREE.Scene();
+  const chunk = new Chunk(0, 0);
+  chunk.setBlock(4, 59, 4, Block.STONE);
+  chunk.setBlock(4, 60, 4, Block.WATER);
+  chunk.dirtySectionsMask = 0xffff;
+  const meshRes = meshChunkSections(0, 0, chunk.data, chunk.light, chunk.biomes);
+  const dummyMat = new THREE.MeshStandardMaterial();
+  chunk.applySectionMeshes(meshRes, dummyMat, dummyMat, dummyMat, scene);
+
+  const layer1 = new THREE.Layers();
+  layer1.set(1);
+  const waterSection = chunk.sectionWaterMeshes.find((m) => m !== null);
+  const solidSection = chunk.sectionSolidMeshes.find((m) => m !== null);
+  assert.ok(waterSection, 'Chunk must build water section mesh on Layer 1');
+  assert.equal(waterSection!.layers.test(layer1), true, 'Water mesh must exclusively occupy Layer 1 for split snapshot pass');
+  if (solidSection) {
+    assert.equal(solidSection.layers.test(layer1), false, 'Opaque solid terrain must stay on Layer 0');
+  }
+
+  const world = new World(scene, new TextureAtlas(), 2026, 'flat');
+  world.setGraphicsPreset('ultra');
+  assert.equal(world.waterMaterial.customProgramCacheKey(), 'voxel_water_v9');
+  assert.equal(world.terrainMaterial.customProgramCacheKey(), 'voxel_pbr_terrain_v8');
+  assert.equal(world.waterUniforms.uSsrEnabled.value, 1.0);
+  assert.equal(world.waterUniforms.uSsrSteps.value, 12);
+  assert.equal(world.terrainUniforms.uSsrEnabled.value, 1.0);
+
+  const colorTex = new THREE.Texture();
+  const depthTex = new THREE.DepthTexture(64, 64);
+  const puddleTex = new THREE.Texture();
+  const cam = new THREE.PerspectiveCamera(75, 16 / 9, 0.1, 360);
+  cam.updateMatrixWorld();
+  cam.updateProjectionMatrix();
+  const mat = new THREE.Matrix4().makeTranslation(1, 2, 3);
+
+  world.updateOpaqueSnapshot({
+    colorTexture: colorTex,
+    depthTexture: depthTex,
+    puddleColorTexture: puddleTex,
+    prevViewProjMatrix: mat,
+    width: 1280,
+    height: 720,
+    camera: cam
+  });
+
+  assert.equal(world.waterUniforms.uHasOpaqueSnapshot.value, 1.0);
+  assert.equal(world.waterUniforms.uOpaqueColorMap.value, colorTex);
+  assert.equal(world.waterUniforms.uOpaqueDepthMap.value, depthTex);
+  assert.equal(world.terrainUniforms.uHasPuddleSsr.value, 1.0);
+  assert.equal(world.terrainUniforms.uPuddleSsrMap.value, puddleTex);
+
+  world.clearOpaqueSnapshot();
+  assert.equal(world.waterUniforms.uHasOpaqueSnapshot.value, 0.0);
+  assert.equal(world.terrainUniforms.uHasPuddleSsr.value, 0.0);
+
+  world.setGraphicsPreset('potato');
+  assert.equal(world.waterUniforms.uSsrEnabled.value, 0.0);
+  assert.equal(world.waterUniforms.uSsrSteps.value, 0);
+
+  chunk.dispose(scene);
+  colorTex.dispose();
+  depthTex.dispose();
+  puddleTex.dispose();
+  dummyMat.dispose();
+  world.dispose();
+});
+
+test('130. M3: RTXPipeline wires SplitSceneRenderPass ssrActive and opaque snapshot callback across presets', () => {
+  const dummyRenderer = {
+    capabilities: { isWebGL2: true, maxSamples: 4, maxTextureSize: 4096, getMaxAnisotropy: () => 8 },
+    extensions: { has: () => true },
+    getPixelRatio: () => 1,
+    getSize: (t: THREE.Vector2) => t.set(1280, 720),
+    getDrawingBufferSize: (t: THREE.Vector2) => t.set(1280, 720),
+    setSize: () => {},
+    toneMapping: THREE.ACESFilmicToneMapping,
+    toneMappingExposure: 1.0,
+    outputColorSpace: THREE.SRGBColorSpace,
+    domElement: null
+  } as unknown as THREE.WebGLRenderer;
+
+  const scene = new THREE.Scene();
+  const cam = new THREE.PerspectiveCamera(75, 16 / 9, 0.1, 1000);
+  cam.updateMatrixWorld();
+  cam.updateProjectionMatrix();
+
+  const pipe = new RTXPipeline(dummyRenderer, scene, cam);
+  pipe.setGraphicsPreset('ultra');
+  assert.ok(pipe.renderPass !== null, 'RTXPipeline must create SplitSceneRenderPass on post-processing tier');
+  assert.equal((cam.layers.mask & (1 << 1)) !== 0, true, 'Camera must enable Layer 1 for translucent water/glass');
+  assert.equal(pipe.renderPass!.ssrActive, true);
+
+  pipe.setGraphicsPreset('medium');
+  assert.equal(pipe.renderPass!.ssrActive, false);
+  pipe.setGraphicsPreset('high');
+  assert.equal(pipe.renderPass!.ssrActive, true);
+
+  let called = 0;
+  pipe.onOpaqueSnapshot = () => { called++; };
+  assert.equal(typeof pipe.renderPass!.onSnapshot, 'function');
+  pipe.renderPass!.onSnapshot!({
+    colorTexture: new THREE.Texture(),
+    depthTexture: null,
+    puddleColorTexture: null,
+    prevViewProjMatrix: new THREE.Matrix4(),
+    width: 1280,
+    height: 720,
+    camera: cam
+  });
+  assert.equal(called, 1);
+  pipe.dispose();
+});
+
+// 131. M4.1: Colored RGB Blocklight propagation, aBlockColor emission, and neighbor boundary slab continuity
+test('131. M4.1: Colored RGB Blocklight differentiates Sea Lantern vs Redstone Torch and preserves neighbor slabs', () => {
+  const [sr, sg, sb] = getBlockLightRGB(Block.SEA_LANTERN);
+  const [rr, rg, rb] = getBlockLightRGB(Block.REDSTONE_TORCH);
+  assert.ok(sb > sr && sg > sr, 'Sea Lantern must emit cool cyan/aquamarine RGB blocklight');
+  assert.ok(rr > rb && rr > rg, 'Redstone Torch must emit warm crimson/red RGB blocklight');
+
+  const chunk = new Chunk(0, 0);
+  for (let x = 0; x < 16; x++) {
+    for (let z = 0; z < 16; z++) {
+      chunk.setBlock(x, 19, z, Block.STONE);
+    }
+  }
+  chunk.setBlock(3, 20, 3, Block.SEA_LANTERN);
+  chunk.setBlock(12, 20, 12, Block.REDSTONE_TORCH);
+  chunk.computeLighting(undefined, false);
+
+  const seaAdj = chunk.getRgbLightWord(4, 20, 3);
+  const seaR = (seaAdj >> 8) & 0xF;
+  const seaB = seaAdj & 0xF;
+  assert.ok(seaB > seaR, 'Air beside Sea Lantern must carry blue > red RGB blocklight');
+
+  const redAdj = chunk.getRgbLightWord(11, 20, 12);
+  const redR = (redAdj >> 8) & 0xF;
+  const redB = redAdj & 0xF;
+  assert.ok(redR > redB, 'Air beside Redstone Torch must carry red > blue RGB blocklight');
+
+  const meshed = meshChunkData(0, 0, chunk.data, chunk.light, chunk.biomes, undefined, {
+    smoothLighting: true,
+    seaLevel: TerrainGenerator.SEA_LEVEL,
+    rgbLight: chunk.rgbLight
+  });
+  const aBlockColor = meshed.solid?.aBlockColor;
+  assert.ok(aBlockColor instanceof Float32Array, 'ChunkMesher must emit aBlockColor Float32Array');
+  assert.equal(aBlockColor.length, (meshed.solid!.positions.length / 3) * 3);
+
+  let foundCyanVert = false;
+  let foundRedVert = false;
+  for (let i = 0; i < aBlockColor.length; i += 3) {
+    const r = aBlockColor[i];
+    const b = aBlockColor[i + 2];
+    if (b > r + 0.1) foundCyanVert = true;
+    if (r > b + 0.1) foundRedVert = true;
+  }
+  assert.ok(foundCyanVert, 'Mesh vertices near Sea Lantern must carry cool cyan normalized color');
+  assert.ok(foundRedVert, 'Mesh vertices near Redstone Torch must carry crimson normalized color');
+
+  // Verify neighbor chunk RGB boundary slab bleed across x = 15 -> x = 0
+  const west = new Chunk(-1, 0);
+  const east = new Chunk(0, 0);
+  for (let x = 0; x < 16; x++) {
+    for (let z = 0; z < 16; z++) {
+      west.setBlock(x, 19, z, Block.STONE);
+      east.setBlock(x, 19, z, Block.STONE);
+    }
+  }
+  west.setBlock(15, 20, 6, Block.SEA_LANTERN);
+  west.computeLighting(undefined, false);
+  const slabs = extractNeighborBoundarySlabs({
+    nx: west.data,
+    nxLight: west.light,
+    nxRgbLight: west.rgbLight,
+    nxBiomes: west.biomes
+  });
+  assert.ok(slabs.nxEdgeRgbLight && slabs.nxEdgeRgbLight.length === 2048);
+
+  east.computeLighting(
+    {
+      nx: west.data,
+      nxLight: west.light,
+      nxRgbLight: west.rgbLight,
+      nxEdge: slabs.nxEdge,
+      nxEdgeLight: slabs.nxEdgeLight,
+      nxEdgeRgbLight: slabs.nxEdgeRgbLight
+    },
+    false
+  );
+  const eastBleed = east.getRgbLightWord(0, 20, 6);
+  assert.ok((eastBleed & 0xF) > ((eastBleed >> 8) & 0xF), 'Neighbor RGB boundary slab must carry cyan bleed into east chunk');
+});
+
+// 132. M4.2: 2-Cascade CSM preserves single DirectionalLight, 88m Far cascade, wind cutoutDepthMaterial, and HalfResAtmosShader micro contact shadows
+test('132. M4.2: 2-Cascade CSM keeps single DirectionalLight, attaches wind cutoutDepthMaterial, and adds micro contact shadows', () => {
+  assert.equal(GRAPHICS_PRESET_CONFIGS.high.csmEnabled, false);
+  assert.equal(GRAPHICS_PRESET_CONFIGS.ultra.csmEnabled, true);
+  assert.equal(GRAPHICS_PRESET_CONFIGS.cinematic.csmEnabled, true);
+
+  const scene = new THREE.Scene();
+  const dayNight = new DayNightCycle(scene);
+  const dirLights = scene.children.filter((c) => (c as THREE.DirectionalLight).isDirectionalLight);
+  assert.equal(dirLights.length, 1, '2-cascade CSM must preserve strictly 1 DirectionalLight in Scene');
+
+  dayNight.setShadowResolution(1024);
+  dayNight.setCsmEnabled(true);
+  assert.equal(dayNight.farShadowCamera.left, -88);
+  assert.equal(dayNight.farShadowCamera.right, 88);
+  dayNight.setTime(6000);
+  dayNight.update(0.016, new THREE.Vector3(0, 64, 0), 1.0, 'overworld');
+
+  const csmMockRenderer = {
+    shadowMap: { enabled: true, autoUpdate: true, type: THREE.PCFSoftShadowMap },
+    capabilities: { isWebGL2: true, maxSamples: 4, maxTextureSize: 4096, getMaxAnisotropy: () => 8 },
+    extensions: { has: () => true },
+    getPixelRatio: () => 1,
+    getSize: (t: THREE.Vector2) => t.set(1280, 720),
+    getDrawingBufferSize: (t: THREE.Vector2) => t.set(1280, 720),
+    setSize: () => {},
+    getRenderTarget: () => null,
+    setRenderTarget: () => {},
+    clear: () => {},
+    clearDepth: () => {},
+    render: () => {},
+    toneMapping: THREE.ACESFilmicToneMapping,
+    toneMappingExposure: 1.0,
+    outputColorSpace: THREE.SRGBColorSpace,
+    domElement: null
+  } as unknown as THREE.WebGLRenderer;
+
+  const farTex = dayNight.renderFarCascade(csmMockRenderer, scene);
+  assert.ok(farTex !== null, 'renderFarCascade lazily allocates farShadowTarget and returns DepthTexture');
+  assert.ok(dayNight.farShadowTarget !== null, 'farShadowTarget must exist after renderFarCascade');
+
+  const world = new World(scene, new TextureAtlas(), 2026, 'flat');
+  world.updateFarCascade(farTex, dayNight.farShadowMatrix);
+  assert.equal(world.terrainUniforms.uFarShadowMap.value, farTex);
+  assert.equal(world.cutoutDepthMaterial.customProgramCacheKey(), 'voxel_cutout_depth_v1');
+
+  const depthShader = {
+    uniforms: {} as Record<string, THREE.IUniform>,
+    vertexShader: '#include <common>\nvoid main() {\n#include <begin_vertex>\n}',
+    fragmentShader: '#include <common>\nvoid main() {}'
+  } as unknown as THREE.WebGLProgramParametersWithUniforms;
+  world.cutoutDepthMaterial.onBeforeCompile(depthShader, csmMockRenderer);
+  assert.ok(depthShader.vertexShader.includes('uWindStrength'));
+  assert.ok(depthShader.vertexShader.includes('uTime'));
+
+  const leafChunk = new Chunk(0, 0);
+  leafChunk.setBlock(4, 20, 4, Block.OAK_LEAVES);
+  leafChunk.computeLighting(undefined, true);
+  leafChunk.buildMesh(world.terrainMaterial, world.waterMaterial, undefined, world.cutoutMaterial, true, true, true, scene);
+  const cutoutMesh = leafChunk.sectionCutoutMeshes.find((m) => m !== null);
+  assert.ok(cutoutMesh, 'Cutout section mesh should be built for OAK_LEAVES');
+  assert.equal(cutoutMesh!.customDepthMaterial, world.cutoutDepthMaterial, 'Section cutout mesh must attach wind cutoutDepthMaterial');
+
+  const cam = new THREE.PerspectiveCamera(75, 16 / 9, 0.1, 1000);
+  const bgRecorded: Array<unknown> = [];
+  const bgSpyRenderer = {
+    shadowMap: { enabled: true, autoUpdate: true, type: THREE.PCFSoftShadowMap },
+    capabilities: { isWebGL2: true, maxSamples: 4, maxTextureSize: 4096, getMaxAnisotropy: () => 8 },
+    extensions: { has: () => true },
+    getPixelRatio: () => 1,
+    getSize: (t: THREE.Vector2) => t.set(1280, 720),
+    getDrawingBufferSize: (t: THREE.Vector2) => t.set(1280, 720),
+    setSize: () => {},
+    getRenderTarget: () => null,
+    setRenderTarget: () => {},
+    clear: () => {},
+    clearDepth: () => {},
+    render: (sc: THREE.Scene) => {
+      if (sc === scene) bgRecorded.push(sc.background);
+    },
+    toneMapping: THREE.ACESFilmicToneMapping,
+    toneMappingExposure: 1.0,
+    outputColorSpace: THREE.SRGBColorSpace,
+    domElement: null
+  } as unknown as THREE.WebGLRenderer;
+  const pipe = new RTXPipeline(bgSpyRenderer, scene, cam);
+  pipe.setGraphicsPreset('ultra');
+  const halfMat = (pipe.atmospherePass as unknown as { halfAtmosMat: THREE.ShaderMaterial }).halfAtmosMat;
+  assert.ok(halfMat.fragmentShader.includes('uSunDirView'), 'HalfResAtmosShader must include uSunDirView for micro contact shadows');
+  assert.ok(halfMat.fragmentShader.includes('contactFade'), 'HalfResAtmosShader must include view-space contact shadow raymarch');
+
+  const caveBg = new THREE.Color(0x090b10);
+  scene.background = caveBg;
+  const rtBuf = new THREE.WebGLRenderTarget(64, 64);
+  pipe.renderPass!.render(bgSpyRenderer, rtBuf, rtBuf, 0.016, false);
+  assert.equal(bgRecorded.length, 2, 'SplitSceneRenderPass must render scene twice (Layer 0 + Layer 1)');
+  assert.equal(bgRecorded[0], caveBg, 'Layer 0 pass must preserve scene.background');
+  assert.equal(bgRecorded[1], null, 'Layer 1 pass must null scene.background so cave/Nether/End opaque color is never wiped');
+  assert.equal(scene.background, caveBg, 'SplitSceneRenderPass must restore scene.background after rendering');
+  scene.background = null;
+  rtBuf.dispose();
+
+  pipe.dispose();
+  leafChunk.dispose();
+  world.dispose();
+  dayNight.dispose();
+  assert.equal(dayNight.farShadowTarget, null, 'DayNightCycle.dispose() must release farShadowTarget');
+});
+
+// 133. M4.3 & M4.4: 5-7 step POM self-shadowing, patchEntityMaterial cohesion + Entity Light Grid, and 6-tier calibration
+test('133. M4.3 & M4.4: Terrain POM self-shadowing, entity lighting cohesion (Standard/Lambert), and 6-tier AdaptiveFpsGuardian calibration', () => {
+  const scene = new THREE.Scene();
+  const world = new World(scene, new TextureAtlas(), 2026, 'flat');
+  world.setGraphicsPreset('cinematic');
+
+  const dummyRenderer = {} as THREE.WebGLRenderer;
+  const terrainShader = {
+    uniforms: {} as Record<string, THREE.IUniform>,
+    vertexShader: `
+      attribute vec2 aTexCoord;
+      attribute vec4 aTileRect;
+      attribute vec4 aBlockData;
+      attribute vec3 aBlockColor;
+      #include <common>
+      void main() {
+        #include <begin_vertex>
+        #include <project_vertex>
+        #include <worldpos_vertex>
+      }
+    `,
+    fragmentShader: `
+      #include <common>
+      #include <map_pars_fragment>
+      #include <normal_pars_fragment>
+      #include <roughnessmap_pars_fragment>
+      #include <metalnessmap_pars_fragment>
+      #include <emissivemap_pars_fragment>
+      void main() {
+        #include <map_fragment>
+        #include <roughnessmap_fragment>
+        #include <metalnessmap_fragment>
+        #include <normal_fragment_maps>
+        #include <emissivemap_fragment>
+        #include <lights_fragment_end>
+        #include <dithering_fragment>
+      }
+    `
+  } as unknown as THREE.WebGLProgramParametersWithUniforms;
+  world.terrainMaterial.onBeforeCompile(terrainShader, dummyRenderer);
+  assert.ok(terrainShader.fragmentShader.includes('pomSteps'), 'Cinematic terrain shader must include 5-7 step POM loop');
+  assert.ok(terrainShader.fragmentShader.includes('uFarShadowMap'), 'Terrain shader must include far CSM shadow sampling');
+  assert.ok(terrainShader.fragmentShader.includes('1.32'), 'Terrain shader must include 1.32x emissive HDR boost');
+
+  // Entity Light Grid + patchEntityMaterial across Standard & Lambert materials
+  const chunk = world.getOrCreateChunk(0, 0);
+  chunk.setBlock(8, 20, 8, Block.STONE);
+  chunk.setBlock(8, 21, 8, Block.SEA_LANTERN);
+  chunk.computeLighting(undefined, false);
+  world.updateEntityLightGrid(8, 21, 8, 0.1, true);
+  const gridTex = world.terrainUniforms.uEntityLightGrid.value as THREE.DataTexture;
+  assert.ok(gridTex && gridTex.image && gridTex.image.data, 'updateEntityLightGrid must update uEntityLightGrid texture');
+
+  const stdMat = world.patchEntityMaterial(new THREE.MeshStandardMaterial({ color: 0xffffff }));
+  const lambMat = world.patchEntityMaterial(new THREE.MeshLambertMaterial({ color: 0xdddddd }));
+  assert.ok(stdMat.customProgramCacheKey().startsWith('voxel_entity_v1_'));
+  assert.ok(lambMat.customProgramCacheKey().startsWith('voxel_entity_v1_'));
+
+  const makeEntShader = () =>
+    ({
+      uniforms: {} as Record<string, THREE.IUniform>,
+      vertexShader: '#include <common>\nvoid main() {\n#include <begin_vertex>\n#include <project_vertex>\n}',
+      fragmentShader: '#include <common>\nvoid main() {\n#include <lights_fragment_end>\n#include <opaque_fragment>\n#include <fog_fragment>\n}'
+    }) as unknown as THREE.WebGLProgramParametersWithUniforms;
+
+  const stdShader = makeEntShader();
+  const lambShader = makeEntShader();
+  stdMat.onBeforeCompile(stdShader, dummyRenderer);
+  lambMat.onBeforeCompile(lambShader, dummyRenderer);
+
+  for (const s of [stdShader, lambShader]) {
+    assert.ok(s.vertexShader.includes('vEntWorldPos'), 'Entity vertex shader must pass vEntWorldPos');
+    assert.ok(s.fragmentShader.includes('uEntityLightGrid'), 'Entity fragment shader must sample uEntityLightGrid');
+    assert.ok(s.fragmentShader.includes('uFogRange'), 'Entity fragment shader must include aerial perspective uFogRange');
+    assert.equal(s.fragmentShader.includes('#include <fog_fragment>'), false, 'Entity shader must replace stock Three fog_fragment');
+  }
+
+  // 6-tier calibration checks
+  assert.equal(GRAPHICS_PRESET_CONFIGS.high.cutoutShadows, true);
+  assert.equal(GRAPHICS_PRESET_CONFIGS.high.bloomThreshold, 0.98);
+  assert.equal(GRAPHICS_PRESET_CONFIGS.ultra.bloomThreshold, 0.96);
+  assert.equal(GRAPHICS_PRESET_CONFIGS.cinematic.bloomThreshold, 0.94);
+
+  const guardian = new AdaptiveFpsGuardian();
+  guardian.configure('medium', 1.0);
+  assert.equal(guardian.isActive(), true);
+  for (let i = 0; i < 300; i++) guardian.recordFrame(0.05);
+  assert.equal(guardian.getCurrentScale(), AdaptiveFpsGuardian.MIN_SCALE);
+
+  guardian.configure('high', 1.0);
+  assert.equal(guardian.isActive(), true);
+  for (let i = 0; i < 300; i++) guardian.recordFrame(0.05);
+  const highFloor = guardian.getCurrentScale();
+  assert.ok(
+    highFloor >= AdaptiveFpsGuardian.HIGH_TIER_MIN_SCALE &&
+      highFloor <= AdaptiveFpsGuardian.HIGH_TIER_MIN_SCALE + 0.015,
+    `High tier floor expected ~0.75-0.76, got ${highFloor}`
+  );
+
+  guardian.configure('cinematic', 1.0);
+  assert.equal(guardian.isActive(), false);
+
+  stdMat.dispose();
+  lambMat.dispose();
+  world.dispose();
+});
+
+
+
+
+

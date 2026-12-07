@@ -5,6 +5,7 @@ export interface RenderCapabilities {
   backend: 'webgl2' | 'webgl1';
   rendererName: string;
   maxTextureSize: number;
+  maxAnisotropy: number;
   webgpuAvailable: boolean;
   recommendedPreset: GraphicsPreset;
 }
@@ -17,10 +18,12 @@ export function detectRenderCapabilities(
   let backend: 'webgl2' | 'webgl1' = 'webgl2';
   let rendererName = 'Unknown GPU';
   let maxTextureSize = 8192;
+  let maxAnisotropy = 1;
 
   if (renderer) {
     backend = renderer.capabilities?.isWebGL2 ? 'webgl2' : 'webgl1';
     maxTextureSize = renderer.capabilities?.maxTextureSize || 8192;
+    maxAnisotropy = Math.max(1, renderer.capabilities?.getMaxAnisotropy?.() || 1);
     try {
       const gl = renderer.getContext?.();
       if (gl) {
@@ -47,6 +50,7 @@ export function detectRenderCapabilities(
     backend,
     rendererName,
     maxTextureSize,
+    maxAnisotropy,
     webgpuAvailable,
     recommendedPreset
   };

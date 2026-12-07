@@ -22,7 +22,6 @@ const SUN_LIGHT_DISTANCE = 150;
 export class DayNightCycle {
   public scene: THREE.Scene;
   public sunLight: THREE.DirectionalLight;
-  public moonLight: THREE.DirectionalLight;
   public ambientLight: THREE.AmbientLight;
   public hemisphereLight: THREE.HemisphereLight;
 
@@ -52,6 +51,7 @@ export class DayNightCycle {
   public volumetricCloudUpperMesh: THREE.Mesh | null = null;
   public flatCloudMesh: THREE.Mesh | null = null;
   public cloudQuality: CloudQuality = 'fancy';
+  public cloudSteps: number = 6;
   public realisticSkyClouds: boolean = true;
   public cloudBaseY: number = 104;
   private cloudOffset: THREE.Vector2 = new THREE.Vector2(0, 0);
@@ -76,6 +76,11 @@ export class DayNightCycle {
   // RTX and Lighting settings
   public shadowResolution: number = 2048;
   public shadowFrustumHalf: number = 44;
+  public csmEnabled: boolean = false;
+  public farShadowCamera: THREE.OrthographicCamera = new THREE.OrthographicCamera(-88, 88, 88, -88, 10, 340);
+  public farShadowTarget: THREE.WebGLRenderTarget | null = null;
+  public farShadowMatrix: THREE.Matrix4 = new THREE.Matrix4();
+  private farDepthMaterial: THREE.MeshBasicMaterial | null = null;
 
   // Internal reusable math state (zero per-frame allocations)
   private sunDir: THREE.Vector3 = new THREE.Vector3(0, 1, 0);
@@ -130,22 +135,21 @@ export class DayNightCycle {
       }
     }
 
-    // 2. Directional & Ambient lights
+    // 2. Single Shadow-Casting Directional & Ambient lights (sunLight flips cleanly to moon at night)
     this.sunLight = new THREE.DirectionalLight(0xfffaea, 1.35);
+    this.sunLight.layers.enable(1);
     this.sunLight.castShadow = true;
     this.setupShadowCamera();
     this.scene.add(this.sunLight);
     this.scene.add(this.sunLight.target);
 
-    this.moonLight = new THREE.DirectionalLight(0x4477bb, 0.28);
-    this.scene.add(this.moonLight);
-    this.scene.add(this.moonLight.target);
-
     this.ambientLight = new THREE.AmbientLight(0xffffff, 0.58);
+    this.ambientLight.layers.enable(1);
     this.scene.add(this.ambientLight);
 
     // Natural sky-to-ground hemisphere ambient bounce
     this.hemisphereLight = new THREE.HemisphereLight(0xd0e8ff, 0x759850, 0.48);
+    this.hemisphereLight.layers.enable(1);
     this.scene.add(this.hemisphereLight);
 
     // 3. Celestial group (tracks world coordinates directly via shared sunDir)
@@ -244,25 +248,104 @@ export class DayNightCycle {
   }
 
   public setupShadowCamera() {
-    this.sunLight.shadow.mapSize.width = Math.max(1, this.shadowResolution || 2048);
-    this.sunLight.shadow.mapSize.height = Math.max(1, this.shadowResolution || 2048);
+    const res = Math.max(1, this.shadowResolution || 2048);
+    const effectiveHalf = this.csmEnabled && this.shadowResolution > 0 ? 22 : this.shadowFrustumHalf;
+    this.sunLight.shadow.mapSize.width = res;
+    this.sunLight.shadow.mapSize.height = res;
     this.sunLight.shadow.camera.near = 10;
     this.sunLight.shadow.camera.far = 340;
-    this.sunLight.shadow.camera.left = -this.shadowFrustumHalf;
-    this.sunLight.shadow.camera.right = this.shadowFrustumHalf;
-    this.sunLight.shadow.camera.top = this.shadowFrustumHalf;
-    this.sunLight.shadow.camera.bottom = -this.shadowFrustumHalf;
+    this.sunLight.shadow.camera.left = -effectiveHalf;
+    this.sunLight.shadow.camera.right = effectiveHalf;
+    this.sunLight.shadow.camera.top = effectiveHalf;
+    this.sunLight.shadow.camera.bottom = -effectiveHalf;
     this.sunLight.shadow.bias = -0.0005;
     this.sunLight.shadow.normalBias = 0.035;
     this.sunLight.shadow.camera.updateProjectionMatrix();
+
+    this.farShadowCamera.left = -88;
+    this.farShadowCamera.right = 88;
+    this.farShadowCamera.top = 88;
+    this.farShadowCamera.bottom = -88;
+    this.farShadowCamera.near = 10;
+    this.farShadowCamera.far = 340;
+    this.farShadowCamera.layers.set(0);
+    this.farShadowCamera.updateProjectionMatrix();
+  }
+
+  public setCsmEnabled(enabled: boolean) {
+    if (this.csmEnabled === enabled) return;
+    this.csmEnabled = enabled;
+    this.setupShadowCamera();
+    if (!enabled) {
+      this.farShadowTarget?.dispose();
+      this.farShadowTarget = null;
+    }
+  }
+
+  private ensureFarShadowTarget() {
+    if (this.farShadowTarget) return;
+    const depthTex = new THREE.DepthTexture(1024, 1024);
+    depthTex.format = THREE.DepthFormat;
+    depthTex.type = THREE.UnsignedIntType;
+    depthTex.minFilter = THREE.NearestFilter;
+    depthTex.magFilter = THREE.NearestFilter;
+    depthTex.generateMipmaps = false;
+
+    this.farShadowTarget = new THREE.WebGLRenderTarget(1024, 1024, {
+      minFilter: THREE.NearestFilter,
+      magFilter: THREE.NearestFilter,
+      format: THREE.RGBAFormat,
+      depthBuffer: true,
+      stencilBuffer: false,
+      depthTexture: depthTex
+    });
+    if (!this.farDepthMaterial) {
+      this.farDepthMaterial = new THREE.MeshBasicMaterial({
+        colorWrite: false,
+        side: THREE.FrontSide
+      });
+    }
+  }
+
+  public renderFarCascade(renderer: THREE.WebGLRenderer, scene: THREE.Scene): THREE.Texture | null {
+    if (!this.csmEnabled || this.shadowResolution <= 0 || !this.sunLight.shadow.autoUpdate) {
+      return null;
+    }
+    this.ensureFarShadowTarget();
+    if (!this.farShadowTarget?.depthTexture) return null;
+
+    const prevTarget = renderer.getRenderTarget();
+    const prevOverride = scene.overrideMaterial;
+    const prevFog = scene.fog;
+    const prevBg = scene.background;
+    const prevAutoClear = renderer.autoClear;
+    const prevShadowAuto = renderer.shadowMap.autoUpdate;
+
+    renderer.shadowMap.autoUpdate = false;
+    scene.overrideMaterial = this.farDepthMaterial;
+    scene.fog = null;
+    scene.background = null;
+    renderer.autoClear = false;
+    renderer.setRenderTarget(this.farShadowTarget);
+    renderer.clearDepth();
+    renderer.render(scene, this.farShadowCamera);
+
+    renderer.shadowMap.autoUpdate = prevShadowAuto;
+    renderer.autoClear = prevAutoClear;
+    scene.overrideMaterial = prevOverride;
+    scene.fog = prevFog;
+    scene.background = prevBg;
+    renderer.setRenderTarget(prevTarget);
+    return this.farShadowTarget.depthTexture;
   }
 
   public setShadowFrustum(halfSize: number) {
     this.shadowFrustumHalf = Math.max(8, halfSize);
-    this.sunLight.shadow.camera.left = -this.shadowFrustumHalf;
-    this.sunLight.shadow.camera.right = this.shadowFrustumHalf;
-    this.sunLight.shadow.camera.top = this.shadowFrustumHalf;
-    this.sunLight.shadow.camera.bottom = -this.shadowFrustumHalf;
+    const effectiveHalf = this.csmEnabled && this.shadowResolution > 0 ? 22 : this.shadowFrustumHalf;
+    this.sunLight.shadow.camera.left = -effectiveHalf;
+    this.sunLight.shadow.camera.right = effectiveHalf;
+    this.sunLight.shadow.camera.top = effectiveHalf;
+    this.sunLight.shadow.camera.bottom = -effectiveHalf;
     this.sunLight.shadow.camera.updateProjectionMatrix();
   }
 
@@ -279,7 +362,7 @@ export class DayNightCycle {
         this.sunLight.shadow.map.dispose();
         this.sunLight.shadow.map = null as unknown as THREE.WebGLRenderTarget;
       }
-      this.sunLight.shadow.camera.updateProjectionMatrix();
+      this.setupShadowCamera();
     }
   }
 
@@ -294,7 +377,8 @@ export class DayNightCycle {
 
   private snapShadowToTexelGrid(playerPos: THREE.Vector3) {
     const res = Math.max(256, this.shadowResolution || 2048);
-    const texelWorldSize = (this.shadowFrustumHalf * 2) / res;
+    const nearHalf = this.csmEnabled && this.shadowResolution > 0 ? 22 : this.shadowFrustumHalf;
+    const texelWorldSize = (nearHalf * 2) / res;
 
     // Quantize shadow light direction slightly (12-tick steps) & follow moon at midnight for seamless 24h shadows
     const quantizedTicks = Math.round(this.time / 12) * 12;
@@ -332,6 +416,27 @@ export class DayNightCycle {
       .copy(this.sunLight.target.position)
       .addScaledVector(lightForward, SUN_LIGHT_DISTANCE);
     this.sunLight.updateMatrixWorld();
+
+    if (this.csmEnabled && this.shadowResolution > 0) {
+      const farTexel = (88 * 2) / 1024;
+      const fx = Math.floor(projX / farTexel) * farTexel;
+      const fy = Math.floor(projY / farTexel) * farTexel;
+      const fz = Math.floor(projZ / farTexel) * farTexel;
+
+      this.tempVecB
+        .set(0, 0, 0)
+        .addScaledVector(right, fx)
+        .addScaledVector(up, fy)
+        .addScaledVector(lightForward, fz);
+      this.farShadowCamera.up.copy(up);
+      this.farShadowCamera.position.copy(this.tempVecB).addScaledVector(lightForward, SUN_LIGHT_DISTANCE);
+      this.farShadowCamera.lookAt(this.tempVecB);
+      this.farShadowCamera.updateMatrixWorld();
+      this.farShadowMatrix.multiplyMatrices(
+        this.farShadowCamera.projectionMatrix,
+        this.farShadowCamera.matrixWorldInverse
+      );
+    }
   }
 
   private createSunTexture(): THREE.CanvasTexture {
@@ -592,6 +697,10 @@ export class DayNightCycle {
   public setCloudQuality(quality: CloudQuality) {
     this.cloudQuality = quality;
     this.buildClouds();
+  }
+
+  public setCloudSteps(steps: number) {
+    this.cloudSteps = Math.max(0, Math.round(steps));
   }
 
   public setRealisticClouds(enabled: boolean) {
@@ -933,10 +1042,6 @@ export class DayNightCycle {
     // Texel-snapped PCF Shadows (zero shadow shimmer/crawl on camera motion)
     this.snapShadowToTexelGrid(playerPos);
 
-    this.moonLight.position.copy(playerPos).addScaledVector(this.moonDir, SUN_LIGHT_DISTANCE);
-    this.moonLight.target.position.copy(playerPos);
-    this.moonLight.target.updateMatrixWorld();
-
     // Multi-layered drifting clouds at y = 104 (voxel clouds active in Vanilla+ or manual override; SkyDome handles volumetric clouds)
     const isOverworld = dimension === 'overworld';
     const cloudsActive = isOverworld && this.cloudQuality !== 'off';
@@ -962,9 +1067,10 @@ export class DayNightCycle {
     // Keep castShadow permanently enabled to avoid shader recompilation stalls; toggle shadow map autoUpdate instead
     this.sunLight.shadow.autoUpdate = isOverworld && this.shadowResolution > 0 && Math.abs(sunElevation + 0.02) > 0.04;
 
-    // Hide sun/moon discs in Nether & End
-    this.sunMesh.visible = isOverworld && sunElevation > -0.20;
-    this.moonMesh.visible = isOverworld && sunElevation < 0.20;
+    // GPU SkyDome renders analytical sun & moon behind volumetric clouds; keep billboards hidden when active
+    const showFallbackBillboards = !this.skyDome;
+    this.sunMesh.visible = showFallbackBillboards && isOverworld && sunElevation > -0.20;
+    this.moonMesh.visible = showFallbackBillboards && isOverworld && sunElevation < 0.20;
 
     const skyColor = this.tempSkyColor;
     const cloudTint = this.tempCloudTint;
@@ -982,7 +1088,6 @@ export class DayNightCycle {
       this.hemisphereLight.color.setHex(0x8c3124);
       this.hemisphereLight.groundColor.setHex(0x2e0b0b);
       this.sunLight.intensity = 0.0;
-      this.moonLight.intensity = 0.0;
       this.sunGlowMesh.visible = false;
       this.moonGlowMesh.visible = false;
     } else if (dimension === 'end') {
@@ -996,7 +1101,6 @@ export class DayNightCycle {
       this.hemisphereLight.color.setHex(0x7862aa);
       this.hemisphereLight.groundColor.setHex(0x251b35);
       this.sunLight.intensity = 0.0;
-      this.moonLight.intensity = 0.0;
       this.sunGlowMesh.visible = false;
       this.moonGlowMesh.visible = false;
     } else if (sunElevation > 0.20) {
@@ -1015,9 +1119,8 @@ export class DayNightCycle {
 
       this.sunLight.intensity = THREE.MathUtils.lerp(0.76, 1.15, t) * this.rainAttenuation;
       this.sunLight.color.copy(this.sunColor);
-      this.moonLight.intensity = 0.0;
 
-      this.sunGlowMesh.visible = rainFactor < 0.85;
+      this.sunGlowMesh.visible = showFallbackBillboards && rainFactor < 0.85;
       this.moonGlowMesh.visible = false;
       if (this.sunGlowMesh.material instanceof THREE.MeshBasicMaterial) {
         this.sunGlowMesh.material.color.setHex(0xffffff);
@@ -1051,17 +1154,16 @@ export class DayNightCycle {
 
       if (sunElevation < -0.06) {
         const moonFade = Math.min(1, (-0.06 - sunElevation) / 0.09);
-        this.sunLight.intensity = moonFade * 0.28 * (0.6 + 0.4 * this.rainAttenuation);
+        this.sunLight.intensity = moonFade * 0.34 * (0.6 + 0.4 * this.rainAttenuation);
         this.sunLight.color.setHex(0x88b4ff);
       } else {
         const sunFade = Math.max(0, (sunElevation + 0.06) / 0.26);
         this.sunLight.intensity = THREE.MathUtils.lerp(0.0, 0.72, sunFade) * this.rainAttenuation;
         this.sunLight.color.setHex(0xff944d).lerp(this.tempColorB.setHex(0xffcf82), sunFade);
       }
-      this.moonLight.intensity = THREE.MathUtils.lerp(0.22, 0.0, t) * (0.6 + 0.4 * this.rainAttenuation);
 
-      this.sunGlowMesh.visible = t > 0.12 && rainFactor < 0.85;
-      this.moonGlowMesh.visible = t < 0.45 && rainFactor < 0.85;
+      this.sunGlowMesh.visible = showFallbackBillboards && t > 0.12 && rainFactor < 0.85;
+      this.moonGlowMesh.visible = showFallbackBillboards && t < 0.45 && rainFactor < 0.85;
       starOpacity = (1 - t) * 0.85;
       nightFactor = Math.max(0, Math.min(1, 1.0 - t * 1.15));
 
@@ -1085,13 +1187,11 @@ export class DayNightCycle {
       this.hemisphereLight.groundColor.setHex(0x16221b);
 
       // Cast real moonlight shadows using texel-snapped directional light
-      this.sunLight.intensity = (0.28 + 0.36 * moonIllum) * (0.55 + 0.45 * this.rainAttenuation);
+      this.sunLight.intensity = (0.38 + 0.44 * moonIllum) * (0.55 + 0.45 * this.rainAttenuation);
       this.sunLight.color.setHex(0x9ac4ff);
-      this.moonLight.intensity = (0.14 + 0.22 * moonIllum) * (0.55 + 0.45 * this.rainAttenuation);
-      this.moonLight.color.setHex(0x96c0ff);
 
       this.sunGlowMesh.visible = false;
-      this.moonGlowMesh.visible = rainFactor < 0.85;
+      this.moonGlowMesh.visible = showFallbackBillboards && rainFactor < 0.85;
       if (this.moonGlowMesh.material instanceof THREE.MeshBasicMaterial) {
         this.moonGlowMesh.material.opacity = (0.28 + 0.72 * moonIllum) * (1.0 - rainFactor * 0.85);
       }
@@ -1153,7 +1253,9 @@ export class DayNightCycle {
         dimension,
         auroraStrength,
         realisticClouds: isOverworld && this.cloudQuality !== 'off' && this.realisticSkyClouds ? 1.0 : 0.0,
-        cloudOffset: this.cloudOffset
+        cloudOffset: this.cloudOffset,
+        moonPhase: this.currentMoonPhase,
+        cloudSteps: this.cloudSteps
       });
     }
   }
@@ -1263,5 +1365,12 @@ export class DayNightCycle {
       return this.horizonColorOut.setHex(0xf05020).lerp(this.tempColorA.setHex(0xffb238), Math.max(0, Math.min(1, goldenIntensity)));
     }
     return this.horizonColorOut.copy(this.currentSkyColor);
+  }
+
+  public dispose() {
+    this.farShadowTarget?.dispose();
+    this.farShadowTarget = null;
+    this.farDepthMaterial?.dispose();
+    this.farDepthMaterial = null;
   }
 }

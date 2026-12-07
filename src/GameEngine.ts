@@ -18,7 +18,7 @@ import { PauseMenu } from './ui/PauseMenu';
 import { MainMenu, WorldSaveMetadata } from './ui/MainMenu';
 import { Chat } from './gameplay/Chat';
 import { OptionsManager } from './ui/Options';
-import { MobType } from './entities/Mob';
+import { MobResourceCache, MobType } from './entities/Mob';
 import { MobManager } from './entities/MobManager';
 import { FurnaceManager } from './gameplay/FurnaceManager';
 import { BrewingManager } from './gameplay/BrewingManager';
@@ -203,6 +203,7 @@ export class Game {
     this.scene.fog = new THREE.FogExp2(0x78a7ff, 0.0065);
 
     this.camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 900);
+    this.camera.layers.enable(1);
     this.scene.add(this.camera);
 
     (window as any).game = this;
@@ -360,6 +361,9 @@ export class Game {
     if (!this.rtxPipelinePromise) {
       this.rtxPipelinePromise = import('./shaders/RTXPipeline').then(({ RTXPipeline }) => {
         const pipe = new RTXPipeline(this.renderer, this.scene, this.camera);
+        pipe.onOpaqueSnapshot = (snap) => {
+          this.world?.updateOpaqueSnapshot?.(snap);
+        };
         this.rtxPipeline = pipe;
         const preset = this.activeGraphicsPreset || this.options?.currentGraphicsPreset || 'medium';
         pipe.setGraphicsPreset(preset);
@@ -387,6 +391,9 @@ export class Game {
         );
         pipe.setSize(dims.width, dims.height);
         return pipe;
+      }).catch((err) => {
+        this.rtxPipelinePromise = null;
+        throw err;
       });
     }
     return this.rtxPipelinePromise;
@@ -436,6 +443,9 @@ export class Game {
         );
         this.tradingGui.advancements = this.advancements;
         this.furnaceGui.advancements = this.advancements;
+      }).catch((err) => {
+        this.secondaryGuisPromise = null;
+        throw err;
       });
     }
     return this.secondaryGuisPromise;
@@ -485,7 +495,9 @@ export class Game {
       : THREE.PCFShadowMap;
     this.dayNight.setShadowResolution(cfg.shadowResolution);
     this.dayNight.setShadowFrustum(cfg.shadowFrustum);
+    this.dayNight.setCsmEnabled(cfg.csmEnabled);
     this.dayNight.setCloudQuality(cfg.cloudQuality);
+    this.dayNight.setCloudSteps?.(cfg.cloudSteps);
     this.dayNight.setRealisticClouds(vCfg.realisticClouds && normalized !== 'potato' && normalized !== 'low');
     if (this.isInGame) {
       this.world.renderDistance = cfg.renderDistance;
@@ -495,6 +507,9 @@ export class Game {
     this.world.setCutoutShadows(cfg.cutoutShadows);
     this.player?.setDynamicTorchEnabled(cfg.dynamicLightCount > 0);
     this.fpsGuardian.configure(normalized, this.currentRenderScale, preserveManualOverride);
+    if (this.isBenchmarkMode) {
+      this.fpsGuardian.setManualOverride(true, 1.0);
+    }
 
     if (cfg.pipelineEnabled) {
       this.desiredBloomOverride = null;
@@ -673,6 +688,14 @@ export class Game {
     }
   }
 
+  private wireEntityMaterials() {
+    const patchMat = (mat: THREE.Material) => this.world.patchEntityMaterial(mat);
+    MobResourceCache.forEachMaterial(patchMat);
+    MobResourceCache.onMaterialCreated = patchMat;
+    this.player.playerModel.patchMaterials(patchMat);
+    this.player.patchMaterials(patchMat);
+  }
+
   private initSystems() {
     this.atlas = new TextureAtlas();
     this.controls = new Controls(this.canvas);
@@ -681,10 +704,12 @@ export class Game {
 
     // Seed 2026 creates a scenic lake/cherry/alpine vista around spawn
     this.world = new World(this.scene, this.atlas, 2026, 'default');
+    this.world.setMaxAnisotropy?.(this.renderBackend.capabilities.maxAnisotropy);
     this.dayNight = new DayNightCycle(this.scene);
 
     // Player
     this.player = new Player(this.camera, this.controls, this.world, this.sounds, this.atlas);
+    this.player.setWorldManagedHeldLight(true);
     this.player.inventory = this.inventory;
     this.player.handContainer.visible = false;
     this.player.playerModel.group.visible = false;
@@ -733,6 +758,7 @@ export class Game {
       }
     };
     this.interaction.mobManager = this.mobManager;
+    this.wireEntityMaterials();
 
     // Potion Manager
     this.potionManager = new PotionManager(this.player, this.scene, this.sounds);
@@ -1339,6 +1365,7 @@ export class Game {
     // Reapply current graphics preset & variant (preserving user's custom scale if locked)
     this.setGraphicsPreset((this.benchPresetOverride as AnyGraphicsPreset | null) || this.options.currentGraphicsPreset, true);
     this.setGraphicsVariant(this.activeGraphicsVariant);
+    this.wireEntityMaterials();
     if (!this.benchPresetOverride) {
       this.world.renderDistance = this.options.currentRenderDistance || 6;
     }
@@ -1585,7 +1612,7 @@ export class Game {
 
         if (!anyUiOpen) {
           this.debugScreen.recordFrame(rawDtMs);
-          const adaptedScale = this.fpsGuardian.recordFrame(dt);
+          const adaptedScale = this.isBenchmarkMode ? null : this.fpsGuardian.recordFrame(dt);
           if (adaptedScale !== null && this.options) {
             this.currentRenderScale = adaptedScale;
             this.options.syncRenderScaleUI(adaptedScale);
@@ -1869,8 +1896,14 @@ export class Game {
         this.shaderExtraScratch
       );
 
+      const lightRefPos = this.isInGame ? this.player.position : this.titleCenter;
+      this.world.updateEntityLightGrid(lightRefPos.x, lightRefPos.y, lightRefPos.z, dt);
+      const farCascadeTex = this.dayNight.renderFarCascade(this.renderer, this.scene);
+      this.world.updateFarCascade(farCascadeTex, this.dayNight.farShadowMatrix);
+
       this.renderer.info.reset();
       if (this.rtxPipeline?.isEnabled) {
+        this.rtxPipeline.surfaceWetness = wetness;
         this.rtxPipeline.updateSun(
           this.dayNight.getSunPosition(),
           this.dayNight.getSunElevation(),
@@ -1880,6 +1913,7 @@ export class Game {
         );
         this.rtxPipeline.render(dt);
       } else {
+        this.world.clearOpaqueSnapshot?.();
         this.renderer.render(this.scene, this.camera);
       }
     };
@@ -2029,5 +2063,13 @@ export class Game {
     } else {
       this.scene.background = null; // Let SkyDome render crisp sky
     }
+  }
+
+  public dispose() {
+    MobResourceCache.onMaterialCreated = null;
+    this.dayNight?.dispose();
+    this.world?.dispose();
+    this.mobManager?.dispose();
+    this.player?.dispose();
   }
 }

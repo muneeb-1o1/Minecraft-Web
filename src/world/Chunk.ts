@@ -39,6 +39,7 @@ export class Chunk {
   public worldZ: number;
   public data: Uint8Array;
   public light: Uint8Array;
+  public rgbLight: Uint16Array;
   public biomes: Uint8Array;
 
   public sectionSolidMeshes: (THREE.Mesh | null)[] = new Array(SECTIONS_PER_CHUNK).fill(null);
@@ -56,7 +57,14 @@ export class Chunk {
   private spawnerCoords: [number, number, number][] = [];
   private spawnersDirty: boolean = true;
 
-  constructor(chunkX: number, chunkZ: number, data?: Uint8Array, biomes?: Uint8Array, light?: Uint8Array) {
+  constructor(
+    chunkX: number,
+    chunkZ: number,
+    data?: Uint8Array,
+    biomes?: Uint8Array,
+    light?: Uint8Array,
+    rgbLight?: Uint16Array
+  ) {
     this.chunkX = chunkX;
     this.chunkZ = chunkZ;
     this.worldX = chunkX * TerrainGenerator.CHUNK_WIDTH;
@@ -71,6 +79,7 @@ export class Chunk {
       this.light.fill(0xf0);
       this.isLightDirty = true;
     }
+    this.rgbLight = rgbLight && rgbLight.length === CHUNK_VOLUME ? rgbLight : new Uint16Array(CHUNK_VOLUME);
   }
 
   public get mesh(): THREE.Mesh | null {
@@ -217,8 +226,22 @@ export class Chunk {
     return this.getLightByte(x, y, z) & 0xf;
   }
 
+  public getRgbLightWord(x: number, y: number, z: number): number {
+    if (
+      y < 0 ||
+      y >= TerrainGenerator.CHUNK_HEIGHT ||
+      x < 0 ||
+      x >= TerrainGenerator.CHUNK_WIDTH ||
+      z < 0 ||
+      z >= TerrainGenerator.CHUNK_DEPTH
+    ) {
+      return 0;
+    }
+    return this.rgbLight[this.getIndex(x, y, z)];
+  }
+
   public computeLighting(neighborData?: NeighborChunkLightData, hasSkyLight: boolean = true) {
-    computeChunkLighting(this.data, neighborData, this.light, hasSkyLight);
+    computeChunkLighting(this.data, neighborData, this.light, hasSkyLight, this.rgbLight);
     this.isLightDirty = false;
   }
 
@@ -229,6 +252,9 @@ export class Chunk {
     geo.setAttribute('uv', new THREE.BufferAttribute(buf.uvs, 2));
     geo.setAttribute('color', new THREE.BufferAttribute(buf.colors, 3));
     geo.setAttribute('aLight', new THREE.BufferAttribute(buf.aLight, 2));
+    if (buf.aBlockColor) {
+      geo.setAttribute('aBlockColor', new THREE.BufferAttribute(buf.aBlockColor, 3));
+    }
 
     if (isWater) {
       if (buf.aWaterDepth) {
@@ -313,11 +339,15 @@ export class Chunk {
     waterMaterial: THREE.Material,
     scene: THREE.Scene | null = null,
     updatedLight?: Uint8Array,
-    cutoutShadows: boolean = false
+    cutoutShadows: boolean = false,
+    updatedRgbLight?: Uint16Array
   ) {
     if (updatedLight && updatedLight.length === CHUNK_VOLUME) {
       this.light.set(updatedLight);
       this.isLightDirty = false;
+    }
+    if (updatedRgbLight && updatedRgbLight.length === CHUNK_VOLUME) {
+      this.rgbLight.set(updatedRgbLight);
     }
 
     for (const entry of result.sections) {
@@ -356,6 +386,10 @@ export class Chunk {
         cMesh.castShadow = cutoutShadows;
         cMesh.receiveShadow = true;
         cMesh.frustumCulled = true;
+        const customDepth = (cutoutMaterial as THREE.Material & { customDepthMaterial?: THREE.Material }).customDepthMaterial;
+        if (customDepth) {
+          cMesh.customDepthMaterial = customDepth;
+        }
         cMesh.matrixAutoUpdate = false;
         cMesh.updateMatrix();
         this.sectionCutoutMeshes[s] = cMesh;
@@ -370,6 +404,7 @@ export class Chunk {
         wMesh.frustumCulled = true;
         wMesh.matrixAutoUpdate = false;
         wMesh.updateMatrix();
+        wMesh.layers.set(1);
         this.sectionWaterMeshes[s] = wMesh;
         scene?.add(wMesh);
       }
@@ -390,11 +425,15 @@ export class Chunk {
     cutoutMaterial: THREE.Material,
     waterMaterial: THREE.Material,
     updatedLight?: Uint8Array,
-    cutoutShadows: boolean = false
+    cutoutShadows: boolean = false,
+    updatedRgbLight?: Uint16Array
   ): { solid: THREE.Mesh | null; cutout: THREE.Mesh | null; water: THREE.Mesh | null } {
     if (updatedLight && updatedLight.length === CHUNK_VOLUME) {
       this.light.set(updatedLight);
       this.isLightDirty = false;
+    }
+    if (updatedRgbLight && updatedRgbLight.length === CHUNK_VOLUME) {
+      this.rgbLight.set(updatedRgbLight);
     }
 
     this.disposeMeshes();
@@ -429,6 +468,10 @@ export class Chunk {
       cm.castShadow = cutoutShadows;
       cm.receiveShadow = true;
       cm.frustumCulled = true;
+      const customDepth = (cutoutMaterial as THREE.Material & { customDepthMaterial?: THREE.Material }).customDepthMaterial;
+      if (customDepth) {
+        cm.customDepthMaterial = customDepth;
+      }
       cm.matrixAutoUpdate = false;
       cm.updateMatrix();
       this.sectionCutoutMeshes[0] = cm;
@@ -442,6 +485,7 @@ export class Chunk {
       wm.frustumCulled = true;
       wm.matrixAutoUpdate = false;
       wm.updateMatrix();
+      wm.layers.set(1);
       this.sectionWaterMeshes[0] = wm;
     }
 
@@ -505,7 +549,7 @@ export class Chunk {
         this.light,
         this.biomes,
         neighborData,
-        { smoothLighting, seaLevel: TerrainGenerator.SEA_LEVEL },
+        { smoothLighting, seaLevel: TerrainGenerator.SEA_LEVEL, rgbLight: this.rgbLight },
         maskToBuild
       );
       this.applySectionMeshes(
@@ -527,7 +571,7 @@ export class Chunk {
       this.light,
       this.biomes,
       neighborData,
-      { smoothLighting, seaLevel: TerrainGenerator.SEA_LEVEL }
+      { smoothLighting, seaLevel: TerrainGenerator.SEA_LEVEL, rgbLight: this.rgbLight }
     );
 
     return this.applyMeshedBuffers(

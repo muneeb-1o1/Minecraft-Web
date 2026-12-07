@@ -252,6 +252,11 @@ export interface GraphicsPresetConfig {
   parallaxStrength: number;
   sharpenStrength: number;
   skyIblStrength: number;
+  anisotropy: number;
+  cloudSteps: number;
+  ssrEnabled: boolean;
+  ssrSteps: number;
+  csmEnabled: boolean;
 }
 
 export const GRAPHICS_PRESET_ORDER: readonly GraphicsPreset[] = [
@@ -289,7 +294,12 @@ const POTATO_CFG: GraphicsPresetConfig = {
   ssaoStrength: 0.0,
   parallaxStrength: 0.0,
   sharpenStrength: 0.0,
-  skyIblStrength: 0.0
+  skyIblStrength: 0.0,
+  anisotropy: 1,
+  cloudSteps: 0,
+  ssrEnabled: false,
+  ssrSteps: 0,
+  csmEnabled: false
 };
 
 const LOW_CFG: GraphicsPresetConfig = {
@@ -318,7 +328,12 @@ const LOW_CFG: GraphicsPresetConfig = {
   ssaoStrength: 0.0,
   parallaxStrength: 0.0,
   sharpenStrength: 0.0,
-  skyIblStrength: 0.15
+  skyIblStrength: 0.15,
+  anisotropy: 2,
+  cloudSteps: 0,
+  ssrEnabled: false,
+  ssrSteps: 0,
+  csmEnabled: false
 };
 
 export const GRAPHICS_PRESET_CONFIGS: Record<GraphicsPreset, GraphicsPresetConfig> & {
@@ -337,7 +352,7 @@ export const GRAPHICS_PRESET_CONFIGS: Record<GraphicsPreset, GraphicsPresetConfi
     bloomEnabled: false,
     bloomStrength: 0.10,
     bloomRadius: 0.28,
-    bloomThreshold: 0.94,
+    bloomThreshold: 0.98,
     godRaysEnabled: false,
     renderDistance: 5,
     lodRadiusChunks: 16,
@@ -353,19 +368,24 @@ export const GRAPHICS_PRESET_CONFIGS: Record<GraphicsPreset, GraphicsPresetConfi
     ssaoStrength: 0.0,
     parallaxStrength: 0.0,
     sharpenStrength: 0.0,
-    skyIblStrength: 0.55
+    skyIblStrength: 0.55,
+    anisotropy: 4,
+    cloudSteps: 2,
+    ssrEnabled: false,
+    ssrSteps: 0,
+    csmEnabled: false
   },
   high: {
     id: 'high',
     label: 'High (HDR + SSAO + God Rays)',
     shadowResolution: 2048,
-    cutoutShadows: false,
+    cutoutShadows: true,
     shadowFrustum: 56,
     cloudQuality: 'fancy',
     bloomEnabled: true,
-    bloomStrength: 0.16,
-    bloomRadius: 0.34,
-    bloomThreshold: 0.92,
+    bloomStrength: 0.14,
+    bloomRadius: 0.36,
+    bloomThreshold: 0.98,
     godRaysEnabled: true,
     renderDistance: 6,
     lodRadiusChunks: 20,
@@ -378,10 +398,15 @@ export const GRAPHICS_PRESET_CONFIGS: Record<GraphicsPreset, GraphicsPresetConfi
     contrast: 1.01,
     saturation: 1.02,
     vignetteStrength: 0.014,
-    ssaoStrength: 0.62,
+    ssaoStrength: 0.65,
     parallaxStrength: 0.55,
-    sharpenStrength: 0.26,
-    skyIblStrength: 0.82
+    sharpenStrength: 0.28,
+    skyIblStrength: 0.82,
+    anisotropy: 4,
+    cloudSteps: 6,
+    ssrEnabled: true,
+    ssrSteps: 6,
+    csmEnabled: false
   },
   ultra: {
     id: 'ultra',
@@ -391,9 +416,9 @@ export const GRAPHICS_PRESET_CONFIGS: Record<GraphicsPreset, GraphicsPresetConfi
     shadowFrustum: 64,
     cloudQuality: 'fancy',
     bloomEnabled: true,
-    bloomStrength: 0.20,
-    bloomRadius: 0.40,
-    bloomThreshold: 0.90,
+    bloomStrength: 0.18,
+    bloomRadius: 0.42,
+    bloomThreshold: 0.96,
     godRaysEnabled: true,
     renderDistance: 7,
     lodRadiusChunks: 24,
@@ -406,10 +431,15 @@ export const GRAPHICS_PRESET_CONFIGS: Record<GraphicsPreset, GraphicsPresetConfi
     contrast: 1.02,
     saturation: 1.03,
     vignetteStrength: 0.018,
-    ssaoStrength: 0.78,
+    ssaoStrength: 0.80,
     parallaxStrength: 0.90,
-    sharpenStrength: 0.34,
-    skyIblStrength: 1.0
+    sharpenStrength: 0.36,
+    skyIblStrength: 1.0,
+    anisotropy: 8,
+    cloudSteps: 8,
+    ssrEnabled: true,
+    ssrSteps: 12,
+    csmEnabled: true
   },
   cinematic: {
     id: 'cinematic',
@@ -419,9 +449,9 @@ export const GRAPHICS_PRESET_CONFIGS: Record<GraphicsPreset, GraphicsPresetConfi
     shadowFrustum: 72,
     cloudQuality: 'fancy',
     bloomEnabled: true,
-    bloomStrength: 0.23,
-    bloomRadius: 0.45,
-    bloomThreshold: 0.88,
+    bloomStrength: 0.21,
+    bloomRadius: 0.46,
+    bloomThreshold: 0.94,
     godRaysEnabled: true,
     renderDistance: 8,
     lodRadiusChunks: 26,
@@ -437,7 +467,12 @@ export const GRAPHICS_PRESET_CONFIGS: Record<GraphicsPreset, GraphicsPresetConfi
     ssaoStrength: 0.90,
     parallaxStrength: 1.15,
     sharpenStrength: 0.42,
-    skyIblStrength: 1.15
+    skyIblStrength: 1.15,
+    anisotropy: 8,
+    cloudSteps: 10,
+    ssrEnabled: true,
+    ssrSteps: 16,
+    csmEnabled: true
   }
 };
 
@@ -513,11 +548,13 @@ export function detectRecommendedPreset(hints?: HardwareDetectionHints): Graphic
 
 export class AdaptiveFpsGuardian {
   public static readonly MIN_SCALE = 0.65;
+  public static readonly HIGH_TIER_MIN_SCALE = 0.75;
   public static readonly LOW_FPS_THRESHOLD = 45;
   public static readonly RECOVERY_FPS_THRESHOLD = 57;
 
   private active: boolean = true;
   private manualOverride: boolean = false;
+  private minScale: number = AdaptiveFpsGuardian.MIN_SCALE;
   private baseScale: number = 1.0;
   private currentScale: number = 1.0;
   private smoothedFps: number = 60;
@@ -527,8 +564,12 @@ export class AdaptiveFpsGuardian {
   private cooldownRemainingSec: number = 0;
 
   public configure(preset: GraphicsPreset, baseScale: number, preserveManualOverride: boolean = false) {
-    this.active = preset === 'medium' || preset === 'low' || preset === 'potato';
-    this.baseScale = Math.max(AdaptiveFpsGuardian.MIN_SCALE, normalizeRenderScale(baseScale));
+    this.active = preset !== 'cinematic';
+    this.minScale =
+      preset === 'high' || preset === 'ultra'
+        ? AdaptiveFpsGuardian.HIGH_TIER_MIN_SCALE
+        : AdaptiveFpsGuardian.MIN_SCALE;
+    this.baseScale = Math.max(this.minScale, normalizeRenderScale(baseScale));
     if (!preserveManualOverride) {
       this.manualOverride = false;
     }
@@ -549,7 +590,7 @@ export class AdaptiveFpsGuardian {
   public setManualOverride(locked: boolean, scale?: number) {
     this.manualOverride = locked;
     if (scale !== undefined) {
-      this.baseScale = Math.max(AdaptiveFpsGuardian.MIN_SCALE, normalizeRenderScale(scale));
+      this.baseScale = Math.max(this.minScale, normalizeRenderScale(scale));
       this.currentScale = this.baseScale;
     }
     this.lowFpsDurationSec = 0;
@@ -558,6 +599,10 @@ export class AdaptiveFpsGuardian {
 
   public getCurrentScale(): number {
     return this.currentScale;
+  }
+
+  public getMinScale(): number {
+    return this.minScale;
   }
 
   public getSmoothedFps(): number {
@@ -593,10 +638,10 @@ export class AdaptiveFpsGuardian {
       if (
         this.lowFpsDurationSec >= 2.2 &&
         this.cooldownRemainingSec <= 0 &&
-        this.currentScale > AdaptiveFpsGuardian.MIN_SCALE + 0.01
+        this.currentScale > this.minScale + 0.01
       ) {
         this.currentScale = Math.max(
-          AdaptiveFpsGuardian.MIN_SCALE,
+          this.minScale,
           Math.round((this.currentScale - 0.12) * 100) / 100
         );
         this.lowFpsDurationSec = 0;

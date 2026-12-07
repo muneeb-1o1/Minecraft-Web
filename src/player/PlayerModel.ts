@@ -50,6 +50,7 @@ export class PlayerModel {
   private extrudedItemMaterial: THREE.MeshStandardMaterial;
   private faceMaterial: THREE.MeshStandardMaterial | null = null;
   private faceTexture: THREE.CanvasTexture | null = null;
+  private materialPatcher: ((mat: THREE.Material) => void) | null = null;
 
   // Animation state
   private walkTimer: number = 0;
@@ -290,6 +291,7 @@ export class PlayerModel {
 
     const faceMat = new THREE.MeshStandardMaterial({ map: faceTexture, roughness: 0.8 });
     this.faceMaterial = faceMat;
+    this.materialPatcher?.(faceMat);
     const hairMat = this.hairMaterial;
     const skinMat = this.skinMaterial;
 
@@ -508,15 +510,47 @@ export class PlayerModel {
     if (BLOCK_DEFS[heldItemId]) {
       // Mini voxel block using atlas tile UVs on a BoxGeometry
       const blockGeo = new THREE.BoxGeometry(0.22, 0.22, 0.22);
-      const blockMesh = new THREE.Mesh(
-        blockGeo,
-        new THREE.MeshStandardMaterial({ map: this.atlas.texture, roughness: 0.85 })
-      );
+      const blockMat = new THREE.MeshStandardMaterial({ map: this.atlas.texture, roughness: 0.85 });
+      this.materialPatcher?.(blockMat);
+      const blockMesh = new THREE.Mesh(blockGeo, blockMat);
       blockMesh.castShadow = true;
       blockMesh.position.set(0, -0.1, -0.15);
       blockMesh.rotation.set(0.3, 0.5, 0);
       this.handAttachment.add(blockMesh);
       this.heldItemMesh = blockMesh;
+    }
+  }
+
+  public patchMaterials(patcher: (mat: THREE.Material) => void) {
+    this.materialPatcher = patcher;
+    const mats: THREE.Material[] = [
+      this.skinMaterial,
+      this.hairMaterial,
+      this.shirtMaterial,
+      this.pantsMaterial,
+      this.shoesMaterial,
+      this.leatherArmorMaterial,
+      this.goldenArmorMaterial,
+      this.ironArmorMaterial,
+      this.diamondArmorMaterial,
+      this.netheriteArmorMaterial,
+      this.extrudedItemMaterial
+    ];
+    if (this.faceMaterial) mats.push(this.faceMaterial);
+    for (const mat of mats) {
+      patcher(mat);
+    }
+    if (this.heldItemMesh) {
+      this.heldItemMesh.traverse((child) => {
+        if ((child as THREE.Mesh).isMesh) {
+          const mesh = child as THREE.Mesh;
+          if (Array.isArray(mesh.material)) {
+            mesh.material.forEach((m) => patcher(m));
+          } else if (mesh.material) {
+            patcher(mesh.material);
+          }
+        }
+      });
     }
   }
 

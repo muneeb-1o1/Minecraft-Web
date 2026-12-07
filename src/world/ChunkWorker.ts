@@ -34,6 +34,7 @@ export interface MeshChunkRequest {
   computeLight: boolean;
   data: Uint8Array;
   light: Uint8Array;
+  rgbLight?: Uint16Array;
   biomes: Uint8Array;
   neighbors?: NeighborMeshData;
 }
@@ -50,6 +51,7 @@ export interface MeshChunkSectionsRequest {
   computeLight: boolean;
   data: Uint8Array;
   light: Uint8Array;
+  rgbLight?: Uint16Array;
   biomes: Uint8Array;
   neighbors?: NeighborMeshData;
 }
@@ -77,6 +79,7 @@ export interface GenerateChunkResponse {
   data: Uint8Array;
   biomes: Uint8Array;
   light: Uint8Array;
+  rgbLight: Uint16Array;
 }
 
 export interface MeshChunkResponse {
@@ -86,6 +89,7 @@ export interface MeshChunkResponse {
   cz: number;
   meshVersion: number;
   light: Uint8Array;
+  rgbLight: Uint16Array;
   mesh: ChunkMeshResult;
 }
 
@@ -96,6 +100,7 @@ export interface MeshChunkSectionsResponse {
   cz: number;
   meshVersion: number;
   light: Uint8Array;
+  rgbLight: Uint16Array;
   sectionsResult: ChunkSectionsMeshResult;
 }
 
@@ -140,6 +145,7 @@ function collectBufferTransfers(buf: MeshGeometryBuffers | null, transfers: Tran
   pushUniqueTransfer(transfers, buf.colors.buffer);
   pushUniqueTransfer(transfers, buf.aLight.buffer);
   pushUniqueTransfer(transfers, buf.indices.buffer);
+  if (buf.aBlockColor) pushUniqueTransfer(transfers, buf.aBlockColor.buffer);
   if (buf.aFoliage) pushUniqueTransfer(transfers, buf.aFoliage.buffer);
   if (buf.aWaterDepth) pushUniqueTransfer(transfers, buf.aWaterDepth.buffer);
   if (buf.aTileRect) pushUniqueTransfer(transfers, buf.aTileRect.buffer);
@@ -159,7 +165,8 @@ if (typeof self !== 'undefined' && typeof workerSelf.postMessage === 'function')
       const biomes = new Uint8Array(TerrainGenerator.CHUNK_WIDTH * TerrainGenerator.CHUNK_DEPTH);
       const data = gen.generateChunkData(req.cx, req.cz, biomes);
       const hasSkyLight = req.dimension === 'overworld' || req.dimension === 'end';
-      const light = computeChunkLighting(data, undefined, undefined, hasSkyLight);
+      const rgbLight = new Uint16Array(data.length);
+      const light = computeChunkLighting(data, undefined, undefined, hasSkyLight, rgbLight);
 
       const response: GenerateChunkResponse = {
         type: 'generated',
@@ -168,17 +175,21 @@ if (typeof self !== 'undefined' && typeof workerSelf.postMessage === 'function')
         cz: req.cz,
         data,
         biomes,
-        light
+        light,
+        rgbLight
       };
 
-      workerSelf.postMessage(response, [data.buffer, biomes.buffer, light.buffer]);
+      workerSelf.postMessage(response, [data.buffer, biomes.buffer, light.buffer, rgbLight.buffer]);
       return;
     }
 
     if (req.type === 'meshSections') {
       const hasSkyLight = req.dimension === 'overworld' || req.dimension === 'end';
+      const rgbLight = req.rgbLight && req.rgbLight.length === req.data.length
+        ? req.rgbLight
+        : new Uint16Array(req.data.length);
       const light = req.computeLight
-        ? computeChunkLighting(req.data, req.neighbors, req.light, hasSkyLight)
+        ? computeChunkLighting(req.data, req.neighbors, req.light, hasSkyLight, rgbLight)
         : req.light;
 
       const sectionsResult = meshChunkSections(
@@ -190,13 +201,15 @@ if (typeof self !== 'undefined' && typeof workerSelf.postMessage === 'function')
         req.neighbors,
         {
           smoothLighting: req.smoothLighting,
-          seaLevel: TerrainGenerator.SEA_LEVEL
+          seaLevel: TerrainGenerator.SEA_LEVEL,
+          rgbLight
         },
         req.sectionMask
       );
 
       const transfers: Transferable[] = [];
       pushUniqueTransfer(transfers, light.buffer);
+      pushUniqueTransfer(transfers, rgbLight.buffer);
       for (const sec of sectionsResult.sections) {
         collectBufferTransfers(sec.solid, transfers);
         collectBufferTransfers(sec.cutout, transfers);
@@ -210,6 +223,7 @@ if (typeof self !== 'undefined' && typeof workerSelf.postMessage === 'function')
         cz: req.cz,
         meshVersion: req.meshVersion,
         light,
+        rgbLight,
         sectionsResult
       };
 
@@ -219,8 +233,11 @@ if (typeof self !== 'undefined' && typeof workerSelf.postMessage === 'function')
 
     if (req.type === 'mesh') {
       const hasSkyLight = req.dimension === 'overworld' || req.dimension === 'end';
+      const rgbLight = req.rgbLight && req.rgbLight.length === req.data.length
+        ? req.rgbLight
+        : new Uint16Array(req.data.length);
       const light = req.computeLight
-        ? computeChunkLighting(req.data, req.neighbors, req.light, hasSkyLight)
+        ? computeChunkLighting(req.data, req.neighbors, req.light, hasSkyLight, rgbLight)
         : req.light;
 
       const mesh = meshChunkData(
@@ -232,12 +249,14 @@ if (typeof self !== 'undefined' && typeof workerSelf.postMessage === 'function')
         req.neighbors,
         {
           smoothLighting: req.smoothLighting,
-          seaLevel: TerrainGenerator.SEA_LEVEL
+          seaLevel: TerrainGenerator.SEA_LEVEL,
+          rgbLight
         }
       );
 
       const transfers: Transferable[] = [];
       pushUniqueTransfer(transfers, light.buffer);
+      pushUniqueTransfer(transfers, rgbLight.buffer);
       collectBufferTransfers(mesh.solid, transfers);
       collectBufferTransfers(mesh.cutout, transfers);
       collectBufferTransfers(mesh.water, transfers);
@@ -249,6 +268,7 @@ if (typeof self !== 'undefined' && typeof workerSelf.postMessage === 'function')
         cz: req.cz,
         meshVersion: req.meshVersion,
         light,
+        rgbLight,
         mesh
       };
 
