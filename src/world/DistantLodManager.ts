@@ -53,7 +53,7 @@ export class DistantLodManager {
       vertexColors: true,
       side: THREE.FrontSide
     });
-    mat.customProgramCacheKey = () => 'horizon_lod_v2';
+    mat.customProgramCacheKey = () => 'horizon_lod_v3';
     mat.onBeforeCompile = (shader) => {
       shader.uniforms.uPlayerPos = this.uniforms.uPlayerPos;
       shader.uniforms.uLodInnerRadius = this.uniforms.uLodInnerRadius;
@@ -131,8 +131,9 @@ export class DistantLodManager {
           `
         )
         .replace(
-          '#include <fog_fragment>',
+          '#include <opaque_fragment>',
           `
+          #include <opaque_fragment>
           vec2 deltaXZ = vLodWorldPos.xz - uPlayerPos.xz;
           float radialDist = length(deltaXZ);
           if (radialDist < uLodInnerRadius) {
@@ -162,10 +163,11 @@ export class DistantLodManager {
             vec3 skyRefl = mix(uHorizonColor, uZenithColor, clamp(max(reflDir.y, 0.0) * 0.85, 0.0, 1.0));
             float sunGlint = pow(max(dot(reflDir, sunD), 0.0), 72.0) * smoothstep(-0.08, 0.35, sunD.y) * (1.0 - uRainIntensity * 0.72);
             float moonGlint = pow(max(dot(reflDir, -sunD), 0.0), 56.0) * smoothstep(-0.04, -0.22, sunD.y) * smoothstep(0.02, 0.35, -sunD.y) * (1.0 - uRainIntensity * 0.78);
-            gl_FragColor.rgb = mix(gl_FragColor.rgb, linearToOutputTexel(vec4(uWaterDeepColor, 1.0)).rgb, 0.38);
-            gl_FragColor.rgb = mix(gl_FragColor.rgb, linearToOutputTexel(vec4(skyRefl, 1.0)).rgb, clamp(fresnel * 0.80, 0.0, 0.90));
-            gl_FragColor.rgb += linearToOutputTexel(vec4(uSunColor * sunGlint * 0.68, 1.0)).rgb;
-            gl_FragColor.rgb += linearToOutputTexel(vec4(vec3(0.76, 0.88, 1.0) * moonGlint * 0.36, 1.0)).rgb;
+            float lodDayVis = mix(0.11, 1.0, smoothstep(-0.20, 0.24, sunD.y));
+            gl_FragColor.rgb = mix(gl_FragColor.rgb, uWaterDeepColor * lodDayVis, 0.38);
+            gl_FragColor.rgb = mix(gl_FragColor.rgb, skyRefl, clamp(fresnel * 0.80, 0.0, 0.90));
+            gl_FragColor.rgb += uSunColor * sunGlint * 0.68;
+            gl_FragColor.rgb += vec3(0.76, 0.88, 1.0) * moonGlint * 0.36;
           } else {
             // Crisp quantized micro-voxel foliage/soil variation + geological rock cliff strata + distant woodland canopy relief
             vec2 microCell = floor(vLodWorldPos.xz * 0.5);
@@ -186,13 +188,14 @@ export class DistantLodManager {
           float sunScatter = pow(max(dot(lodViewDir, sunD), 0.0), 5.0) * smoothstep(-0.18, 0.36, sunD.y);
           aerialCol = mix(aerialCol, uSunColor, clamp(sunScatter * 0.45 * (1.0 - uRainIntensity * 0.72), 0.0, 0.55));
 
-          float distFog = smoothstep(uFogRange * 0.26, uLodOuterRadius * 0.99, radialDist);
+          float distFog = smoothstep(uFogRange * 0.40, uLodOuterRadius * 0.99, radialDist);
           float valleyBand = exp(-max(0.0, vLodWorldPos.y - (uSeaLevel + 2.0)) * 0.14);
           float valleyMist = (1.0 - exp(-lodCamDist * 0.012)) * valleyBand * uMistStrength;
           float totalFog = clamp(max(distFog, valleyMist * 0.58), 0.0, 1.0);
-          gl_FragColor.rgb = mix(gl_FragColor.rgb, linearToOutputTexel(vec4(aerialCol, 1.0)).rgb, totalFog);
+          gl_FragColor.rgb = mix(gl_FragColor.rgb, aerialCol, totalFog);
           `
-        );
+        )
+        .replace('#include <fog_fragment>', '');
     };
     mat.needsUpdate = true;
     return mat;

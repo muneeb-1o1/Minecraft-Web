@@ -142,6 +142,7 @@ export class Player {
   private steveSleeveMat: THREE.MeshStandardMaterial | null = null;
   private heldTorchStickMat: THREE.MeshStandardMaterial | null = null;
   private heldTorchHeadMat: THREE.MeshStandardMaterial | null = null;
+  private materialPatcher: ((mat: THREE.Material) => void) | null = null;
   private enchantShimmerTime: number = 0;
 
   // Vehicle mounting (boat, minecart)
@@ -244,8 +245,9 @@ export class Player {
     this.handContainer.position.set(0.35, -0.35, -0.55);
     this.camera.add(this.handContainer);
 
-    // Dynamic hand-held torch lighting (permanently visible=true to avoid GLSL shader recompiles)
+    // Dynamic hand-held torch lighting (descriptor kept for standalone tests; World slot 0 owns scene light when managed)
     this.handTorchLight = new THREE.PointLight(0xffaa44, 0, 16);
+    this.handTorchLight.layers.enable(1);
     this.handTorchLight.visible = true;
     this.handContainer.add(this.handTorchLight);
 
@@ -268,6 +270,20 @@ export class Player {
       }
       return false;
     };
+  }
+
+  private worldManagedHeldLight: boolean = false;
+
+  public setWorldManagedHeldLight(managed: boolean) {
+    this.worldManagedHeldLight = managed;
+    if (!this.handTorchLight) return;
+    if (managed) {
+      if (this.handTorchLight.parent === this.handContainer) {
+        this.handContainer.remove(this.handTorchLight);
+      }
+    } else if (this.dynamicTorchEnabled && this.handTorchLight.parent !== this.handContainer) {
+      this.handContainer.add(this.handTorchLight);
+    }
   }
 
   public togglePerspective() {
@@ -306,8 +322,8 @@ export class Player {
     this.dynamicTorchEnabled = enabled;
     if (!this.handTorchLight) return;
     this.handTorchLight.visible = true;
-    if (!enabled) {
-      this.handTorchLight.intensity = 0;
+    if (!enabled || this.worldManagedHeldLight) {
+      if (!enabled) this.handTorchLight.intensity = 0;
       if (this.handTorchLight.parent === this.handContainer) {
         this.handContainer.remove(this.handTorchLight);
       }
@@ -1298,6 +1314,9 @@ export class Player {
       this.steveSleeveMat = new THREE.MeshStandardMaterial({ color: 0x009ea0, roughness: 0.72 });
     }
 
+    this.materialPatcher?.(this.steveArmMat);
+    this.materialPatcher?.(this.steveSleeveMat);
+
     return { armMat: this.steveArmMat, sleeveMat: this.steveSleeveMat };
   }
 
@@ -1559,6 +1578,7 @@ export class Player {
           roughness: 0.78,
           metalness: 0.02
         });
+        this.materialPatcher?.(this.heldTorchStickMat);
       }
       if (!this.heldTorchHeadMat) {
         this.heldTorchHeadMat = new THREE.MeshStandardMaterial({
@@ -1568,6 +1588,7 @@ export class Player {
           emissiveIntensity: 1.5,
           roughness: 0.15
         });
+        this.materialPatcher?.(this.heldTorchHeadMat);
       }
 
       const stickGeo = this.createSubUVBoxGeometry(
@@ -1658,6 +1679,7 @@ export class Player {
           emissive: new THREE.Color(0x9b4dff),
           emissiveIntensity: 0.35
         });
+        this.materialPatcher?.(mat);
       }
       this.heldItemMesh = new THREE.Mesh(blockGeo, mat);
       this.heldItemMesh.position.set(0, 0, 0);
@@ -1667,6 +1689,7 @@ export class Player {
       // Fallback voxel cube
       const itemGeo = new THREE.BoxGeometry(0.12, 0.12, 0.12);
       const itemMat = new THREE.MeshLambertMaterial({ color: 0xcccccc });
+      this.materialPatcher?.(itemMat);
       this.heldItemMesh = new THREE.Mesh(itemGeo, itemMat);
       this.heldItemMesh.rotation.set(Math.PI / 6, Math.PI / 4, 0);
       this.handContainer.add(this.heldItemMesh);
@@ -1854,6 +1877,28 @@ export class Player {
       const lifeRatio = 1 - progress;
       const scale = p.initialScale * (0.3 + 0.7 * lifeRatio);
       p.mesh.scale.set(scale, scale, scale);
+    }
+  }
+
+  public patchMaterials(patcher: (mat: THREE.Material) => void) {
+    this.materialPatcher = patcher;
+    patcher(this.heldExtrudedMat);
+    patcher(this.heldEnchantedMat);
+    if (this.steveArmMat) patcher(this.steveArmMat);
+    if (this.steveSleeveMat) patcher(this.steveSleeveMat);
+    if (this.heldTorchStickMat) patcher(this.heldTorchStickMat);
+    if (this.heldTorchHeadMat) patcher(this.heldTorchHeadMat);
+    if (this.heldItemMesh) {
+      this.heldItemMesh.traverse((child) => {
+        if ((child as THREE.Mesh).isMesh) {
+          const mesh = child as THREE.Mesh;
+          if (Array.isArray(mesh.material)) {
+            mesh.material.forEach((m) => patcher(m));
+          } else if (mesh.material && mesh.material !== this.world.terrainMaterial) {
+            patcher(mesh.material);
+          }
+        }
+      });
     }
   }
 

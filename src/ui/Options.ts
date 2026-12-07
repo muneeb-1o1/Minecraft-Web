@@ -627,7 +627,7 @@ export class OptionsManager {
         toneMapping: 'aces',
         exposurePercent: 100,
         godRaysEnabled: false,
-        bloomEnabled: true,
+        bloomEnabled: false,
         smoothLighting: true,
         waterShimmer: true,
         fogEnabled: true,

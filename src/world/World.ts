@@ -26,6 +26,7 @@ import {
   normalizeGraphicsPreset,
   normalizeGraphicsVariant
 } from '../config/GraphicsSettings';
+import type { OpaqueSnapshotInfo } from '../shaders/RTXPipeline';
 
 export interface RaycastHit {
   hit: boolean;
@@ -59,6 +60,24 @@ export interface WorldPerfStats {
   priorityQueue: number;
   pendingWorkers: number;
 }
+
+const SHARED_ENTITY_UNIFORMS = {
+  uSunDirection: { value: new THREE.Vector3(0.4, 0.8, 0.4) },
+  uSunColor: { value: new THREE.Color(0xffffff) },
+  uSkyColor: { value: new THREE.Color(0x87ceeb) },
+  uZenithColor: { value: new THREE.Color(0x4a90d9) },
+  uHorizonColor: { value: new THREE.Color(0xc5e3f6) },
+  uSunIntensity: { value: 1.0 },
+  uFogRange: { value: 96.0 },
+  uMistStrength: { value: 0.35 },
+  uRainIntensity: { value: 0.0 },
+  uSeaLevel: { value: 48.0 },
+  uUnderwater: { value: 0.0 },
+  uDetailLevel: { value: 1.0 },
+  uShadowCoolness: { value: 0.4 },
+  uEntityLightGrid: { value: null as THREE.Texture | null },
+  uEntityGridOrigin: { value: new THREE.Vector3(0, 48, 0) }
+};
 
 export class World {
   public scene: THREE.Scene;
@@ -99,7 +118,7 @@ export class World {
   private pendingLodRequests: Map<number, { tx: number; tz: number; dimension: WorkerDimension }> = new Map();
   private lastLodCenterX: number = 0;
   private lastLodCenterZ: number = 0;
-  private readyMeshQueue: { chunk: Chunk; mesh?: ChunkMeshResult; sectionsResult?: ChunkSectionsMeshResult; light: Uint8Array; meshVersion: number; priority: boolean }[] = [];
+  private readyMeshQueue: { chunk: Chunk; mesh?: ChunkMeshResult; sectionsResult?: ChunkSectionsMeshResult; light: Uint8Array; rgbLight?: Uint16Array; meshVersion: number; priority: boolean }[] = [];
 
   // 1-entry chunk cache & zero-GC scratch state for hot block/raycast lookups
   private lastChunkCX: number = 999999;
@@ -122,8 +141,16 @@ export class World {
 
   public terrainMaterial: THREE.MeshStandardMaterial;
   public cutoutMaterial: THREE.MeshStandardMaterial;
+  public cutoutDepthMaterial: THREE.MeshDepthMaterial;
   public waterMaterial: THREE.MeshStandardMaterial;
   public currentGraphicsVariant: GraphicsVariant = 'photoreal';
+  private maxAnisotropy: number = 1;
+  private activeAnisotropy: number = 4;
+  private fallbackBlackTex: THREE.DataTexture;
+  private entityGridData: Uint8Array<ArrayBuffer>;
+  private entityLightGridTex: THREE.DataTexture;
+  private entityGridOrigin: THREE.Vector3 = new THREE.Vector3(0, -999, 0);
+  private entityGridTimer: number = 0;
 
   public waterUniforms: {
     uTime: { value: number };
@@ -147,6 +174,16 @@ export class World {
     uWaterClarity: { value: number };
     uRealisticClouds: { value: number };
     uCloudOffset: { value: THREE.Vector2 };
+    uOpaqueColorMap: { value: THREE.Texture };
+    uOpaqueDepthMap: { value: THREE.Texture };
+    uHasOpaqueSnapshot: { value: number };
+    uSsrEnabled: { value: number };
+    uSsrSteps: { value: number };
+    uResolution: { value: THREE.Vector2 };
+    uCameraNear: { value: number };
+    uCameraFar: { value: number };
+    uProjMatrix: { value: THREE.Matrix4 };
+    uInvProjMatrix: { value: THREE.Matrix4 };
   };
 
   public terrainUniforms: {
@@ -175,6 +212,16 @@ export class World {
     uLavaTileRect: { value: THREE.Vector4 };
     uPortalTileRect: { value: THREE.Vector4 };
     uEndPortalTileRect: { value: THREE.Vector4 };
+    uPuddleSsrMap: { value: THREE.Texture };
+    uHasPuddleSsr: { value: number };
+    uPrevViewProjMatrix: { value: THREE.Matrix4 };
+    uSsrEnabled: { value: number };
+    uSsrSteps: { value: number };
+    uFarShadowMap: { value: THREE.Texture };
+    uFarShadowMatrix: { value: THREE.Matrix4 };
+    uCsmEnabled: { value: number };
+    uEntityLightGrid: { value: THREE.Texture };
+    uEntityGridOrigin: { value: THREE.Vector3 };
   };
 
   constructor(
@@ -189,6 +236,27 @@ export class World {
     this.generator = new TerrainGenerator(seed, worldType);
     this.fluidSimulator = new FluidSimulator(this);
     this.lodManager = new DistantLodManager(scene);
+    this.fallbackBlackTex = new THREE.DataTexture(
+      new Uint8Array([0, 0, 0, 255]),
+      1,
+      1,
+      THREE.RGBAFormat
+    );
+    this.fallbackBlackTex.needsUpdate = true;
+
+    this.entityGridData = new Uint8Array(128 * 128 * 4);
+    for (let i = 3; i < this.entityGridData.length; i += 4) {
+      this.entityGridData[i] = 255;
+    }
+    this.entityLightGridTex = new THREE.DataTexture(
+      this.entityGridData,
+      128,
+      128,
+      THREE.RGBAFormat
+    );
+    this.entityLightGridTex.minFilter = THREE.NearestFilter;
+    this.entityLightGridTex.magFilter = THREE.NearestFilter;
+    this.entityLightGridTex.needsUpdate = true;
 
     const tileRectVec = (index: number) => {
       const [u0, v0, u1, v1] = TextureAtlas.getUV(index);
@@ -216,7 +284,17 @@ export class World {
       uUnderwater: { value: 0.0 },
       uWaterClarity: { value: 1.0 },
       uRealisticClouds: { value: 1.0 },
-      uCloudOffset: { value: new THREE.Vector2(0, 0) }
+      uCloudOffset: { value: new THREE.Vector2(0, 0) },
+      uOpaqueColorMap: { value: this.fallbackBlackTex },
+      uOpaqueDepthMap: { value: this.fallbackBlackTex },
+      uHasOpaqueSnapshot: { value: 0.0 },
+      uSsrEnabled: { value: 0.0 },
+      uSsrSteps: { value: 0.0 },
+      uResolution: { value: new THREE.Vector2(1280, 720) },
+      uCameraNear: { value: 0.1 },
+      uCameraFar: { value: 360.0 },
+      uProjMatrix: { value: new THREE.Matrix4() },
+      uInvProjMatrix: { value: new THREE.Matrix4() }
     };
 
     this.terrainUniforms = {
@@ -244,10 +322,20 @@ export class World {
       uWaterTileRect: { value: tileRectVec(TextureIndex.WATER) },
       uLavaTileRect: { value: tileRectVec(TextureIndex.LAVA) },
       uPortalTileRect: { value: tileRectVec(TextureIndex.PORTAL) },
-      uEndPortalTileRect: { value: tileRectVec(TextureIndex.END_PORTAL) }
+      uEndPortalTileRect: { value: tileRectVec(TextureIndex.END_PORTAL) },
+      uPuddleSsrMap: { value: this.fallbackBlackTex },
+      uHasPuddleSsr: { value: 0.0 },
+      uPrevViewProjMatrix: { value: new THREE.Matrix4() },
+      uSsrEnabled: { value: 0.0 },
+      uSsrSteps: { value: 0.0 },
+      uFarShadowMap: { value: this.fallbackBlackTex },
+      uFarShadowMatrix: { value: new THREE.Matrix4() },
+      uCsmEnabled: { value: 0.0 },
+      uEntityLightGrid: { value: this.entityLightGridTex },
+      uEntityGridOrigin: { value: this.entityGridOrigin }
     };
 
-    // Opaque terrain material with PBR normal/roughness/metalness/emissive maps
+    // Opaque terrain material with PBR normal/roughness/metalness/emissive maps (Early-Z safe, no alphaTest)
     this.terrainMaterial = new THREE.MeshStandardMaterial({
       map: this.atlas.texture,
       normalMap: this.atlas.normalTexture,
@@ -260,7 +348,6 @@ export class World {
       vertexColors: true,
       roughness: 0.88,
       metalness: 1.0,
-      alphaTest: 0.35,
       side: THREE.FrontSide
     });
 
@@ -279,6 +366,13 @@ export class World {
       metalness: 1.0,
       alphaTest: 0.4,
       side: THREE.DoubleSide
+    });
+
+    // Alpha-cutout depth shadow material synchronized with GPU wind sway so foliage casts crisp moving canopy shadows
+    this.cutoutDepthMaterial = new THREE.MeshDepthMaterial({
+      depthPacking: THREE.RGBADepthPacking,
+      map: this.atlas.texture,
+      alphaTest: 0.4
     });
 
     // Translucent water, ice, glass, and portals material
@@ -301,6 +395,8 @@ export class World {
     this.setupWaterMaterialShader();
     this.setupTerrainMaterialShader(this.terrainMaterial, 'terrain');
     this.setupTerrainMaterialShader(this.cutoutMaterial, 'cutout');
+    this.setupCutoutDepthShader(this.cutoutDepthMaterial);
+    (this.cutoutMaterial as THREE.Material & { customDepthMaterial?: THREE.Material }).customDepthMaterial = this.cutoutDepthMaterial;
 
     this.initDynamicTorchLights();
     this.initWorkerPool();
@@ -328,6 +424,7 @@ export class World {
       // Keep visible = true permanently and modulate intensity = 0 when idle so Three.js never recompiles shaders mid-game
       const light = new THREE.PointLight(0xffaa44, 0.0, 12, 1.55);
       light.visible = true;
+      light.layers.enable(1);
       this.scene.add(light);
       this.dynamicTorchLights.push(light);
     }
@@ -415,7 +512,7 @@ export class World {
       const dimMap = this.getChunkMapForDimension(meta.dimension);
       if (dimMap.has(key)) return;
 
-      const chunk = new Chunk(meta.cx, meta.cz, msg.data, msg.biomes, msg.light);
+      const chunk = new Chunk(meta.cx, meta.cz, msg.data, msg.biomes, msg.light, msg.rgbLight);
       dimMap.set(key, chunk);
       this.invalidateChunkCache();
 
@@ -480,6 +577,7 @@ export class World {
           chunk,
           sectionsResult: msg.sectionsResult,
           light: msg.light,
+          rgbLight: msg.rgbLight,
           meshVersion: meta.meshVersion,
           priority: meta.priority
         });
@@ -488,6 +586,7 @@ export class World {
           chunk,
           mesh: msg.mesh,
           light: msg.light,
+          rgbLight: msg.rgbLight,
           meshVersion: meta.meshVersion,
           priority: meta.priority
         });
@@ -514,7 +613,7 @@ export class World {
   }
 
   private setupWaterMaterialShader() {
-    this.waterMaterial.customProgramCacheKey = () => 'voxel_water_v6';
+    this.waterMaterial.customProgramCacheKey = () => 'voxel_water_v9';
     this.waterMaterial.onBeforeCompile = (shader) => {
       shader.uniforms.uTime = this.waterUniforms.uTime;
       shader.uniforms.uShallowColor = this.waterUniforms.uShallowColor;
@@ -539,15 +638,28 @@ export class World {
       shader.uniforms.uCloudOffset = this.waterUniforms.uCloudOffset;
       shader.uniforms.uWaterTileRect = this.terrainUniforms.uWaterTileRect;
       shader.uniforms.uPortalTileRect = this.terrainUniforms.uPortalTileRect;
+      shader.uniforms.uOpaqueColorMap = this.waterUniforms.uOpaqueColorMap;
+      shader.uniforms.uOpaqueDepthMap = this.waterUniforms.uOpaqueDepthMap;
+      shader.uniforms.uHasOpaqueSnapshot = this.waterUniforms.uHasOpaqueSnapshot;
+      shader.uniforms.uSsrEnabled = this.waterUniforms.uSsrEnabled;
+      shader.uniforms.uSsrSteps = this.waterUniforms.uSsrSteps;
+      shader.uniforms.uResolution = this.waterUniforms.uResolution;
+      shader.uniforms.uCameraNear = this.waterUniforms.uCameraNear;
+      shader.uniforms.uCameraFar = this.waterUniforms.uCameraFar;
+      shader.uniforms.uProjMatrix = this.waterUniforms.uProjMatrix;
+      shader.uniforms.uInvProjMatrix = this.waterUniforms.uInvProjMatrix;
 
       shader.vertexShader = `
         attribute vec2 aLight;
+        attribute vec3 aBlockColor;
         attribute float aWaterDepth;
         uniform float uTime;
         uniform float uSeaLevel;
         varying vec3 vCustomWorldPosition;
         varying vec3 vCustomWorldNormal;
+        varying vec3 vCustomViewPos;
         varying vec2 vVoxelLight;
+        varying vec3 vBlockColor;
         varying float vWaterDepth;
         ${shader.vertexShader}
       `
@@ -556,6 +668,7 @@ export class World {
           `
           #include <begin_vertex>
           vVoxelLight = aLight;
+          vBlockColor = aBlockColor;
           vWaterDepth = aWaterDepth;
           // Analytic 3-harmonic surface wave displacement on horizontal water tops
           if (normal.y > 0.5 && aWaterDepth > 0.001) {
@@ -570,6 +683,7 @@ export class World {
           '#include <project_vertex>',
           `
           #include <project_vertex>
+          vCustomViewPos = mvPosition.xyz;
           vCustomWorldPosition = (modelMatrix * vec4(transformed, 1.0)).xyz;
           vCustomWorldNormal = normalize(mat3(modelMatrix) * normal);
           `
@@ -599,9 +713,21 @@ export class World {
         uniform vec2 uCloudOffset;
         uniform vec4 uWaterTileRect;
         uniform vec4 uPortalTileRect;
+        uniform sampler2D uOpaqueColorMap;
+        uniform sampler2D uOpaqueDepthMap;
+        uniform float uHasOpaqueSnapshot;
+        uniform float uSsrEnabled;
+        uniform float uSsrSteps;
+        uniform vec2 uResolution;
+        uniform float uCameraNear;
+        uniform float uCameraFar;
+        uniform mat4 uProjMatrix;
+        uniform mat4 uInvProjMatrix;
         varying vec3 vCustomWorldPosition;
         varying vec3 vCustomWorldNormal;
+        varying vec3 vCustomViewPos;
         varying vec2 vVoxelLight;
+        varying vec3 vBlockColor;
         varying float vWaterDepth;
 
         vec2 waterHash22(vec2 p) {
@@ -658,11 +784,77 @@ export class World {
           float ring = exp(-pow((dist - radius) * 26.0, 2.0)) * (1.0 - cycle);
           return ring * sin((dist - radius) * 52.0) * rainAmt;
         }
+
+        float linearizeDepthW(float d) {
+          float z = d * 2.0 - 1.0;
+          return (2.0 * uCameraNear * uCameraFar) / max(0.0001, (uCameraFar + uCameraNear - z * (uCameraFar - uCameraNear)));
+        }
+
+        float waterIgn(vec2 p) {
+          return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715))));
+        }
+
+        vec4 sampleSsr(vec3 viewPos, vec3 viewReflDir, int maxSteps) {
+          if (uHasOpaqueSnapshot < 0.5 || uSsrEnabled < 0.5 || maxSteps <= 0) return vec4(0.0);
+          float facingFade = clamp(1.0 - smoothstep(0.15, 0.72, viewReflDir.z), 0.0, 1.0);
+          if (facingFade <= 0.01) return vec4(0.0);
+
+          float maxRayDist = 34.0;
+          float stepSize = maxRayDist / float(maxSteps);
+          float dither = waterIgn(gl_FragCoord.xy);
+          vec3 rayDir = normalize(viewReflDir);
+          vec3 prevP = viewPos;
+          vec3 currP = viewPos + rayDir * (stepSize * (0.25 + dither * 0.75));
+          float viewZ0 = max(0.05, -viewPos.z);
+          float thickness = max(0.65, 0.25 + viewZ0 * 0.045);
+
+          for (int i = 0; i < 16; i++) {
+            if (i >= maxSteps) break;
+            vec4 clip = uProjMatrix * vec4(currP, 1.0);
+            if (clip.w <= 0.05) break;
+            vec2 uv = (clip.xy / clip.w) * 0.5 + 0.5;
+            if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0) break;
+
+            float rawDepth = texture2D(uOpaqueDepthMap, uv).r;
+            if (rawDepth < 0.9995) {
+              float sceneLinearZ = linearizeDepthW(rawDepth);
+              float rayLinearZ = -currP.z;
+              float diff = rayLinearZ - sceneLinearZ;
+              if (diff > 0.04 && diff < thickness) {
+                vec3 lo = prevP;
+                vec3 hi = currP;
+                vec2 hitUv = uv;
+                for (int b = 0; b < 3; b++) {
+                  vec3 mid = 0.5 * (lo + hi);
+                  vec4 mClip = uProjMatrix * vec4(mid, 1.0);
+                  vec2 mUv = (mClip.xy / max(mClip.w, 0.001)) * 0.5 + 0.5;
+                  float mSceneZ = linearizeDepthW(texture2D(uOpaqueDepthMap, clamp(mUv, vec2(0.0), vec2(1.0))).r);
+                  if (-mid.z > mSceneZ) {
+                    hi = mid;
+                    hitUv = mUv;
+                  } else {
+                    lo = mid;
+                  }
+                }
+                if (hitUv.x < 0.0 || hitUv.x > 1.0 || hitUv.y < 0.0 || hitUv.y > 1.0) break;
+                vec2 edge = min(hitUv, 1.0 - hitUv);
+                float edgeFade = smoothstep(0.0, 0.08, min(edge.x, edge.y));
+                float distFade = 1.0 - smoothstep(0.55, 1.0, float(i) / float(maxSteps));
+                vec3 hitCol = texture2D(uOpaqueColorMap, hitUv).rgb;
+                return vec4(hitCol, edgeFade * distFade * facingFade);
+              }
+            }
+            prevP = currP;
+            currP += rayDir * stepSize;
+          }
+          return vec4(0.0);
+        }
         ${shader.fragmentShader}
       `
         .replace(
           '#include <map_fragment>',
           `
+          bool isPortalSurfaceFrag = false;
           #ifdef USE_MAP
             vec2 sampleUv = vMapUv;
             // Animate Water tile UVs smoothly on GPU without CPU uploads
@@ -678,6 +870,7 @@ export class World {
                 sampleUv.x >= uPortalTileRect.x - 0.0005 && sampleUv.x <= uPortalTileRect.x + uPortalTileRect.z + 0.0005 &&
                 sampleUv.y >= uPortalTileRect.y - 0.0005 && sampleUv.y <= uPortalTileRect.y + uPortalTileRect.w + 0.0005;
               if (isPortalTile && uPortalTileRect.z > 0.001) {
+                isPortalSurfaceFrag = true;
                 vec2 local = (sampleUv - uPortalTileRect.xy) / uPortalTileRect.zw - 0.5;
                 float ang = uTime * 0.8 + length(local) * 4.0;
                 float c = cos(ang), s = sin(ang);
@@ -691,40 +884,9 @@ export class World {
           `
         )
         .replace(
-          '#include <fog_fragment>',
+          '#include <opaque_fragment>',
           `
-          #ifdef USE_FOG
-            if (vWaterDepth <= 0.001) {
-              if (uUnderwater < 0.5) {
-                vec3 wViewVec = vCustomWorldPosition - cameraPosition;
-                float wCamDist = length(wViewVec);
-                vec3 wViewDir = wViewVec / max(wCamDist, 0.0001);
-                float wSkyElev = pow(1.0 - clamp(max(wViewDir.y, 0.0), 0.0, 1.0), 2.5);
-                vec3 wDirFog = mix(uZenithColor, uHorizonColor, wSkyElev);
-                vec3 wSunD = normalize(uSunDirection);
-                float wScatter = pow(max(dot(wViewDir, wSunD), 0.0), 5.0) * smoothstep(-0.18, 0.36, wSunD.y);
-                wDirFog = mix(wDirFog, uSunColor, clamp(wScatter * 0.45 * (1.0 - uRainIntensity * 0.7), 0.0, 0.55));
-                float wDistFog = smoothstep(uFogRange * 0.40, uFogRange * 0.98, wCamDist);
-                float wValley = exp(-max(0.0, vCustomWorldPosition.y - (uSeaLevel + 2.0)) * 0.14);
-                float wMist = (1.0 - exp(-wCamDist * 0.015)) * wValley * uMistStrength;
-                float wTotalFog = clamp(max(wDistFog, wMist * 0.62), 0.0, 1.0);
-                gl_FragColor.rgb = mix(gl_FragColor.rgb, linearToOutputTexel(vec4(wDirFog, 1.0)).rgb, wTotalFog);
-              } else {
-                #ifdef FOG_EXP2
-                  float fogFactor = 1.0 - exp( - fogDensity * fogDensity * vFogDepth * vFogDepth );
-                #else
-                  float fogFactor = smoothstep( fogNear, fogFar, vFogDepth );
-                #endif
-                gl_FragColor.rgb = mix( gl_FragColor.rgb, fogColor, fogFactor );
-              }
-            }
-          #endif
-          `
-        )
-        .replace(
-          '#include <dithering_fragment>',
-          `
-          #include <dithering_fragment>
+          #include <opaque_fragment>
           if (vWaterDepth > 0.001) {
             vec3 V = normalize(cameraPosition - vCustomWorldPosition);
             float viewDist = length(cameraPosition - vCustomWorldPosition);
@@ -733,20 +895,32 @@ export class World {
             vec3 moonD = normalize(-uSunDirection);
             bool isWaterfallFace = abs(N.y) < 0.5;
 
-            // Physical Beer-Lambert exponential depth absorption (crystal shallows -> sapphire deep water)
-            float depthMeter = vWaterDepth * 2.2 + max(0.0, uSeaLevel - vCustomWorldPosition.y) * 0.85;
+            // True per-pixel optical water column depth when opaque depth snapshot is available
+            vec2 wScreenUv = clamp(gl_FragCoord.xy / max(uResolution, vec2(1.0)), vec2(0.001), vec2(0.999));
+            float waterLinearZ = max(0.05, -vCustomViewPos.z);
+            float sceneRawD = uHasOpaqueSnapshot > 0.5 ? texture2D(uOpaqueDepthMap, wScreenUv).r : 1.0;
+            bool hasTerrainBehind = (uHasOpaqueSnapshot > 0.5) && (sceneRawD < 0.9995);
+            float sceneLinearZ = hasTerrainBehind ? linearizeDepthW(sceneRawD) : (waterLinearZ + 32.0);
+            float colDepth = max(0.0, sceneLinearZ - waterLinearZ);
+
+            // Physical Beer-Lambert exponential depth absorption in linear HDR space
+            float fallbackDepthMeter = vWaterDepth * 2.2 + max(0.0, uSeaLevel - vCustomWorldPosition.y) * 0.85;
+            float depthMeter = (hasTerrainBehind && uUnderwater < 0.5) ? colDepth : fallbackDepthMeter;
             float absorbK = mix(1.45, 0.72, clamp(uWaterClarity - 0.35, 0.0, 1.0));
             float depthFactor = clamp(1.0 - exp(-depthMeter * absorbK), 0.0, 1.0);
             vec3 depthWaterCol = mix(uShallowColor, uDeepColor, depthFactor);
-            float skyFade = mix(0.24, 1.0, vVoxelLight.x);
+            float cavFade = mix(0.24, 1.0, vVoxelLight.x);
+            float dayWaterVis = mix(0.11, 1.0, smoothstep(-0.20, 0.24, normalize(uSunDirection).y));
+            float skyFade = cavFade * dayWaterVis;
 
             if (uWaterShimmer < 0.05 && uUnderwater < 0.5) {
               float cosTheta = clamp(dot(V, N), 0.0, 1.0);
               float fresnel = 0.02 + 0.98 * pow(1.0 - cosTheta, 4.2);
-              vec3 litWater = mix(gl_FragColor.rgb, linearToOutputTexel(vec4(depthWaterCol * skyFade, 1.0)).rgb, 0.72);
-              vec3 skyRefl = linearToOutputTexel(vec4(mix(uHorizonColor, uSkyColor, 0.45), 1.0)).rgb;
+              vec3 litWater = mix(gl_FragColor.rgb, depthWaterCol * skyFade, 0.72);
+              vec3 skyRefl = mix(uHorizonColor, uSkyColor, 0.45);
               litWater = mix(litWater, skyRefl, fresnel * 0.50);
-              litWater += vec3(1.0, 0.58, 0.24) * (vVoxelLight.y * 0.35);
+              vec3 wBlkColFast = dot(vBlockColor, vec3(1.0)) > 0.01 ? vBlockColor : vec3(1.0, 0.48, 0.16);
+              litWater += wBlkColFast * (vVoxelLight.y * 0.40);
 
               gl_FragColor.rgb = litWater;
               gl_FragColor.a = clamp(0.18 + depthFactor * 0.58 + fresnel * 0.32, 0.22, 0.90);
@@ -801,9 +975,14 @@ export class World {
                 gradSky = mix(gradSky, cCol, cMask * 0.68 * (1.0 - uRainIntensity * 0.55));
               }
 
-              // Sun & Moon water glitter paths
+              // Sun & Moon water glitter paths + Screen-Space Reflection (High/Ultra/Cinematic)
               float sunAzimuthGlow = pow(max(dot(reflDir, sunD), 0.0), 14.0) * smoothstep(-0.16, 0.35, sunD.y);
               vec3 skyRefl = mix(gradSky, uSunColor, clamp(sunAzimuthGlow * 0.80 * (1.0 - uRainIntensity * 0.68), 0.0, 0.90));
+              if (uSsrEnabled > 0.5 && uHasOpaqueSnapshot > 0.5 && !isWaterfallFace) {
+                vec3 viewReflDir = normalize((viewMatrix * vec4(reflDir, 0.0)).xyz);
+                vec4 ssr = sampleSsr(vCustomViewPos, viewReflDir, int(uSsrSteps + 0.5));
+                skyRefl = mix(skyRefl, ssr.rgb, clamp(ssr.a * 0.92, 0.0, 0.95));
+              }
 
               vec3 H = normalize(sunD + V);
               float sunSpec = pow(max(dot(waveNormal, H), 0.0), 190.0) * smoothstep(-0.08, 0.25, sunD.y) * uWaterShimmer * (1.0 - uRainIntensity * 0.78);
@@ -834,29 +1013,44 @@ export class World {
               // Delicate organic foam meniscus strictly hugging shallow shoreline block edges
               float foamNoise = waterNoise2(wp * 4.2 + vec2(uTime * 0.42, -uTime * 0.34)) * 0.62 +
                                 waterNoise2(wp * 8.8 - vec2(uTime * 0.55, uTime * 0.42)) * 0.38;
+              float shoreMask = (hasTerrainBehind && uUnderwater < 0.5)
+                ? max(smoothstep(0.36, 0.04, depthMeter), smoothstep(0.105, 0.035, vWaterDepth))
+                : smoothstep(0.105, 0.035, vWaterDepth);
               float shoreFoam = !isWaterfallFace
-                ? (smoothstep(0.085, 0.015, vWaterDepth) * smoothstep(0.42, 0.78, foamNoise) * 0.56)
+                ? (shoreMask * smoothstep(0.42, 0.78, foamNoise) * 0.58)
                 : 0.0;
               float waterfallFoam = isWaterfallFace
                 ? (0.24 + 0.46 * pow(clamp(0.5 + 0.5 * sin(vCustomWorldPosition.y * 4.8 + uTime * 9.5 + (wp.x + wp.y) * 3.2), 0.0, 1.0), 1.8))
                 : 0.0;
               float totalFoam = clamp(shoreFoam + waterfallFoam, 0.0, 0.68);
 
-              vec3 outWaterTint = linearToOutputTexel(vec4(depthWaterCol * skyFade, 1.0)).rgb;
-              vec3 outSkyRefl = linearToOutputTexel(vec4(skyRefl, 1.0)).rgb;
-              vec3 outSunGlint = linearToOutputTexel(vec4(uSunColor * sunSpec * 1.35, 1.0)).rgb;
-              vec3 outMoonGlint = linearToOutputTexel(vec4(vec3(0.76, 0.88, 1.0) * moonSpec * 0.68, 1.0)).rgb;
-
-              // Pure liquid glass in clear variants vs subtle classic tile hint in Vanilla+
+              // Background wave-perturbed refraction with foreground depth guard (zero double-vision)
               float tileMix = clamp(mix(0.76, 0.96, clamp(uWaterClarity - 0.5, 0.0, 1.0)), 0.72, 0.97);
-              vec3 litWater = mix(gl_FragColor.rgb, outWaterTint, tileMix);
-              litWater += linearToOutputTexel(vec4(sssCol * skyFade, 1.0)).rgb;
-              litWater = mix(litWater, outSkyRefl, clamp(fresnel * (0.72 + 0.24 * uWaterShimmer) * skyFade + 0.06, 0.0, 0.95));
+              bool useRefraction = hasTerrainBehind && uUnderwater < 0.5;
+              vec3 litWater;
+              if (useRefraction) {
+                float refractAmp = clamp(colDepth * 0.32, 0.0, 1.0) * 0.018 * clamp(1.0 / max(waterLinearZ * 0.12, 0.4), 0.15, 1.0);
+                vec2 refrUv = clamp(wScreenUv + vec2(gradX, gradZ) * refractAmp * 16.0, vec2(0.002), vec2(0.998));
+                float refrRawD = texture2D(uOpaqueDepthMap, refrUv).r;
+                if (refrRawD < 0.9995 && linearizeDepthW(refrRawD) <= waterLinearZ + 0.02) {
+                  refrUv = wScreenUv;
+                }
+                vec3 sceneBg = texture2D(uOpaqueColorMap, refrUv).rgb;
+                vec3 beerTrans = exp(-vec3(0.42, 0.14, 0.065) * depthMeter * absorbK);
+                vec3 refractedBody = sceneBg * beerTrans + depthWaterCol * (1.0 - beerTrans) * skyFade;
+                litWater = mix(refractedBody, depthWaterCol * skyFade, clamp(0.18 * (1.0 - clamp(uWaterClarity - 0.5, 0.0, 1.0)), 0.04, 0.32));
+              } else {
+                litWater = mix(gl_FragColor.rgb, depthWaterCol * skyFade, tileMix);
+              }
+
+              litWater += sssCol * skyFade;
+              litWater = mix(litWater, skyRefl, clamp(fresnel * (0.72 + 0.24 * uWaterShimmer) * cavFade + 0.06, 0.0, 0.95));
               litWater += vec3(0.42, 0.90, 1.0) * caustics * 0.24 * skyFade * (1.0 - depthFactor * 0.45);
-              litWater += outSunGlint + outMoonGlint;
+              litWater += uSunColor * sunSpec * 1.35 + vec3(0.76, 0.88, 1.0) * moonSpec * 0.68;
               litWater += vec3(0.86, 0.94, 1.0) * max(rainRip, 0.0) * 0.34 * skyFade;
               litWater = mix(litWater, vec3(0.94, 0.98, 1.0), totalFoam * skyFade);
-              litWater += vec3(1.0, 0.58, 0.24) * (vVoxelLight.y * 0.38);
+              vec3 wBlkCol = dot(vBlockColor, vec3(1.0)) > 0.01 ? vBlockColor : vec3(1.0, 0.48, 0.16);
+              litWater += wBlkCol * (vVoxelLight.y * 0.42);
 
               if (uUnderwater > 0.5) {
                 float absorb = 1.0 - exp(-viewDist * 0.055);
@@ -869,13 +1063,18 @@ export class World {
               }
 
               gl_FragColor.rgb = litWater;
-              // Crystal see-through in shallow 1-block pools, rich sapphire absorption at ocean depths
-              float baseShallowAlpha = mix(0.38, 0.16, clamp(uWaterClarity - 0.5, 0.0, 1.0));
-              float computedAlpha = baseShallowAlpha + depthFactor * 0.52 + fresnel * 0.68 + totalFoam * 0.42;
-              gl_FragColor.a = clamp(computedAlpha, 0.16, 0.95);
+              if (useRefraction) {
+                // Smooth anti-aliased edge right where water intersects terrain without double-vision over refracted stones
+                float shoreEdgeAlpha = isWaterfallFace ? max(smoothstep(0.0, 0.04, depthMeter), 0.78) : smoothstep(0.0, 0.05, depthMeter);
+                gl_FragColor.a = clamp(max(shoreEdgeAlpha, totalFoam + fresnel * 0.25), 0.0, 1.0);
+              } else {
+                float baseShallowAlpha = mix(0.38, 0.16, clamp(uWaterClarity - 0.5, 0.0, 1.0));
+                float computedAlpha = baseShallowAlpha + depthFactor * 0.52 + fresnel * 0.68 + totalFoam * 0.42;
+                gl_FragColor.a = clamp(computedAlpha, 0.16, 0.95);
+              }
             }
 
-            // Directional aerial perspective + valley mist on above-water water surfaces
+            // Directional aerial perspective + valley mist on above-water water surfaces (linear space)
             #ifdef USE_FOG
               if (uUnderwater < 0.5) {
                 vec3 fVec = vCustomWorldPosition - cameraPosition;
@@ -889,18 +1088,105 @@ export class World {
                 float vBand = exp(-max(0.0, vCustomWorldPosition.y - (uSeaLevel + 2.0)) * 0.14);
                 float vMist = (1.0 - exp(-fDist * 0.015)) * vBand * uMistStrength;
                 float fMix = clamp(max(dFog, vMist * 0.62), 0.0, 1.0);
-                gl_FragColor.rgb = mix(gl_FragColor.rgb, linearToOutputTexel(vec4(fCol, 1.0)).rgb, fMix);
+                gl_FragColor.rgb = mix(gl_FragColor.rgb, fCol, fMix);
+              }
+            #endif
+          } else {
+            // Ice & Glass physical Fresnel sky sheen + optional SSR & subtle refraction (Portals keep pure emissive look)
+            if (!isPortalSurfaceFrag && uDetailLevel > 0.5 && uUnderwater < 0.5) {
+              vec3 gV = normalize(cameraPosition - vCustomWorldPosition);
+              vec3 gRawN = normalize(vCustomWorldNormal);
+              vec3 gN = dot(gV, gRawN) < 0.0 ? -gRawN : gRawN;
+              float gCos = clamp(dot(gV, gN), 0.0, 1.0);
+              float gFresnel = 0.04 + 0.96 * pow(1.0 - gCos, 4.2);
+              vec3 gReflDir = reflect(-gV, gN);
+              vec3 gSkyRefl = mix(uHorizonColor, uZenithColor, pow(clamp(gReflDir.y, 0.0, 1.0), 0.65));
+
+              if (uSsrEnabled > 0.5 && uHasOpaqueSnapshot > 0.5) {
+                vec3 gViewRefl = normalize((viewMatrix * vec4(gReflDir, 0.0)).xyz);
+                vec4 gSsr = sampleSsr(vCustomViewPos, gViewRefl, min(int(uSsrSteps + 0.5), 8));
+                gSkyRefl = mix(gSkyRefl, gSsr.rgb, clamp(gSsr.a * 0.82, 0.0, 0.88));
+
+                vec2 gScreenUv = clamp(gl_FragCoord.xy / max(uResolution, vec2(1.0)), vec2(0.002), vec2(0.998));
+                float gJit = waterNoise2(vCustomWorldPosition.xz * 3.5 + vCustomWorldPosition.y * 2.1) - 0.5;
+                vec2 gRefrUv = clamp(gScreenUv + vec2(gJit, -gJit) * 0.006, vec2(0.002), vec2(0.998));
+                float gRefrD = texture2D(uOpaqueDepthMap, gRefrUv).r;
+                if (gRefrD < 0.9995 && linearizeDepthW(gRefrD) > max(0.05, -vCustomViewPos.z) + 0.02) {
+                  vec3 gBg = texture2D(uOpaqueColorMap, gRefrUv).rgb;
+                  gl_FragColor.rgb = mix(gl_FragColor.rgb, gBg * gl_FragColor.rgb * 1.18 + gl_FragColor.rgb * 0.35, clamp(1.0 - gl_FragColor.a, 0.15, 0.72));
+                }
+              }
+
+              vec3 gSunD = normalize(uSunDirection);
+              vec3 gH = normalize(gSunD + gV);
+              float gSpec = pow(max(dot(gN, gH), 0.0), 96.0) * smoothstep(-0.08, 0.25, gSunD.y) * (1.0 - uRainIntensity * 0.72);
+              gl_FragColor.rgb = mix(gl_FragColor.rgb, gSkyRefl, gFresnel * 0.65) + uSunColor * gSpec * 0.80;
+              gl_FragColor.a = clamp(gl_FragColor.a + gFresnel * 0.26, 0.14, 0.95);
+            }
+
+            #ifdef USE_FOG
+              if (uUnderwater < 0.5) {
+                vec3 wViewVec = vCustomWorldPosition - cameraPosition;
+                float wCamDist = length(wViewVec);
+                vec3 wViewDir = wViewVec / max(wCamDist, 0.0001);
+                float wSkyElev = pow(1.0 - clamp(max(wViewDir.y, 0.0), 0.0, 1.0), 2.5);
+                vec3 wDirFog = mix(uZenithColor, uHorizonColor, wSkyElev);
+                vec3 wSunD = normalize(uSunDirection);
+                float wScatter = pow(max(dot(wViewDir, wSunD), 0.0), 5.0) * smoothstep(-0.18, 0.36, wSunD.y);
+                wDirFog = mix(wDirFog, uSunColor, clamp(wScatter * 0.45 * (1.0 - uRainIntensity * 0.7), 0.0, 0.55));
+                float wDistFog = smoothstep(uFogRange * 0.40, uFogRange * 0.98, wCamDist);
+                float wValley = exp(-max(0.0, vCustomWorldPosition.y - (uSeaLevel + 2.0)) * 0.14);
+                float wMist = (1.0 - exp(-wCamDist * 0.015)) * wValley * uMistStrength;
+                float wTotalFog = clamp(max(wDistFog, wMist * 0.62), 0.0, 1.0);
+                gl_FragColor.rgb = mix(gl_FragColor.rgb, wDirFog, wTotalFog);
+              } else {
+                #ifdef FOG_EXP2
+                  float fogFactor = 1.0 - exp( - fogDensity * fogDensity * vFogDepth * vFogDepth );
+                #else
+                  float fogFactor = smoothstep( fogNear, fogFar, vFogDepth );
+                #endif
+                gl_FragColor.rgb = mix( gl_FragColor.rgb, fogColor, fogFactor );
               }
             #endif
           }
           `
-        );
+        )
+        .replace('#include <fog_fragment>', '');
     };
     this.waterMaterial.needsUpdate = true;
   }
 
+  private setupCutoutDepthShader(mat: THREE.MeshDepthMaterial) {
+    mat.customProgramCacheKey = () => 'voxel_cutout_depth_v1';
+    mat.onBeforeCompile = (shader) => {
+      shader.uniforms.uTime = this.terrainUniforms.uTime;
+      shader.uniforms.uWindStrength = this.terrainUniforms.uWindStrength;
+
+      shader.vertexShader = `
+        attribute float aFoliage;
+        uniform float uTime;
+        uniform float uWindStrength;
+        ${shader.vertexShader}
+      `.replace(
+        '#include <begin_vertex>',
+        `
+        #include <begin_vertex>
+        if (aFoliage > 0.5) {
+          float heightFactor = clamp(fract(position.y), 0.15, 1.0);
+          float windPhase = uTime * (2.0 + uWindStrength * 0.45) + position.x * 0.65 + position.z * 0.55;
+          float gustWave = 0.72 + 0.28 * sin(uTime * 1.4 + position.x * 0.09 + position.z * 0.07);
+          float sway = (sin(windPhase) * 0.038 + sin(windPhase * 2.3) * 0.011) * heightFactor * uWindStrength * gustWave;
+          transformed.x += sway;
+          transformed.z += sway * 0.68;
+        }
+        `
+      );
+    };
+    mat.needsUpdate = true;
+  }
+
   private setupTerrainMaterialShader(mat: THREE.MeshStandardMaterial, variant: 'terrain' | 'cutout') {
-    mat.customProgramCacheKey = () => `voxel_pbr_${variant}_v5`;
+    mat.customProgramCacheKey = () => `voxel_pbr_${variant}_v8`;
     mat.onBeforeCompile = (shader) => {
       shader.uniforms.uTime = this.terrainUniforms.uTime;
       shader.uniforms.uCausticsIntensity = this.terrainUniforms.uCausticsIntensity;
@@ -924,14 +1210,24 @@ export class World {
       shader.uniforms.uSssStrength = this.terrainUniforms.uSssStrength;
       shader.uniforms.uShadowCoolness = this.terrainUniforms.uShadowCoolness;
       shader.uniforms.uLavaTileRect = this.terrainUniforms.uLavaTileRect;
+      shader.uniforms.uPuddleSsrMap = this.terrainUniforms.uPuddleSsrMap;
+      shader.uniforms.uHasPuddleSsr = this.terrainUniforms.uHasPuddleSsr;
+      shader.uniforms.uPrevViewProjMatrix = this.terrainUniforms.uPrevViewProjMatrix;
+      shader.uniforms.uSsrEnabled = this.terrainUniforms.uSsrEnabled;
+      shader.uniforms.uSsrSteps = this.terrainUniforms.uSsrSteps;
+      shader.uniforms.uFarShadowMap = this.terrainUniforms.uFarShadowMap;
+      shader.uniforms.uFarShadowMatrix = this.terrainUniforms.uFarShadowMatrix;
+      shader.uniforms.uCsmEnabled = this.terrainUniforms.uCsmEnabled;
 
       shader.vertexShader = `
         attribute float aFoliage;
         attribute vec2 aLight;
+        attribute vec3 aBlockColor;
         attribute vec4 aTileRect;
         uniform float uTime;
         uniform float uWindStrength;
         varying vec2 vVoxelLight;
+        varying vec3 vBlockColor;
         varying vec4 vTileRect;
         varying vec2 vTiledUv;
         varying vec3 vTerrainWorldPos;
@@ -944,6 +1240,7 @@ export class World {
           `
           #include <uv_vertex>
           vVoxelLight = aLight;
+          vBlockColor = aBlockColor;
           vTileRect = aTileRect;
           vTiledUv = uv;
           vFoliage = aFoliage;
@@ -991,6 +1288,35 @@ export class World {
           `
         );
 
+      const patchedLightsBegin = THREE.ShaderChunk.lights_fragment_begin
+        .replace(
+          'getDirectionalLightInfo( directionalLight, directLight );',
+          'getDirectionalLightInfo( directionalLight, directLight ); directLight.color *= skyAtten * cloudShadow;'
+        )
+        .replace(
+          'directLight.color *= ( directLight.visible && receiveShadow ) ? getShadow( directionalShadowMap[ i ], directionalLightShadow.shadowMapSize, directionalLightShadow.shadowBias, directionalLightShadow.shadowRadius, vDirectionalShadowCoord[ i ] ) : 1.0;',
+          `float nearSh = ( directLight.visible && receiveShadow ) ? getShadow( directionalShadowMap[ i ], directionalLightShadow.shadowMapSize, directionalLightShadow.shadowBias, directionalLightShadow.shadowRadius, vDirectionalShadowCoord[ i ] ) : 1.0;
+          if (uCsmEnabled > 0.5 && directLight.visible && receiveShadow) {
+            float csmBlend = smoothstep(16.0, 21.5, tCamDist);
+            if (csmBlend > 0.01) {
+              vec4 farCoord = uFarShadowMatrix * vec4(vTerrainWorldPos + normalize(vTerrainWorldNormal) * 0.08, 1.0);
+              vec3 farProj = farCoord.xyz / max(farCoord.w, 0.0001) * 0.5 + 0.5;
+              float farSh = 1.0;
+              if (farProj.x >= 0.01 && farProj.x <= 0.99 && farProj.y >= 0.01 && farProj.y <= 0.99 && farProj.z <= 1.0) {
+                float texStep = 1.0 / 1024.0;
+                float bZ = farProj.z - 0.0022;
+                float s0 = step(bZ, texture2D(uFarShadowMap, farProj.xy + vec2(-texStep, -texStep)).r);
+                float s1 = step(bZ, texture2D(uFarShadowMap, farProj.xy + vec2( texStep, -texStep)).r);
+                float s2 = step(bZ, texture2D(uFarShadowMap, farProj.xy + vec2(-texStep,  texStep)).r);
+                float s3 = step(bZ, texture2D(uFarShadowMap, farProj.xy + vec2( texStep,  texStep)).r);
+                farSh = 0.25 * (s0 + s1 + s2 + s3);
+              }
+              nearSh = mix(nearSh, farSh, csmBlend);
+            }
+          }
+          directLight.color *= nearSh;`
+        );
+
       shader.fragmentShader = `
         uniform float uTime;
         uniform float uCausticsIntensity;
@@ -1013,7 +1339,15 @@ export class World {
         uniform float uSssStrength;
         uniform float uShadowCoolness;
         uniform vec4 uLavaTileRect;
+        uniform sampler2D uPuddleSsrMap;
+        uniform float uHasPuddleSsr;
+        uniform mat4 uPrevViewProjMatrix;
+        uniform float uSsrEnabled;
+        uniform sampler2D uFarShadowMap;
+        uniform mat4 uFarShadowMatrix;
+        uniform float uCsmEnabled;
         varying vec2 vVoxelLight;
+        varying vec3 vBlockColor;
         varying vec4 vTileRect;
         varying vec2 vTiledUv;
         varying vec3 vTerrainWorldPos;
@@ -1084,6 +1418,11 @@ export class World {
           return (diff / max(dist, 0.001)) * wave;
         }
 
+        vec2 clampTileGrad(vec2 g, vec4 rect) {
+          vec2 maxG = max(rect.zw * 0.32, vec2(0.0005));
+          return clamp(g, -maxG, maxG);
+        }
+
         vec2 resolveAtlasUv(vec2 baseUv) {
           if (vTileRect.z > 0.001) {
             vec2 local = clamp(fract(vTiledUv), vec2(0.002), vec2(0.998));
@@ -1107,15 +1446,22 @@ export class World {
           vec2 pbrParallaxUv = vec2(0.0);
           bool useParallaxUv = false;
           float terrainSurfaceHeight = 0.5;
+          float pomSelfShadow = 1.0;
+          vec4 activeGradRect = vec4(0.0, 0.0, 1.0 / 16.0, 1.0 / 16.0);
           #ifdef USE_MAP
             vec2 baseResolvedUv = resolveAtlasUv(vMapUv);
             pbrParallaxUv = baseResolvedUv;
+            activeGradRect = vTileRect.z > 0.001
+              ? vTileRect
+              : vec4(floor(vMapUv * 16.0) / 16.0, vec2(1.0 / 16.0));
+            vec2 clampedMapDx = clampTileGrad(dFdx(vMapUv), activeGradRect);
+            vec2 clampedMapDy = clampTileGrad(dFdy(vMapUv), activeGradRect);
 
             #ifdef USE_NORMALMAP
-              // 3-step Parallax Relief Offset using height stored in normalMap.a (0 extra samplers!)
+              // 5-7 step Parallax Relief Offset + 1-tap height self-shadowing within 0..18m (0 extra samplers!)
               if (uParallaxStrength > 0.01 && uDetailLevel > 1.5 && vFoliage < 0.5) {
                 float pCamDist = distance(cameraPosition, vTerrainWorldPos);
-                float pWeight = (1.0 - smoothstep(10.0, 22.0, pCamDist)) * uParallaxStrength;
+                float pWeight = (1.0 - smoothstep(8.0, 18.0, pCamDist)) * uParallaxStrength;
                 vec3 pNorm = normalize(vTerrainWorldNormal);
                 float isAxisCube = max(abs(pNorm.x), max(abs(pNorm.y), abs(pNorm.z)));
                 bool isLavaBase =
@@ -1124,31 +1470,44 @@ export class World {
                   vMapUv.y >= uLavaTileRect.y - 0.0005 && vMapUv.y <= uLavaTileRect.y + uLavaTileRect.w + 0.0005;
 
                 if (pWeight > 0.01 && isAxisCube > 0.96 && !isLavaBase) {
-                  vec4 activeRect = vTileRect.z > 0.001
-                    ? vTileRect
-                    : vec4(floor(vMapUv * 16.0) / 16.0, vec2(1.0 / 16.0));
+                  vec4 activeRect = activeGradRect;
                   vec2 tileLocal = vTileRect.z > 0.001 ? fract(vTiledUv) : fract(vMapUv * 16.0);
 
                   vec3 pTan = normalize(vec3(pNorm.z + abs(pNorm.y), 0.0, -pNorm.x));
                   vec3 pBit = normalize(vec3(0.0, abs(pNorm.x) + abs(pNorm.z), -pNorm.y));
                   vec3 pEye = (vTerrainWorldPos - cameraPosition) / max(pCamDist, 0.001);
                   float nDotE = max(abs(dot(pEye, pNorm)), 0.36);
-                  vec2 maxStep = vec2(dot(pEye, pTan), dot(pEye, pBit)) / nDotE * (0.044 * pWeight);
+                  vec2 maxStep = vec2(dot(pEye, pTan), dot(pEye, pBit)) / nDotE * (0.048 * pWeight);
 
                   vec2 curLoc = tileLocal;
                   float sampledH = 0.5;
-                  for (int pi = 0; pi < 3; pi++) {
+                  int pomSteps = uParallaxStrength > 0.72 ? 7 : 5;
+                  for (int pi = 0; pi < 8; pi++) {
+                    if (pi >= pomSteps) break;
                     vec2 probeUv = activeRect.xy + clamp(curLoc, vec2(0.002), vec2(0.998)) * activeRect.zw;
                     #if __VERSION__ >= 300
-                      sampledH = textureGrad(normalMap, probeUv, dFdx(vMapUv), dFdy(vMapUv)).a;
+                      sampledH = textureGrad(normalMap, probeUv, clampedMapDx, clampedMapDy).a;
                     #else
                       sampledH = texture2D(normalMap, probeUv).a;
                     #endif
-                    curLoc = mix(curLoc, tileLocal + maxStep * (0.56 - sampledH), 0.68);
+                    curLoc = mix(curLoc, tileLocal + maxStep * (0.58 - sampledH), 0.58);
                   }
                   terrainSurfaceHeight = sampledH;
                   pbrParallaxUv = activeRect.xy + clamp(curLoc, vec2(0.002), vec2(0.998)) * activeRect.zw;
                   useParallaxUv = true;
+
+                  vec3 pSunD = normalize(uSunDirection);
+                  if (pSunD.y > 0.08) {
+                    vec2 sunTan = vec2(dot(pSunD, pTan), dot(pSunD, pBit));
+                    vec2 shLoc = curLoc + sunTan * 0.068;
+                    vec2 shUv = activeRect.xy + clamp(shLoc, vec2(0.002), vec2(0.998)) * activeRect.zw;
+                    #if __VERSION__ >= 300
+                      float nh = textureGrad(normalMap, shUv, clampedMapDx, clampedMapDy).a;
+                    #else
+                      float nh = texture2D(normalMap, shUv).a;
+                    #endif
+                    pomSelfShadow = 1.0 - clamp((nh - sampledH) * 2.2, 0.0, 0.34) * pWeight * smoothstep(0.08, 0.30, pSunD.y);
+                  }
                 }
               }
             #endif
@@ -1156,11 +1515,11 @@ export class World {
             vec2 resolvedMapUv = pbrParallaxUv;
             #if __VERSION__ >= 300
               vec4 sampledDiffuseColor = (vTileRect.z > 0.001 || useParallaxUv)
-                ? textureGrad( map, resolvedMapUv, dFdx(vMapUv), dFdy(vMapUv) )
+                ? textureGrad( map, resolvedMapUv, clampedMapDx, clampedMapDy )
                 : texture2D( map, resolvedMapUv );
             #elif defined(texture2DGradEXT)
               vec4 sampledDiffuseColor = (vTileRect.z > 0.001 || useParallaxUv)
-                ? texture2DGradEXT( map, resolvedMapUv, dFdx(vMapUv), dFdy(vMapUv) )
+                ? texture2DGradEXT( map, resolvedMapUv, clampedMapDx, clampedMapDy )
                 : texture2D( map, resolvedMapUv );
             #else
               vec4 sampledDiffuseColor = texture2D( map, resolvedMapUv );
@@ -1179,7 +1538,7 @@ export class World {
             diffuseColor.rgb *= mix(0.91, 1.0, smoothstep(0.0, 0.052, edgeDist));
 
             if (useParallaxUv) {
-              diffuseColor.rgb *= mix(0.86, 1.03, smoothstep(0.18, 0.78, terrainSurfaceHeight));
+              diffuseColor.rgb *= mix(0.86, 1.03, smoothstep(0.18, 0.78, terrainSurfaceHeight)) * pomSelfShadow;
             }
           }
           `
@@ -1190,13 +1549,15 @@ export class World {
           float roughnessFactor = roughness;
           #ifdef USE_ROUGHNESSMAP
             vec2 resolvedRoughUv = useParallaxUv ? pbrParallaxUv : resolveAtlasUv(vRoughnessMapUv);
+            vec2 clampedRoughDx = clampTileGrad(dFdx(vRoughnessMapUv), activeGradRect);
+            vec2 clampedRoughDy = clampTileGrad(dFdy(vRoughnessMapUv), activeGradRect);
             #if __VERSION__ >= 300
               vec4 texelRoughness = (vTileRect.z > 0.001 || useParallaxUv)
-                ? textureGrad( roughnessMap, resolvedRoughUv, dFdx(vRoughnessMapUv), dFdy(vRoughnessMapUv) )
+                ? textureGrad( roughnessMap, resolvedRoughUv, clampedRoughDx, clampedRoughDy )
                 : texture2D( roughnessMap, resolvedRoughUv );
             #elif defined(texture2DGradEXT)
               vec4 texelRoughness = (vTileRect.z > 0.001 || useParallaxUv)
-                ? texture2DGradEXT( roughnessMap, resolvedRoughUv, dFdx(vRoughnessMapUv), dFdy(vRoughnessMapUv) )
+                ? texture2DGradEXT( roughnessMap, resolvedRoughUv, clampedRoughDx, clampedRoughDy )
                 : texture2D( roughnessMap, resolvedRoughUv );
             #else
               vec4 texelRoughness = texture2D( roughnessMap, resolvedRoughUv );
@@ -1211,13 +1572,15 @@ export class World {
           float metalnessFactor = metalness;
           #ifdef USE_METALNESSMAP
             vec2 resolvedMetalUv = useParallaxUv ? pbrParallaxUv : resolveAtlasUv(vMetalnessMapUv);
+            vec2 clampedMetalDx = clampTileGrad(dFdx(vMetalnessMapUv), activeGradRect);
+            vec2 clampedMetalDy = clampTileGrad(dFdy(vMetalnessMapUv), activeGradRect);
             #if __VERSION__ >= 300
               vec4 texelMetalness = (vTileRect.z > 0.001 || useParallaxUv)
-                ? textureGrad( metalnessMap, resolvedMetalUv, dFdx(vMetalnessMapUv), dFdy(vMetalnessMapUv) )
+                ? textureGrad( metalnessMap, resolvedMetalUv, clampedMetalDx, clampedMetalDy )
                 : texture2D( metalnessMap, resolvedMetalUv );
             #elif defined(texture2DGradEXT)
               vec4 texelMetalness = (vTileRect.z > 0.001 || useParallaxUv)
-                ? texture2DGradEXT( metalnessMap, resolvedMetalUv, dFdx(vMetalnessMapUv), dFdy(vMetalnessMapUv) )
+                ? texture2DGradEXT( metalnessMap, resolvedMetalUv, clampedMetalDx, clampedMetalDy )
                 : texture2D( metalnessMap, resolvedMetalUv );
             #else
               vec4 texelMetalness = texture2D( metalnessMap, resolvedMetalUv );
@@ -1240,13 +1603,15 @@ export class World {
             normal = normalize( normalMatrix * normal );
           #elif defined( USE_NORMALMAP_TANGENTSPACE )
             vec2 resolvedNormUv = useParallaxUv ? pbrParallaxUv : resolveAtlasUv(vNormalMapUv);
+            vec2 clampedNormDx = clampTileGrad(dFdx(vNormalMapUv), activeGradRect);
+            vec2 clampedNormDy = clampTileGrad(dFdy(vNormalMapUv), activeGradRect);
             #if __VERSION__ >= 300
               vec4 mapNSample = (vTileRect.z > 0.001 || useParallaxUv)
-                ? textureGrad( normalMap, resolvedNormUv, dFdx(vNormalMapUv), dFdy(vNormalMapUv) )
+                ? textureGrad( normalMap, resolvedNormUv, clampedNormDx, clampedNormDy )
                 : texture2D( normalMap, resolvedNormUv );
             #elif defined(texture2DGradEXT)
               vec4 mapNSample = (vTileRect.z > 0.001 || useParallaxUv)
-                ? texture2DGradEXT( normalMap, resolvedNormUv, dFdx(vNormalMapUv), dFdy(vNormalMapUv) )
+                ? texture2DGradEXT( normalMap, resolvedNormUv, clampedNormDx, clampedNormDy )
                 : texture2D( normalMap, resolvedNormUv );
             #else
               vec4 mapNSample = texture2D( normalMap, resolvedNormUv );
@@ -1286,25 +1651,30 @@ export class World {
           `
           #ifdef USE_EMISSIVEMAP
             vec2 resolvedEmissUv = useParallaxUv ? pbrParallaxUv : resolveAtlasUv(vEmissiveMapUv);
+            vec2 clampedEmissDx = clampTileGrad(dFdx(vEmissiveMapUv), activeGradRect);
+            vec2 clampedEmissDy = clampTileGrad(dFdy(vEmissiveMapUv), activeGradRect);
             #if __VERSION__ >= 300
               vec4 emissiveColor = (vTileRect.z > 0.001 || useParallaxUv)
-                ? textureGrad( emissiveMap, resolvedEmissUv, dFdx(vEmissiveMapUv), dFdy(vEmissiveMapUv) )
+                ? textureGrad( emissiveMap, resolvedEmissUv, clampedEmissDx, clampedEmissDy )
                 : texture2D( emissiveMap, resolvedEmissUv );
             #elif defined(texture2DGradEXT)
               vec4 emissiveColor = (vTileRect.z > 0.001 || useParallaxUv)
-                ? texture2DGradEXT( emissiveMap, resolvedEmissUv, dFdx(vEmissiveMapUv), dFdy(vEmissiveMapUv) )
+                ? texture2DGradEXT( emissiveMap, resolvedEmissUv, clampedEmissDx, clampedEmissDy )
                 : texture2D( emissiveMap, resolvedEmissUv );
             #else
               vec4 emissiveColor = texture2D( emissiveMap, resolvedEmissUv );
             #endif
             totalEmissiveRadiance *= emissiveColor.rgb;
+            if (uDetailLevel > 0.5) {
+              float emissLum = dot(emissiveColor.rgb, vec3(0.299, 0.587, 0.114));
+              totalEmissiveRadiance *= mix(1.0, 1.32, smoothstep(0.10, 0.55, emissLum));
+            }
           #endif
           `
         )
         .replace(
-          '#include <lights_fragment_end>',
+          '#include <lights_fragment_begin>',
           `
-          #include <lights_fragment_end>
           bool hasVoxelLight = (vVoxelLight.x + vVoxelLight.y) > 0.001;
           float skyAtten = hasVoxelLight ? clamp(vVoxelLight.x, 0.04, 1.0) : 1.0;
           vec3 litSunD = normalize(uSunDirection);
@@ -1320,9 +1690,14 @@ export class World {
             float cloudCov = smoothstep(0.48, 0.78, cloudRaw);
             cloudShadow = 1.0 - cloudCov * 0.30 * smoothstep(0.14, 0.38, litSunD.y) * (1.0 - uRainIntensity * 0.7);
           }
-
-          reflectedLight.directDiffuse *= skyAtten * cloudShadow;
-          reflectedLight.directSpecular *= skyAtten * cloudShadow;
+          ${patchedLightsBegin}
+          `
+        )
+        .replace(
+          '#include <lights_fragment_end>',
+          `
+          #include <lights_fragment_end>
+          // PointLight torches/held light stay unattenuated by cave skyAtten; only indirect ambient scales by skyAtten
           reflectedLight.indirectDiffuse *= mix(0.15, 1.0, skyAtten);
 
           // Cool Rayleigh sky bounce fill on outdoor shaded faces (prevents flat/maroon shadow crush)
@@ -1355,18 +1730,53 @@ export class World {
             reflectedLight.indirectDiffuse += sssTint * uSunColor * (backLight * 0.52 + wrapSun * 0.13) * uSssStrength * skyAtten * cloudShadow * clamp(uSunIntensity, 0.0, 1.2) * (1.0 - uRainIntensity * 0.65);
           }
 
-          // Crisp mirror sky reflection inside wet rain puddles
+          // Crisp mirror sky & reprojected scene reflection inside wet rain puddles
           if (terrainPuddle > 0.02) {
             float pFresnel = pow(1.0 - max(-tViewDir.y, 0.0), 3.2);
             vec3 pSkyRefl = mix(uHorizonColor, uZenithColor, 0.45);
-            reflectedLight.indirectSpecular += pSkyRefl * pFresnel * terrainPuddle * 0.82 * skyAtten;
+            if (uHasPuddleSsr > 0.5 && uSsrEnabled > 0.5 && tCamDist < 52.0 && uUnderwater < 0.5) {
+              vec3 puddleWorldN = normalize((vec4(normal, 0.0) * viewMatrix).xyz);
+              vec3 pReflDir = normalize(reflect(tViewDir, puddleWorldN));
+              if (pReflDir.y > -0.15) {
+                float pJit = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
+                vec3 pAcc = vec3(0.0);
+                float pW = 0.0;
+                for (int k = 0; k < 4; k++) {
+                  float rayDist = (float(k) + 0.35 + pJit * 0.6) * 2.2;
+                  vec3 sampleWorld = vTerrainWorldPos + pReflDir * rayDist;
+                  vec4 prevClip = uPrevViewProjMatrix * vec4(sampleWorld, 1.0);
+                  if (prevClip.w > 0.05) {
+                    vec2 prevUv = (prevClip.xy / prevClip.w) * 0.5 + 0.5;
+                    if (prevUv.x >= 0.01 && prevUv.x <= 0.99 && prevUv.y >= 0.01 && prevUv.y <= 0.99) {
+                      vec2 pEdge = min(prevUv, 1.0 - prevUv);
+                      float w = smoothstep(0.0, 0.08, min(pEdge.x, pEdge.y)) * (1.0 - float(k) * 0.18);
+                      pAcc += texture2D(uPuddleSsrMap, prevUv).rgb * w;
+                      pW += w;
+                    }
+                  }
+                }
+                if (pW > 0.01) {
+                  pSkyRefl = mix(pSkyRefl, pAcc / pW, clamp(pW * 0.78, 0.0, 0.85));
+                }
+              }
+            }
+            reflectedLight.indirectSpecular += pSkyRefl * pFresnel * terrainPuddle * 0.88 * skyAtten;
           }
 
-          // Add warm flickering torch / lantern / lava / amethyst block light
-          float flicker = 0.94 + 0.06 * sin(uTime * 11.0 + vTerrainWorldPos.x * 2.3 + vTerrainWorldPos.z * 3.1);
-          float blkPower = pow(clamp(vVoxelLight.y, 0.0, 1.0), 1.45) * flicker;
-          vec3 warmBlockLight = vec3(1.0, 0.58, 0.24) * blkPower * 1.22;
-          reflectedLight.indirectDiffuse += diffuseColor.rgb * warmBlockLight;
+          // Add flickering chromatic RGB voxel blocklight (Sea Lantern cyan, Redstone crimson, Amethyst/Portal violet, Torch amber)
+          float flicker = 0.95 + 0.05 * sin(uTime * 11.0 + vTerrainWorldPos.x * 2.3 + vTerrainWorldPos.z * 3.1);
+          float blkPower = pow(clamp(vVoxelLight.y, 0.0, 1.0), 1.38) * flicker;
+          vec3 blkTint = dot(vBlockColor, vec3(1.0)) > 0.01 ? vBlockColor : vec3(1.0, 0.58, 0.24);
+          reflectedLight.indirectDiffuse += diffuseColor.rgb * blkTint * (blkPower * 1.32);
+
+          // 1-Bounce indirect Sun/Sky ground bounce GI on shadowed walls and undersides
+          if (skyAtten > 0.12 && uDetailLevel > 0.5 && uUnderwater < 0.5) {
+            vec3 giN = normalize(vTerrainWorldNormal);
+            float sunUp = clamp(litSunD.y * 1.4, 0.0, 1.0);
+            float bounceDir = clamp(1.0 - max(dot(giN, litSunD), 0.0), 0.0, 1.0) * mix(0.65, 1.0, clamp(0.55 - giN.y * 0.45, 0.0, 1.0));
+            vec3 groundBounceCol = mix(vec3(0.42, 0.48, 0.34), uSunColor * vec3(0.92, 0.86, 0.72), sunUp);
+            reflectedLight.indirectDiffuse += diffuseColor.rgb * groundBounceCol * bounceDir * skyAtten * cloudShadow * 0.22 * clamp(uSunIntensity, 0.15, 1.25);
+          }
 
           // Dual-octave Voronoi cellular underwater caustics below SEA_LEVEL or when camera is submerged
           float causticStr = max(uCausticsIntensity, uUnderwater * 0.75);
@@ -1396,8 +1806,9 @@ export class World {
           `
         )
         .replace(
-          '#include <fog_fragment>',
+          '#include <opaque_fragment>',
           `
+          #include <opaque_fragment>
           #ifdef USE_FOG
             if (uUnderwater < 0.5) {
               float skyElev = pow(1.0 - clamp(max(tViewDir.y, 0.0), 0.0, 1.0), 2.5);
@@ -1409,18 +1820,12 @@ export class World {
               float valleyBand = exp(-max(0.0, vTerrainWorldPos.y - (uSeaLevel + 2.0)) * 0.14);
               float valleyMist = (1.0 - exp(-tCamDist * 0.015)) * valleyBand * uMistStrength;
               float totalFog = clamp(max(distFog, valleyMist * 0.62), 0.0, 1.0);
-              gl_FragColor.rgb = mix(gl_FragColor.rgb, linearToOutputTexel(vec4(dirFogCol, 1.0)).rgb, totalFog);
+              gl_FragColor.rgb = mix(gl_FragColor.rgb, dirFogCol, totalFog);
             }
           #endif
-          `
-        )
-        .replace(
-          '#include <dithering_fragment>',
-          `
-          #include <dithering_fragment>
           if (uUnderwater > 0.5) {
             float camDist = distance(cameraPosition, vTerrainWorldPos);
-            // Beer-Lambert wavelength-selective turquoise depth absorption on all graphics presets
+            // Beer-Lambert wavelength-selective turquoise depth absorption on all graphics presets (linear HDR)
             vec3 transmittance = exp(-vec3(0.072, 0.024, 0.016) * camDist);
             vec3 waterScatter = vec3(0.05, 0.34, 0.48) * mix(0.25, 1.0, clamp(uSunIntensity, 0.0, 1.0));
             float scatterMix = 1.0 - exp(-camDist * 0.038);
@@ -1435,7 +1840,8 @@ export class World {
             }
           }
           `
-        );
+        )
+        .replace('#include <fog_fragment>', '');
     };
     mat.needsUpdate = true;
   }
@@ -1510,20 +1916,20 @@ export class World {
       this.terrainMaterial.normalScale.set(0.78, 0.78);
       this.cutoutMaterial.normalScale.set(0.58, 0.58);
     } else if (normalized === 'medium') {
-      this.terrainMaterial.normalMap = null;
-      this.terrainMaterial.roughnessMap = null;
+      this.terrainMaterial.normalMap = this.atlas.normalTexture;
+      this.terrainMaterial.roughnessMap = this.atlas.roughnessTexture;
       this.terrainMaterial.metalnessMap = null;
-      this.cutoutMaterial.normalMap = null;
-      this.cutoutMaterial.roughnessMap = null;
+      this.cutoutMaterial.normalMap = this.atlas.normalTexture;
+      this.cutoutMaterial.roughnessMap = this.atlas.roughnessTexture;
       this.cutoutMaterial.metalnessMap = null;
       this.waterMaterial.roughness = 0.14;
       this.waterMaterial.metalness = 0.08;
       this.waterMaterial.opacity = 0.68;
-      this.terrainMaterial.roughness = 0.90;
-      this.terrainMaterial.metalness = 0.02;
-      this.cutoutMaterial.metalness = 0.01;
-      this.terrainMaterial.normalScale.set(0.0, 0.0);
-      this.cutoutMaterial.normalScale.set(0.0, 0.0);
+      this.terrainMaterial.roughness = 0.88;
+      this.terrainMaterial.metalness = 0.04;
+      this.cutoutMaterial.metalness = 0.02;
+      this.terrainMaterial.normalScale.set(0.48, 0.48);
+      this.cutoutMaterial.normalScale.set(0.36, 0.36);
     } else {
       this.terrainMaterial.normalMap = null;
       this.terrainMaterial.roughnessMap = null;
@@ -1541,6 +1947,9 @@ export class World {
       this.cutoutMaterial.normalScale.set(0.0, 0.0);
     }
 
+    this.activeAnisotropy = cfg.anisotropy;
+    this.atlas.setAnisotropy?.(Math.min(this.activeAnisotropy, this.maxAnisotropy));
+
     this.lodManager.setLodRadiusChunks(cfg.lodRadiusChunks);
     this.setDynamicTorchLightCount(cfg.dynamicLightCount);
     this.setCutoutShadows(cfg.cutoutShadows);
@@ -1554,6 +1963,13 @@ export class World {
     this.waterUniforms.uDetailLevel.value = detailLevel;
     this.terrainUniforms.uDetailLevel.value = detailLevel;
     this.waterUniforms.uWaterShimmer.value = cfg.waterShimmer ? 1.0 : 0.0;
+    this.waterUniforms.uSsrEnabled.value = cfg.ssrEnabled ? 1.0 : 0.0;
+    this.waterUniforms.uSsrSteps.value = cfg.ssrSteps;
+    this.terrainUniforms.uSsrEnabled.value = cfg.ssrEnabled ? 1.0 : 0.0;
+    this.terrainUniforms.uSsrSteps.value = cfg.ssrSteps;
+    if (normalized === 'potato' || normalized === 'low') {
+      this.clearOpaqueSnapshot();
+    }
     this.waterUniforms.uCausticsIntensity.value = cfg.waterShimmer ? 1.0 : 0.25;
     this.terrainUniforms.uCausticsIntensity.value = cfg.waterShimmer ? 1.0 : 0.25;
 
@@ -1575,6 +1991,287 @@ export class World {
     this.cutoutMaterial.needsUpdate = true;
   }
 
+  public updateOpaqueSnapshot(snap: OpaqueSnapshotInfo) {
+    this.waterUniforms.uOpaqueColorMap.value = snap.colorTexture;
+    this.waterUniforms.uOpaqueDepthMap.value = snap.depthTexture ?? this.fallbackBlackTex;
+    this.waterUniforms.uHasOpaqueSnapshot.value = snap.depthTexture ? 1.0 : 0.0;
+    this.waterUniforms.uResolution.value.set(
+      Math.max(1, snap.width),
+      Math.max(1, snap.height)
+    );
+    this.waterUniforms.uCameraNear.value = snap.camera.near;
+    this.waterUniforms.uCameraFar.value = snap.camera.far;
+    this.waterUniforms.uProjMatrix.value.copy(snap.camera.projectionMatrix);
+    this.waterUniforms.uInvProjMatrix.value.copy(snap.camera.projectionMatrixInverse);
+
+    if (snap.puddleColorTexture) {
+      this.terrainUniforms.uPuddleSsrMap.value = snap.puddleColorTexture;
+      this.terrainUniforms.uHasPuddleSsr.value = 1.0;
+      this.terrainUniforms.uPrevViewProjMatrix.value.copy(snap.prevViewProjMatrix);
+    } else {
+      this.terrainUniforms.uPuddleSsrMap.value = this.fallbackBlackTex;
+      this.terrainUniforms.uHasPuddleSsr.value = 0.0;
+    }
+  }
+
+  public clearOpaqueSnapshot() {
+    this.waterUniforms.uOpaqueColorMap.value = this.fallbackBlackTex;
+    this.waterUniforms.uOpaqueDepthMap.value = this.fallbackBlackTex;
+    this.waterUniforms.uHasOpaqueSnapshot.value = 0.0;
+    this.terrainUniforms.uPuddleSsrMap.value = this.fallbackBlackTex;
+    this.terrainUniforms.uHasPuddleSsr.value = 0.0;
+  }
+
+  public updateFarCascade(depthTex: THREE.Texture | null, shadowMatrix?: THREE.Matrix4) {
+    if (depthTex && shadowMatrix) {
+      this.terrainUniforms.uFarShadowMap.value = depthTex;
+      this.terrainUniforms.uFarShadowMatrix.value.copy(shadowMatrix);
+      this.terrainUniforms.uCsmEnabled.value = 1.0;
+    } else {
+      this.terrainUniforms.uFarShadowMap.value = this.fallbackBlackTex;
+      this.terrainUniforms.uCsmEnabled.value = 0.0;
+    }
+  }
+
+  public updateEntityLightGrid(
+    centerX: number,
+    centerY: number,
+    centerZ: number,
+    dt: number = 0.016,
+    force: boolean = false
+  ) {
+    this.entityGridTimer -= dt;
+    const prevMidX = this.entityGridOrigin.x + 16;
+    const prevMidY = this.entityGridOrigin.y + 6;
+    const prevMidZ = this.entityGridOrigin.z + 16;
+    if (
+      !force &&
+      this.entityGridTimer > 0 &&
+      Math.abs(centerX - prevMidX) < 2.0 &&
+      Math.abs(centerY - prevMidY) < 2.0 &&
+      Math.abs(centerZ - prevMidZ) < 2.0
+    ) {
+      return;
+    }
+    this.entityGridTimer = 0.25;
+
+    const ox = Math.floor(centerX) - 16;
+    const oy = Math.floor(centerY) - 6;
+    const oz = Math.floor(centerZ) - 16;
+    this.entityGridOrigin.set(ox, oy, oz);
+
+    const grid = this.entityGridData;
+    const W = TerrainGenerator.CHUNK_WIDTH;
+    const D = TerrainGenerator.CHUNK_DEPTH;
+    const H = TerrainGenerator.CHUNK_HEIGHT;
+    const defaultSkyByte = this.hasSkyLight() ? 255 : 0;
+
+    let cachedCX = 999999;
+    let cachedCZ = 999999;
+    let cachedChunk: Chunk | undefined = undefined;
+
+    for (let dz = 0; dz < 32; dz++) {
+      const wz = oz + dz;
+      const cz = wz >> 4;
+      const lz = wz & 15;
+      for (let dx = 0; dx < 32; dx++) {
+        const wx = ox + dx;
+        const cx = wx >> 4;
+        const lx = wx & 15;
+        if (cx !== cachedCX || cz !== cachedCZ) {
+          cachedCX = cx;
+          cachedCZ = cz;
+          cachedChunk = this.chunks.get(`${cx},${cz}`);
+        }
+
+        const chunk = cachedChunk;
+        for (let dy = 0; dy < 16; dy++) {
+          const wy = oy + dy;
+          const tileX = dy & 3;
+          const tileY = (dy >> 2) & 3;
+          const texIdx = ((tileY * 32 + dz) * 128 + (tileX * 32 + dx)) * 4;
+
+          if (wy >= H) {
+            grid[texIdx + 0] = 0;
+            grid[texIdx + 1] = 0;
+            grid[texIdx + 2] = 0;
+            grid[texIdx + 3] = defaultSkyByte;
+            continue;
+          }
+          if (wy < 0 || !chunk) {
+            grid[texIdx + 0] = 0;
+            grid[texIdx + 1] = 0;
+            grid[texIdx + 2] = 0;
+            grid[texIdx + 3] = defaultSkyByte;
+            continue;
+          }
+
+          const cIdx = (wy * D + lz) * W + lx;
+          const lByte = chunk.light[cIdx];
+          const sky = (lByte >> 4) & 0xf;
+          const blk = lByte & 0xf;
+          const rgb16 = chunk.rgbLight[cIdx];
+          let r4 = (rgb16 >> 8) & 0xf;
+          let g4 = (rgb16 >> 4) & 0xf;
+          let b4 = rgb16 & 0xf;
+          if ((r4 | g4 | b4) === 0 && blk > 0) {
+            r4 = blk;
+            g4 = Math.round(blk * 0.58);
+            b4 = Math.round(blk * 0.24);
+          }
+
+          grid[texIdx + 0] = r4 * 17;
+          grid[texIdx + 1] = g4 * 17;
+          grid[texIdx + 2] = b4 * 17;
+          grid[texIdx + 3] = sky * 17;
+        }
+      }
+    }
+
+    this.entityLightGridTex.needsUpdate = true;
+    SHARED_ENTITY_UNIFORMS.uEntityGridOrigin.value.copy(this.terrainUniforms.uEntityGridOrigin.value);
+    SHARED_ENTITY_UNIFORMS.uEntityLightGrid.value = this.entityLightGridTex;
+  }
+
+  private syncSharedEntityUniforms() {
+    SHARED_ENTITY_UNIFORMS.uSunDirection.value.copy(this.terrainUniforms.uSunDirection.value);
+    SHARED_ENTITY_UNIFORMS.uSunColor.value.copy(this.terrainUniforms.uSunColor.value);
+    SHARED_ENTITY_UNIFORMS.uSkyColor.value.copy(this.terrainUniforms.uSkyColor.value);
+    SHARED_ENTITY_UNIFORMS.uZenithColor.value.copy(this.terrainUniforms.uZenithColor.value);
+    SHARED_ENTITY_UNIFORMS.uHorizonColor.value.copy(this.terrainUniforms.uHorizonColor.value);
+    SHARED_ENTITY_UNIFORMS.uSunIntensity.value = this.terrainUniforms.uSunIntensity.value;
+    SHARED_ENTITY_UNIFORMS.uFogRange.value = this.terrainUniforms.uFogRange.value;
+    SHARED_ENTITY_UNIFORMS.uMistStrength.value = this.terrainUniforms.uMistStrength.value;
+    SHARED_ENTITY_UNIFORMS.uRainIntensity.value = this.terrainUniforms.uRainIntensity.value;
+    SHARED_ENTITY_UNIFORMS.uSeaLevel.value = this.terrainUniforms.uSeaLevel.value;
+    SHARED_ENTITY_UNIFORMS.uUnderwater.value = this.terrainUniforms.uUnderwater.value;
+    SHARED_ENTITY_UNIFORMS.uDetailLevel.value = this.terrainUniforms.uDetailLevel.value;
+    SHARED_ENTITY_UNIFORMS.uShadowCoolness.value = this.terrainUniforms.uShadowCoolness.value;
+    SHARED_ENTITY_UNIFORMS.uEntityLightGrid.value = this.entityLightGridTex;
+    SHARED_ENTITY_UNIFORMS.uEntityGridOrigin.value.copy(this.terrainUniforms.uEntityGridOrigin.value);
+  }
+
+  public patchEntityMaterial<T extends THREE.Material>(mat: T): T {
+    this.syncSharedEntityUniforms();
+    if (!mat || mat.userData.__entityCohesionPatched) return mat;
+    mat.userData.__entityCohesionPatched = true;
+    const baseCacheKey = mat.customProgramCacheKey?.bind(mat);
+    const baseOnBefore = mat.onBeforeCompile?.bind(mat);
+    mat.customProgramCacheKey = () =>
+      `voxel_entity_v1_${baseCacheKey ? baseCacheKey() : mat.type}`;
+    mat.onBeforeCompile = (shader, renderer) => {
+      baseOnBefore?.(shader, renderer);
+      shader.uniforms.uSunDirection = SHARED_ENTITY_UNIFORMS.uSunDirection;
+      shader.uniforms.uSunColor = SHARED_ENTITY_UNIFORMS.uSunColor;
+      shader.uniforms.uSkyColor = SHARED_ENTITY_UNIFORMS.uSkyColor;
+      shader.uniforms.uZenithColor = SHARED_ENTITY_UNIFORMS.uZenithColor;
+      shader.uniforms.uHorizonColor = SHARED_ENTITY_UNIFORMS.uHorizonColor;
+      shader.uniforms.uSunIntensity = SHARED_ENTITY_UNIFORMS.uSunIntensity;
+      shader.uniforms.uFogRange = SHARED_ENTITY_UNIFORMS.uFogRange;
+      shader.uniforms.uMistStrength = SHARED_ENTITY_UNIFORMS.uMistStrength;
+      shader.uniforms.uRainIntensity = SHARED_ENTITY_UNIFORMS.uRainIntensity;
+      shader.uniforms.uSeaLevel = SHARED_ENTITY_UNIFORMS.uSeaLevel;
+      shader.uniforms.uUnderwater = SHARED_ENTITY_UNIFORMS.uUnderwater;
+      shader.uniforms.uDetailLevel = SHARED_ENTITY_UNIFORMS.uDetailLevel;
+      shader.uniforms.uShadowCoolness = SHARED_ENTITY_UNIFORMS.uShadowCoolness;
+      shader.uniforms.uEntityLightGrid = SHARED_ENTITY_UNIFORMS.uEntityLightGrid;
+      shader.uniforms.uEntityGridOrigin = SHARED_ENTITY_UNIFORMS.uEntityGridOrigin;
+
+      shader.vertexShader = `
+        varying vec3 vEntWorldPos;
+        ${shader.vertexShader}
+      `.replace(
+        '#include <project_vertex>',
+        `
+        #include <project_vertex>
+        vEntWorldPos = (modelMatrix * vec4(transformed, 1.0)).xyz;
+        `
+      );
+
+      shader.fragmentShader = `
+        uniform vec3 uSunDirection;
+        uniform vec3 uSunColor;
+        uniform vec3 uSkyColor;
+        uniform vec3 uZenithColor;
+        uniform vec3 uHorizonColor;
+        uniform float uSunIntensity;
+        uniform float uFogRange;
+        uniform float uMistStrength;
+        uniform float uRainIntensity;
+        uniform float uSeaLevel;
+        uniform float uUnderwater;
+        uniform float uDetailLevel;
+        uniform float uShadowCoolness;
+        uniform sampler2D uEntityLightGrid;
+        uniform vec3 uEntityGridOrigin;
+        varying vec3 vEntWorldPos;
+        ${shader.fragmentShader}
+      `
+        .replace(
+          '#include <lights_fragment_end>',
+          `
+          #include <lights_fragment_end>
+          vec3 entGp = floor(vEntWorldPos + vec3(0.0, 0.25, 0.0) - uEntityGridOrigin);
+          float entSky = 1.0;
+          vec3 entBlk = vec3(0.0);
+          if (entGp.x >= 0.0 && entGp.x < 32.0 && entGp.y >= 0.0 && entGp.y < 16.0 && entGp.z >= 0.0 && entGp.z < 32.0) {
+            float dy = floor(entGp.y + 0.5);
+            float tileX = mod(dy, 4.0);
+            float tileY = floor(dy * 0.25);
+            vec2 gUv = (vec2(tileX * 32.0 + entGp.x + 0.5, tileY * 32.0 + entGp.z + 0.5)) / 128.0;
+            vec4 gSample = texture2D(uEntityLightGrid, gUv);
+            entSky = mix(0.06, 1.0, gSample.a);
+            entBlk = gSample.rgb;
+          }
+          reflectedLight.directDiffuse *= mix(0.20, 1.0, smoothstep(0.08, 0.45, entSky));
+          reflectedLight.directSpecular *= mix(0.20, 1.0, smoothstep(0.08, 0.45, entSky));
+          reflectedLight.indirectDiffuse *= mix(0.18, 1.0, entSky);
+          if (entSky > 0.14 && uDetailLevel > 0.5) {
+            vec3 entBounce = mix(uSkyColor, uHorizonColor, 0.38);
+            reflectedLight.indirectDiffuse += diffuseColor.rgb * entBounce * uShadowCoolness * entSky;
+          }
+          reflectedLight.indirectDiffuse += diffuseColor.rgb * entBlk * 1.25;
+          `
+        )
+        .replace(
+          '#include <opaque_fragment>',
+          `
+          #include <opaque_fragment>
+          #ifdef USE_FOG
+            vec3 eViewVec = vEntWorldPos - cameraPosition;
+            float eDist = length(eViewVec);
+            vec3 eViewDir = eViewVec / max(eDist, 0.0001);
+            vec3 eSunD = normalize(uSunDirection);
+            if (uUnderwater < 0.5) {
+              float eSkyEl = pow(1.0 - clamp(max(eViewDir.y, 0.0), 0.0, 1.0), 2.5);
+              vec3 eFogCol = mix(uZenithColor, uHorizonColor, eSkyEl);
+              float eScat = pow(max(dot(eViewDir, eSunD), 0.0), 5.0) * smoothstep(-0.18, 0.36, eSunD.y);
+              eFogCol = mix(eFogCol, uSunColor, clamp(eScat * 0.48 * (1.0 - uRainIntensity * 0.72), 0.0, 0.58));
+              float eDistFog = smoothstep(uFogRange * 0.40, uFogRange * 0.98, eDist);
+              float eValley = exp(-max(0.0, vEntWorldPos.y - (uSeaLevel + 2.0)) * 0.14);
+              float eMist = (1.0 - exp(-eDist * 0.015)) * eValley * uMistStrength;
+              float eTotalFog = clamp(max(eDistFog, eMist * 0.62), 0.0, 1.0);
+              gl_FragColor.rgb = mix(gl_FragColor.rgb, eFogCol, eTotalFog);
+            } else {
+              vec3 eTrans = exp(-vec3(0.072, 0.024, 0.016) * eDist);
+              vec3 eWatScat = vec3(0.05, 0.34, 0.48) * mix(0.25, 1.0, clamp(uSunIntensity, 0.0, 1.0));
+              float eScatMix = 1.0 - exp(-eDist * 0.038);
+              gl_FragColor.rgb = mix(gl_FragColor.rgb * eTrans, eWatScat, eScatMix * 0.68);
+            }
+          #endif
+          `
+        )
+        .replace('#include <fog_fragment>', '');
+    };
+    mat.needsUpdate = true;
+    return mat;
+  }
+
+  public setMaxAnisotropy(maxAniso: number) {
+    this.maxAnisotropy = Math.max(1, Math.floor(Number.isFinite(maxAniso) ? maxAniso : 1));
+    this.atlas.setAnisotropy?.(Math.min(this.activeAnisotropy, this.maxAnisotropy));
+  }
+
   public setGraphicsVariant(variant: GraphicsVariant | string, activePreset: AnyGraphicsPreset = 'medium') {
     const normalizedVar = normalizeGraphicsVariant(variant);
     this.currentGraphicsVariant = normalizedVar;
@@ -1591,6 +2288,7 @@ export class World {
     this.waterUniforms.uDeepColor.value.setHex(vCfg.waterDeepHex);
     this.lodManager.uniforms.uWaterShallowColor.value.setHex(vCfg.waterShallowHex);
     this.lodManager.uniforms.uWaterDeepColor.value.setHex(vCfg.waterDeepHex);
+    this.syncSharedEntityUniforms();
   }
 
   public setSmoothLighting(v: boolean) {
@@ -1685,6 +2383,8 @@ export class World {
       }
     }
 
+    this.syncSharedEntityUniforms();
+
     this.lodManager.updateShaders(
       timeSeconds,
       this.lastLodCenterX,
@@ -1776,6 +2476,10 @@ export class World {
       pxLight: px?.light,
       nzLight: nz?.light,
       pzLight: pz?.light,
+      nxRgbLight: nx?.rgbLight,
+      pxRgbLight: px?.rgbLight,
+      nzRgbLight: nz?.rgbLight,
+      pzRgbLight: pz?.rgbLight,
       nxBiomes: nx?.biomes,
       pxBiomes: px?.biomes,
       nzBiomes: nz?.biomes,
@@ -2106,9 +2810,10 @@ export class World {
       priority
     });
 
-    // Clone Uint8Arrays so main-thread world arrays stay intact while worker builds meshes zero-copy on its buffers
+    // Clone Uint8Arrays & rgbLight so main-thread world arrays stay intact while worker builds meshes zero-copy
     const dataCopy = chunk.data.slice();
     const lightCopy = chunk.light.slice();
+    const rgbLightCopy = chunk.rgbLight.slice();
     const biomesCopy = chunk.biomes.slice();
 
     const nx = this.getChunk(chunk.chunkX - 1, chunk.chunkZ);
@@ -2125,13 +2830,17 @@ export class World {
       pxLight: px?.light,
       nzLight: nz?.light,
       pzLight: pz?.light,
+      nxRgbLight: nx?.rgbLight,
+      pxRgbLight: px?.rgbLight,
+      nzRgbLight: nz?.rgbLight,
+      pzRgbLight: pz?.rgbLight,
       nxBiomes: nx?.biomes,
       pxBiomes: px?.biomes,
       nzBiomes: nz?.biomes,
       pzBiomes: pz?.biomes
     });
 
-    const transfers: Transferable[] = [dataCopy.buffer, lightCopy.buffer, biomesCopy.buffer];
+    const transfers: Transferable[] = [dataCopy.buffer, lightCopy.buffer, rgbLightCopy.buffer, biomesCopy.buffer];
     if (neighbors.nxEdge) transfers.push(neighbors.nxEdge.buffer);
     if (neighbors.pxEdge) transfers.push(neighbors.pxEdge.buffer);
     if (neighbors.nzEdge) transfers.push(neighbors.nzEdge.buffer);
@@ -2140,6 +2849,10 @@ export class World {
     if (neighbors.pxEdgeLight) transfers.push(neighbors.pxEdgeLight.buffer);
     if (neighbors.nzEdgeLight) transfers.push(neighbors.nzEdgeLight.buffer);
     if (neighbors.pzEdgeLight) transfers.push(neighbors.pzEdgeLight.buffer);
+    if (neighbors.nxEdgeRgbLight) transfers.push(neighbors.nxEdgeRgbLight.buffer);
+    if (neighbors.pxEdgeRgbLight) transfers.push(neighbors.pxEdgeRgbLight.buffer);
+    if (neighbors.nzEdgeRgbLight) transfers.push(neighbors.nzEdgeRgbLight.buffer);
+    if (neighbors.pzEdgeRgbLight) transfers.push(neighbors.pzEdgeRgbLight.buffer);
     if (neighbors.nxEdgeBiomes) transfers.push(neighbors.nxEdgeBiomes.buffer);
     if (neighbors.pxEdgeBiomes) transfers.push(neighbors.pxEdgeBiomes.buffer);
     if (neighbors.nzEdgeBiomes) transfers.push(neighbors.nzEdgeBiomes.buffer);
@@ -2157,6 +2870,7 @@ export class World {
       computeLight: chunk.isLightDirty,
       data: dataCopy,
       light: lightCopy,
+      rgbLight: rgbLightCopy,
       biomes: biomesCopy,
       neighbors
     };
@@ -2448,7 +3162,8 @@ export class World {
           this.waterMaterial,
           this.scene,
           entry.light,
-          this.cutoutShadows
+          this.cutoutShadows,
+          entry.rgbLight
         );
       } else if (entry.mesh) {
         chunk.removeAllMeshesFromScene(this.scene);
@@ -2458,7 +3173,8 @@ export class World {
           this.cutoutMaterial,
           this.waterMaterial,
           entry.light,
-          this.cutoutShadows
+          this.cutoutShadows,
+          entry.rgbLight
         );
         chunk.addAllMeshesToScene(this.scene);
       }
@@ -2590,7 +3306,7 @@ export class World {
       chunk.light,
       chunk.biomes,
       neighborData,
-      { smoothLighting: this.smoothLighting, seaLevel: TerrainGenerator.SEA_LEVEL },
+      { smoothLighting: this.smoothLighting, seaLevel: TerrainGenerator.SEA_LEVEL, rgbLight: chunk.rgbLight },
       mask
     );
     chunk.applySectionMeshes(
@@ -2875,6 +3591,12 @@ export class World {
 
     this.terrainMaterial.dispose();
     this.cutoutMaterial.dispose();
+    this.cutoutDepthMaterial.dispose();
     this.waterMaterial.dispose();
+    this.entityLightGridTex.dispose();
+    this.fallbackBlackTex.dispose();
+    if (SHARED_ENTITY_UNIFORMS.uEntityLightGrid.value === this.entityLightGridTex) {
+      SHARED_ENTITY_UNIFORMS.uEntityLightGrid.value = null;
+    }
   }
 }

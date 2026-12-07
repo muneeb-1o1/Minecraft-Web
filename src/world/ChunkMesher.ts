@@ -31,6 +31,7 @@ export interface MeshGeometryBuffers {
   uvs: Float32Array;
   colors: Float32Array;
   aLight: Float32Array;
+  aBlockColor?: Float32Array;
   aFoliage?: Float32Array;
   aWaterDepth?: Float32Array;
   aTileRect?: Float32Array;
@@ -69,6 +70,10 @@ export interface NeighborMeshData {
   pxLight?: Uint8Array;
   nzLight?: Uint8Array;
   pzLight?: Uint8Array;
+  nxRgbLight?: Uint16Array;
+  pxRgbLight?: Uint16Array;
+  nzRgbLight?: Uint16Array;
+  pzRgbLight?: Uint16Array;
   nxBiomes?: Uint8Array;
   pxBiomes?: Uint8Array;
   nzBiomes?: Uint8Array;
@@ -81,6 +86,10 @@ export interface NeighborMeshData {
   pxEdgeLight?: Uint8Array;
   nzEdgeLight?: Uint8Array;
   pzEdgeLight?: Uint8Array;
+  nxEdgeRgbLight?: Uint16Array;
+  pxEdgeRgbLight?: Uint16Array;
+  nzEdgeRgbLight?: Uint16Array;
+  pzEdgeRgbLight?: Uint16Array;
   nxEdgeBiomes?: Uint8Array;
   pxEdgeBiomes?: Uint8Array;
   nzEdgeBiomes?: Uint8Array;
@@ -90,6 +99,7 @@ export interface NeighborMeshData {
 export interface ChunkMesherOptions {
   smoothLighting?: boolean;
   seaLevel?: number;
+  rgbLight?: Uint16Array;
 }
 
 const W = TerrainGenerator.CHUNK_WIDTH;  // 16
@@ -113,6 +123,28 @@ function extractXEdge(src: Uint8Array, colX: number): Uint8Array {
 
 function extractZEdge(src: Uint8Array, rowZ: number): Uint8Array {
   const edge = new Uint8Array(Z_EDGE_LEN);
+  for (let y = 0; y < H; y++) {
+    const rowBase = (y * D + rowZ) * W;
+    for (let x = 0; x < W; x++) {
+      edge[x * H + y] = src[rowBase + x];
+    }
+  }
+  return edge;
+}
+
+function extractXEdge16(src: Uint16Array, colX: number): Uint16Array {
+  const edge = new Uint16Array(X_EDGE_LEN);
+  for (let y = 0; y < H; y++) {
+    const yBase = y * D * W + colX;
+    for (let z = 0; z < D; z++) {
+      edge[z * H + y] = src[yBase + z * W];
+    }
+  }
+  return edge;
+}
+
+function extractZEdge16(src: Uint16Array, rowZ: number): Uint16Array {
+  const edge = new Uint16Array(Z_EDGE_LEN);
   for (let y = 0; y < H; y++) {
     const rowBase = (y * D + rowZ) * W;
     for (let x = 0; x < W; x++) {
@@ -194,6 +226,30 @@ export function extractNeighborBoundarySlabs(neighborsFull: NeighborMeshData): N
     out.pzEdgeLight = neighborsFull.pzEdgeLight.slice(0, Z_EDGE_LEN);
   }
 
+  if (neighborsFull.nxRgbLight && neighborsFull.nxRgbLight.length >= CHUNK_VOL) {
+    out.nxEdgeRgbLight = extractXEdge16(neighborsFull.nxRgbLight, W - 1);
+  } else if (neighborsFull.nxEdgeRgbLight && neighborsFull.nxEdgeRgbLight.length >= X_EDGE_LEN) {
+    out.nxEdgeRgbLight = neighborsFull.nxEdgeRgbLight.slice(0, X_EDGE_LEN);
+  }
+
+  if (neighborsFull.pxRgbLight && neighborsFull.pxRgbLight.length >= CHUNK_VOL) {
+    out.pxEdgeRgbLight = extractXEdge16(neighborsFull.pxRgbLight, 0);
+  } else if (neighborsFull.pxEdgeRgbLight && neighborsFull.pxEdgeRgbLight.length >= X_EDGE_LEN) {
+    out.pxEdgeRgbLight = neighborsFull.pxEdgeRgbLight.slice(0, X_EDGE_LEN);
+  }
+
+  if (neighborsFull.nzRgbLight && neighborsFull.nzRgbLight.length >= CHUNK_VOL) {
+    out.nzEdgeRgbLight = extractZEdge16(neighborsFull.nzRgbLight, D - 1);
+  } else if (neighborsFull.nzEdgeRgbLight && neighborsFull.nzEdgeRgbLight.length >= Z_EDGE_LEN) {
+    out.nzEdgeRgbLight = neighborsFull.nzEdgeRgbLight.slice(0, Z_EDGE_LEN);
+  }
+
+  if (neighborsFull.pzRgbLight && neighborsFull.pzRgbLight.length >= CHUNK_VOL) {
+    out.pzEdgeRgbLight = extractZEdge16(neighborsFull.pzRgbLight, 0);
+  } else if (neighborsFull.pzEdgeRgbLight && neighborsFull.pzEdgeRgbLight.length >= Z_EDGE_LEN) {
+    out.pzEdgeRgbLight = neighborsFull.pzEdgeRgbLight.slice(0, Z_EDGE_LEN);
+  }
+
   if (neighborsFull.nxBiomes && neighborsFull.nxBiomes.length >= BIOME_LEN) {
     out.nxEdgeBiomes = extractBiomeXEdge(neighborsFull.nxBiomes, W - 1);
   } else if (neighborsFull.nxEdgeBiomes && neighborsFull.nxEdgeBiomes.length >= D) {
@@ -245,6 +301,7 @@ const maskAO2 = new Uint8Array(SLICE_SIZE);
 const maskAO3 = new Uint8Array(SLICE_SIZE);
 const maskSky = new Uint8Array(SLICE_SIZE);
 const maskBlk = new Uint8Array(SLICE_SIZE);
+const maskRgb16 = new Uint16Array(SLICE_SIZE);
 const maskColR = new Float32Array(SLICE_SIZE);
 const maskColG = new Float32Array(SLICE_SIZE);
 const maskColB = new Float32Array(SLICE_SIZE);
@@ -405,12 +462,38 @@ function isTranslucentBlock(block: Block): boolean {
   );
 }
 
+let activeBlkR = 1.0;
+let activeBlkG = 0.58;
+let activeBlkB = 0.24;
+
+function setActiveBlockRgb(rgb16: number, fallbackBlkNorm: number) {
+  const r4 = (rgb16 >> 8) & 0xf;
+  const g4 = (rgb16 >> 4) & 0xf;
+  const b4 = rgb16 & 0xf;
+  const maxC = r4 >= g4 ? (r4 >= b4 ? r4 : b4) : (g4 >= b4 ? g4 : b4);
+  if (maxC > 0) {
+    const invM = 1.0 / maxC;
+    activeBlkR = r4 * invM;
+    activeBlkG = g4 * invM;
+    activeBlkB = b4 * invM;
+  } else if (fallbackBlkNorm > 0.001) {
+    activeBlkR = 1.0;
+    activeBlkG = 0.58;
+    activeBlkB = 0.24;
+  } else {
+    activeBlkR = 0.0;
+    activeBlkG = 0.0;
+    activeBlkB = 0.0;
+  }
+}
+
 interface DynamicMeshBuilder {
   positions: Float32Array;
   normals: Float32Array;
   uvs: Float32Array;
   colors: Float32Array;
   aLight: Float32Array;
+  aBlockColor: Float32Array;
   extra: Float32Array; // aFoliage for solid/cutout, aWaterDepth for water
   tileRects: Float32Array | null; // aTileRect for solid
   indices: Uint32Array;
@@ -428,6 +511,7 @@ function createBuilder(initialVerts: number = 256, withTileRects: boolean = fals
     uvs: new Float32Array(initialVerts * 2),
     colors: new Float32Array(initialVerts * 3),
     aLight: new Float32Array(initialVerts * 2),
+    aBlockColor: new Float32Array(initialVerts * 3),
     extra: new Float32Array(initialVerts),
     tileRects: withTileRects ? new Float32Array(initialVerts * 4) : null,
     indices: new Uint32Array(initialIndices),
@@ -449,6 +533,7 @@ function resetBuilder(b: DynamicMeshBuilder, defaultVerts: number) {
     b.uvs = fresh.uvs;
     b.colors = fresh.colors;
     b.aLight = fresh.aLight;
+    b.aBlockColor = fresh.aBlockColor;
     b.extra = fresh.extra;
     b.tileRects = fresh.tileRects;
     b.indices = fresh.indices;
@@ -484,6 +569,10 @@ function ensureBuilderCapacity(b: DynamicMeshBuilder, addVerts: number, addIndic
     const nextLight = new Float32Array(newCap * 2);
     nextLight.set(b.aLight.subarray(0, v * 2));
     b.aLight = nextLight;
+
+    const nextBlkCol = new Float32Array(newCap * 3);
+    nextBlkCol.set(b.aBlockColor.subarray(0, v * 3));
+    b.aBlockColor = nextBlkCol;
 
     const nextExtra = new Float32Array(newCap);
     nextExtra.set(b.extra.subarray(0, v));
@@ -523,6 +612,7 @@ function finalizeBuilder(b: DynamicMeshBuilder, extraKey: 'aFoliage' | 'aWaterDe
     uvs: b.uvs.slice(0, v * 2),
     colors: b.colors.slice(0, v * 3),
     aLight: b.aLight.slice(0, v * 2),
+    aBlockColor: b.aBlockColor.slice(0, v * 3),
     indices: b.indices.slice(0, b.indexCount)
   };
   if (extraKey === 'aFoliage') {
@@ -591,6 +681,12 @@ function pushQuad(
   lt[uOff + 2] = sky1; lt[uOff + 3] = blk1;
   lt[uOff + 4] = sky2; lt[uOff + 5] = blk2;
   lt[uOff + 6] = sky3; lt[uOff + 7] = blk3;
+
+  const bc = b.aBlockColor;
+  bc[pOff + 0] = activeBlkR; bc[pOff + 1] = activeBlkG; bc[pOff + 2] = activeBlkB;
+  bc[pOff + 3] = activeBlkR; bc[pOff + 4] = activeBlkG; bc[pOff + 5] = activeBlkB;
+  bc[pOff + 6] = activeBlkR; bc[pOff + 7] = activeBlkG; bc[pOff + 8] = activeBlkB;
+  bc[pOff + 9] = activeBlkR; bc[pOff + 10] = activeBlkG; bc[pOff + 11] = activeBlkB;
 
   const ex = b.extra;
   ex[v + 0] = ex0; ex[v + 1] = ex1; ex[v + 2] = ex2; ex[v + 3] = ex3;
@@ -663,6 +759,12 @@ function pushQuadUniform(
   lt[uOff + 2] = sky; lt[uOff + 3] = blk;
   lt[uOff + 4] = sky; lt[uOff + 5] = blk;
   lt[uOff + 6] = sky; lt[uOff + 7] = blk;
+
+  const bc = b.aBlockColor;
+  bc[pOff + 0] = activeBlkR; bc[pOff + 1] = activeBlkG; bc[pOff + 2] = activeBlkB;
+  bc[pOff + 3] = activeBlkR; bc[pOff + 4] = activeBlkG; bc[pOff + 5] = activeBlkB;
+  bc[pOff + 6] = activeBlkR; bc[pOff + 7] = activeBlkG; bc[pOff + 8] = activeBlkB;
+  bc[pOff + 9] = activeBlkR; bc[pOff + 10] = activeBlkG; bc[pOff + 11] = activeBlkB;
 
   const extra = b.extra;
   extra[v + 0] = ex; extra[v + 1] = ex; extra[v + 2] = ex; extra[v + 3] = ex;
@@ -762,6 +864,11 @@ function meshChunkCore(
   const pxEdgeLight = neighbors?.pxEdgeLight;
   const nzEdgeLight = neighbors?.nzEdgeLight;
   const pzEdgeLight = neighbors?.pzEdgeLight;
+  const rgbLight = options?.rgbLight;
+  const nxEdgeRgbLight = neighbors?.nxEdgeRgbLight;
+  const pxEdgeRgbLight = neighbors?.pxEdgeRgbLight;
+  const nzEdgeRgbLight = neighbors?.nzEdgeRgbLight;
+  const pzEdgeRgbLight = neighbors?.pzEdgeRgbLight;
 
   const getBlockLocalOrNeighbor = (lx: number, y: number, lz: number): Block => {
     if (y < 0 || y >= H) return Block.AIR;
@@ -810,6 +917,30 @@ function meshChunkCore(
       if (neighbors?.pzLight) return neighbors.pzLight[getChunkIdx(lx, y, 0)];
     }
     return 0xf0;
+  };
+
+  const getRgbLightLocalOrNeighbor = (lx: number, y: number, lz: number): number => {
+    if (y < 0 || y >= H) return 0;
+    if (lx >= 0 && lx < W && lz >= 0 && lz < D) {
+      return rgbLight ? rgbLight[getChunkIdx(lx, y, lz)] : 0;
+    }
+    if (lx === -1 && lz >= 0 && lz < D) {
+      if (nxEdgeRgbLight) return nxEdgeRgbLight[lz * H + y];
+      if (neighbors?.nxRgbLight) return neighbors.nxRgbLight[getChunkIdx(15, y, lz)];
+    }
+    if (lx === W && lz >= 0 && lz < D) {
+      if (pxEdgeRgbLight) return pxEdgeRgbLight[lz * H + y];
+      if (neighbors?.pxRgbLight) return neighbors.pxRgbLight[getChunkIdx(0, y, lz)];
+    }
+    if (lz === -1 && lx >= 0 && lx < W) {
+      if (nzEdgeRgbLight) return nzEdgeRgbLight[lx * H + y];
+      if (neighbors?.nzRgbLight) return neighbors.nzRgbLight[getChunkIdx(lx, y, 15)];
+    }
+    if (lz === D && lx >= 0 && lx < W) {
+      if (pzEdgeRgbLight) return pzEdgeRgbLight[lx * H + y];
+      if (neighbors?.pzRgbLight) return neighbors.pzRgbLight[getChunkIdx(lx, y, 0)];
+    }
+    return 0;
   };
 
   // Compute exact depth of water column beneath (x, y, z) across sections
@@ -862,6 +993,7 @@ function meshChunkCore(
         const lByte = getLightByteLocalOrNeighbor(x, y, z);
         const skyNorm = ((lByte >> 4) & 0xf) / 15;
         const blkNorm = (lByte & 0xf) / 15;
+        setActiveBlockRgb(getRgbLightLocalOrNeighbor(x, y, z), blkNorm);
 
         // 1A. Cross geometry (flowers, tall grass, crops, mushrooms, cobwebs, seagrass, kelp, amethyst cluster, end crystal)
         if (shape === 'cross') {
@@ -1221,7 +1353,24 @@ function meshChunkCore(
           const isWater = block === Block.WATER;
           const isLava = block === Block.LAVA;
           const target = isLava ? solid : water;
-          const wDepth = isWater ? Math.min(1.0, getWaterDepth(x, y, z) / 10.0) : 0.0;
+          let wDepth = 0.0;
+          if (isWater) {
+            const rawDepth = getWaterDepth(x, y, z);
+            if (rawDepth === 1) {
+              const bpx = getBlockLocalOrNeighbor(x + 1, y, z);
+              const bnx = getBlockLocalOrNeighbor(x - 1, y, z);
+              const bpz = getBlockLocalOrNeighbor(x, y, z + 1);
+              const bnz = getBlockLocalOrNeighbor(x, y, z - 1);
+              const touchesSolidShore =
+                (bpx !== Block.AIR && bpx !== Block.WATER && BLOCK_DEFS[bpx]?.solid) ||
+                (bnx !== Block.AIR && bnx !== Block.WATER && BLOCK_DEFS[bnx]?.solid) ||
+                (bpz !== Block.AIR && bpz !== Block.WATER && BLOCK_DEFS[bpz]?.solid) ||
+                (bnz !== Block.AIR && bnz !== Block.WATER && BLOCK_DEFS[bnz]?.solid);
+              wDepth = touchesSolidShore ? 0.05 : 0.12;
+            } else {
+              wDepth = Math.min(1.0, rawDepth / 10.0);
+            }
+          }
           const dropAbove = (isWater || isLava) && getBlockLocalOrNeighbor(x, y + 1, z) !== block;
           const dropAmount = isWater ? -0.12 : isLava ? -0.10 : 0;
           const extraVal = isWater ? (y < seaLevel - 2 ? Math.max(wDepth, 0.35) : wDepth) : 0.0;
@@ -1254,6 +1403,12 @@ function meshChunkCore(
             const nlByte = getLightByteLocalOrNeighbor(nx, ny, nz);
             const lSky = Math.max(skyNorm, ((nlByte >> 4) & 0xf) / 15);
             const lBlk = (isLava || block === Block.PORTAL) ? 1.0 : Math.max(blkNorm, (nlByte & 0xf) / 15);
+            const faceRgb = isLava
+              ? 0xf62
+              : block === Block.PORTAL
+                ? 0xa4b
+                : (getRgbLightLocalOrNeighbor(nx, ny, nz) || getRgbLightLocalOrNeighbor(x, y, z));
+            setActiveBlockRgb(faceRgb, lBlk);
 
             const c0 = face.corners[0];
             const c1 = face.corners[1];
@@ -1315,6 +1470,7 @@ function meshChunkCore(
             const nlByte = getLightByteLocalOrNeighbor(nx, ny, nz);
             const lSky = ((nlByte >> 4) & 0xf) / 15;
             const lBlk = (nlByte & 0xf) / 15;
+            setActiveBlockRgb(getRgbLightLocalOrNeighbor(nx, ny, nz), lBlk);
             const shade = face.light * 0.95;
 
             const c0 = face.corners[0];
@@ -1413,7 +1569,7 @@ function meshChunkCore(
     wTiles: number,
     hTiles: number,
     ao0: number, ao1: number, ao2: number, ao3: number,
-    sky: number, blk: number,
+    sky: number, blk: number, rgb16: number,
     tintR: number, tintG: number, tintB: number,
     faceLight: number
   ) => {
@@ -1425,6 +1581,7 @@ function meshChunkCore(
 
     const skyNorm = sky / 15;
     const blkNorm = blk / 15;
+    setActiveBlockRgb(rgb16, blkNorm);
     const m0 = faceLight * AO_LEVELS[ao0];
     const m1 = faceLight * AO_LEVELS[ao1];
     const m2 = faceLight * AO_LEVELS[ao2];
@@ -1520,6 +1677,7 @@ function meshChunkCore(
             const nlByte = getLightByteLocalOrNeighbor(nx, ny, nz);
             const nSky = (nlByte >> 4) & 0xf;
             const nBlk = nlByte & 0xf;
+            const nlRgb = getRgbLightLocalOrNeighbor(nx, ny, nz);
             const colIdx = z * 16 + x;
             const applyTint = Boolean(def.foliageTint && (f === 2 || block === Block.MOSS_BLOCK));
             let tR = 1.0, tG = 1.0, tB = 1.0;
@@ -1546,6 +1704,7 @@ function meshChunkCore(
             maskAO3[mIdx] = ao3;
             maskSky[mIdx] = nSky;
             maskBlk[mIdx] = nBlk;
+            maskRgb16[mIdx] = nlRgb;
             maskColR[mIdx] = tR;
             maskColG[mIdx] = tG;
             maskColB[mIdx] = tB;
@@ -1565,6 +1724,7 @@ function meshChunkCore(
           maskAO3[a] === maskAO3[b] &&
           maskSky[a] === maskSky[b] &&
           maskBlk[a] === maskBlk[b] &&
+          maskRgb16[a] === maskRgb16[b] &&
           Math.abs(maskColR[a] - maskColR[b]) < 0.002 &&
           Math.abs(maskColG[a] - maskColG[b]) < 0.002 &&
           Math.abs(maskColB[a] - maskColB[b]) < 0.002;
@@ -1601,6 +1761,7 @@ function meshChunkCore(
             const ao3 = maskAO3[startIdx];
             const sky = maskSky[startIdx];
             const blk = maskBlk[startIdx];
+            const rgb16 = maskRgb16[startIdx];
             const tintR = maskColR[startIdx];
             const tintG = maskColG[startIdx];
             const tintB = maskColB[startIdx];
@@ -1613,7 +1774,7 @@ function meshChunkCore(
               const z1 = z0 + w;
               emitGreedySolidQuad(
                 px, vy0, z1, px, vy0, z0, px, vy1, z0, px, vy1, z1,
-                fnx, fny, fnz, texIndex, w, h, ao0, ao1, ao2, ao3, sky, blk, tintR, tintG, tintB, face.light
+                fnx, fny, fnz, texIndex, w, h, ao0, ao1, ao2, ao3, sky, blk, rgb16, tintR, tintG, tintB, face.light
               );
             } else if (f === 1) {
               const px = worldX + d;
@@ -1623,7 +1784,7 @@ function meshChunkCore(
               const z1 = z0 + w;
               emitGreedySolidQuad(
                 px, vy0, z0, px, vy0, z1, px, vy1, z1, px, vy1, z0,
-                fnx, fny, fnz, texIndex, w, h, ao0, ao1, ao2, ao3, sky, blk, tintR, tintG, tintB, face.light
+                fnx, fny, fnz, texIndex, w, h, ao0, ao1, ao2, ao3, sky, blk, rgb16, tintR, tintG, tintB, face.light
               );
             } else if (f === 2) {
               const py = d + 1;
@@ -1633,7 +1794,7 @@ function meshChunkCore(
               const z1 = z0 + h;
               emitGreedySolidQuad(
                 x0, py, z1, x1, py, z1, x1, py, z0, x0, py, z0,
-                fnx, fny, fnz, texIndex, w, h, ao0, ao1, ao2, ao3, sky, blk, tintR, tintG, tintB, face.light
+                fnx, fny, fnz, texIndex, w, h, ao0, ao1, ao2, ao3, sky, blk, rgb16, tintR, tintG, tintB, face.light
               );
             } else if (f === 3) {
               const py = d;
@@ -1643,7 +1804,7 @@ function meshChunkCore(
               const z1 = z0 + h;
               emitGreedySolidQuad(
                 x0, py, z0, x1, py, z0, x1, py, z1, x0, py, z1,
-                fnx, fny, fnz, texIndex, w, h, ao0, ao1, ao2, ao3, sky, blk, tintR, tintG, tintB, face.light
+                fnx, fny, fnz, texIndex, w, h, ao0, ao1, ao2, ao3, sky, blk, rgb16, tintR, tintG, tintB, face.light
               );
             } else if (f === 4) {
               const pz = worldZ + d + 1;
@@ -1653,7 +1814,7 @@ function meshChunkCore(
               const x1 = x0 + w;
               emitGreedySolidQuad(
                 x0, vy0, pz, x1, vy0, pz, x1, vy1, pz, x0, vy1, pz,
-                fnx, fny, fnz, texIndex, w, h, ao0, ao1, ao2, ao3, sky, blk, tintR, tintG, tintB, face.light
+                fnx, fny, fnz, texIndex, w, h, ao0, ao1, ao2, ao3, sky, blk, rgb16, tintR, tintG, tintB, face.light
               );
             } else {
               const pz = worldZ + d;
@@ -1663,7 +1824,7 @@ function meshChunkCore(
               const x1 = x0 + w;
               emitGreedySolidQuad(
                 x1, vy0, pz, x0, vy0, pz, x0, vy1, pz, x1, vy1, pz,
-                fnx, fny, fnz, texIndex, w, h, ao0, ao1, ao2, ao3, sky, blk, tintR, tintG, tintB, face.light
+                fnx, fny, fnz, texIndex, w, h, ao0, ao1, ao2, ao3, sky, blk, rgb16, tintR, tintG, tintB, face.light
               );
             }
 

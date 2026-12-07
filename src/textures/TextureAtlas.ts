@@ -189,6 +189,22 @@ export class TextureAtlas {
     this.crackTexture = this.createCrackTexture();
   }
 
+  public setAnisotropy(anisotropy: number) {
+    const level = Math.max(1, Math.min(16, Math.round(anisotropy)));
+    for (const tex of [
+      this.texture,
+      this.normalTexture,
+      this.roughnessTexture,
+      this.emissiveTexture,
+      this.metalnessTexture
+    ]) {
+      if (tex && tex.anisotropy !== level) {
+        tex.anisotropy = level;
+        tex.needsUpdate = true;
+      }
+    }
+  }
+
   // Water/lava/portal animation is GPU-shader-driven; kept as a fast no-op for API compatibility
   public update(_dt: number, _timeSeconds: number) {
     // Intentionally no-op: no per-frame CPU canvas redraws
