@@ -66,7 +66,19 @@ import {
   parseNetPacket,
   sanitizePlayerName
 } from '../src/multiplayer/Protocol.ts';
-import { BroadcastChannelTransport, MemoryRelayHub, WebSocketRoomTransport } from '../src/multiplayer/Transport.ts';
+import {
+  AutoRoomTransport,
+  BroadcastChannelTransport,
+  InternetRoomTransport,
+  MemoryRelayHub,
+  WebSocketRoomTransport
+} from '../src/multiplayer/Transport.ts';
+import {
+  encodeMqttConnect,
+  encodeMqttPublish,
+  encodeMqttSubscribe,
+  parseMqttPackets
+} from '../src/multiplayer/InternetTransport.ts';
 import { SessionManager, WorldSyncAdapter } from '../src/multiplayer/SessionManager.ts';
 import { RemotePlayerManager } from '../src/multiplayer/RemotePlayerManager.ts';
 import { PlayerModel } from '../src/player/PlayerModel.ts';
@@ -5614,6 +5626,176 @@ test('Graphics & Co-op Consistency: ACESFilmic direct tiers, SkyDome/water overh
     assert.ok(sm.pingMs >= 200, `Three consecutive 750ms probes must converge upward >= 200ms, got ${sm.pingMs}`);
   } finally {
     sm.dispose();
+  }
+});
+
+// 140. Internet Multiplayer MQTT/Fallback, Crisp Daytime Sky & High+ Shimmer/God-Ray Optimization
+test('Internet Multiplayer, Crisp Sky & High+ Shimmer Optimization: MQTT wire format, join retry guard, sky/horizon parity, and 16-tap god rays', async () => {
+  // 1. MQTT 3.1.1 packet encode/decode round-trip & partial frame handling
+  const willPayload = new TextEncoder().encode('{"v":1,"t":"peer_leave","peerId":"p_1"}');
+  const connectFrame = encodeMqttConnect('mcw_test_1', 25, { topic: 'mcweb/r1/K7M9P2/all', payload: willPayload });
+  assert.equal(connectFrame[0], 0x10, 'CONNECT packet type must be 0x10');
+  const subFrame = encodeMqttSubscribe(7, ['mcweb/r1/K7M9P2/all', 'mcweb/r1/K7M9P2/to/p_1']);
+  assert.equal(subFrame[0], 0x82, 'SUBSCRIBE packet type must be 0x82');
+
+  const pubTopic = 'mcweb/r1/K7M9P2/all';
+  const pubPayload = new TextEncoder().encode('{"v":1,"t":"chat","peerId":"p_1","text":"hi"}');
+  const pubFrame = encodeMqttPublish(pubTopic, pubPayload);
+  const connack = new Uint8Array([0x20, 0x02, 0x00, 0x00]);
+  const partialTail = new Uint8Array([0x30, 0x10, 0x00]);
+  const combined = new Uint8Array(connack.length + pubFrame.length + partialTail.length);
+  combined.set(connack, 0);
+  combined.set(pubFrame, connack.length);
+  combined.set(partialTail, connack.length + pubFrame.length);
+
+  const parsed = parseMqttPackets(combined);
+  assert.equal(parsed.consumed, connack.length + pubFrame.length, 'Partial trailing MQTT packet must remain unconsumed');
+  assert.equal(parsed.packets.length, 2);
+  assert.equal(parsed.packets[0].type, 'connack');
+  if (parsed.packets[0].type === 'connack') {
+    assert.equal(parsed.packets[0].returnCode, 0);
+  }
+  assert.equal(parsed.packets[1].type, 'publish');
+  if (parsed.packets[1].type === 'publish') {
+    assert.equal(parsed.packets[1].topic, pubTopic);
+    assert.equal(new TextDecoder().decode(parsed.packets[1].payload), '{"v":1,"t":"chat","peerId":"p_1","text":"hi"}');
+  }
+
+  // 2. InternetRoomTransport rejects cleanly when WebSocket is unavailable & AutoRoomTransport falls back to BroadcastChannel
+  const prevWindow = (globalThis as any).window;
+  const prevBC = (globalThis as any).BroadcastChannel;
+  const prevWS = (globalThis as any).WebSocket;
+  (globalThis as any).WebSocket = undefined;
+  const emptyNet = new InternetRoomTransport();
+  await assert.rejects(() => emptyNet.connect('K7M9P2', 'p_guest', { isHost: false }));
+  emptyNet.close();
+
+  (globalThis as any).window = {
+    location: { protocol: 'https:', host: 'minecraft-web-2nn.pages.dev' },
+    addEventListener: () => {},
+    removeEventListener: () => {}
+  };
+  (globalThis as any).BroadcastChannel = class MockBC2 {
+    public onmessage: any = null;
+    constructor(_name: string) {}
+    postMessage(_msg: any) {}
+    close() {}
+  };
+  const auto = new AutoRoomTransport();
+  try {
+    await auto.connect('K7M9P2', 'p_auto', { isHost: true, brokers: [] });
+    assert.equal(auto.activeKind, 'broadcast', 'AutoRoomTransport must fall back to broadcast when WS & internet brokers are unavailable');
+  } finally {
+    auto.close();
+    (globalThis as any).window = prevWindow;
+    (globalThis as any).BroadcastChannel = prevBC;
+    (globalThis as any).WebSocket = prevWS;
+  }
+
+  // HUD & PauseMenu treat webrtc and internet transports as ONLINE
+  const fakeClassList = () => {
+    const s = new Set<string>(['hidden']);
+    return { add: (c: string) => s.add(c), remove: (c: string) => s.delete(c), contains: (c: string) => s.has(c) };
+  };
+  for (const tKind of ['webrtc', 'internet'] as const) {
+    const pill = { textContent: '', classList: fakeClassList() };
+    HUD.prototype.updateCoopStatus.call(
+      { coopHudPill: pill, lastCoopPillText: '' },
+      { active: true, roomCode: 'K7M9P2', peerCount: 2, pingMs: 24, transport: tKind }
+    );
+    assert.ok(pill.textContent.includes('ONLINE'), `HUD must label ${tKind} as ONLINE, got ${pill.textContent}`);
+
+    const badge = { textContent: '', classList: fakeClassList() };
+    PauseMenu.prototype.syncCoopState.call(
+      {
+        pauseCoopBadge: badge,
+        pauseHostCoopBtn: { classList: fakeClassList() },
+        pauseCopyInviteBtn: { classList: fakeClassList() },
+        saveQuitBtn: { textContent: '' }
+      },
+      { active: true, roomCode: 'K7M9P2', isHost: false, peerCount: 2, transport: tKind }
+    );
+    assert.ok(badge.textContent.includes('ONLINE'), `PauseMenu must label ${tKind} as ONLINE, got ${badge.textContent}`);
+  }
+
+  // 3. SessionManager.joinRoom retries hello and ignores premature _relay_init while waiting for welcome
+  const hub = new MemoryRelayHub();
+  const peerTransport = hub.createTransport();
+  const receivedHellos: any[] = [];
+  peerTransport.onPacket((pkt) => {
+    if (pkt.t === 'hello') receivedHellos.push(pkt);
+  });
+  await peerTransport.connect('K7M9P2', 'p_observer');
+
+  const guestTransport = hub.createTransport();
+  const smGuest = new SessionManager();
+  let joinError: Error | null = null;
+  const joinPromise = smGuest
+    .joinRoom({ roomCode: 'K7M9P2', playerName: 'GuestOne', transport: guestTransport, timeoutMs: 2500 })
+    .catch((err) => {
+      joinError = err as Error;
+    });
+  await new Promise((r) => setTimeout(r, 80));
+  // Simulate a relay init before welcome arrives; guest must NOT prematurely self-promote
+  (smGuest as any).handleIncomingPacket({ v: 1, t: '_relay_init', room: 'K7M9P2', peerId: 'p_x', hostPeerId: 'p_x', peers: ['p_x'] });
+  assert.equal(smGuest.isHost, false, 'Joining guest waiting for host welcome must not self-promote on _relay_init');
+  await new Promise((r) => setTimeout(r, 1250));
+  assert.ok(receivedHellos.length >= 2, `SessionManager.joinRoom must send initial hello + retry while awaiting host welcome, got ${receivedHellos.length}`);
+  peerTransport.close();
+  smGuest.dispose();
+  await joinPromise;
+  assert.ok(joinError === null || joinError instanceof Error);
+
+  // 4. Crisp daytime sky without gl_FragCoord cloud dither + DayNightCycle horizon parity
+  const sky = new SkyDome(720);
+  try {
+    const frag = sky.material.fragmentShader;
+    assert.equal(frag.includes('gl_FragCoord'), false, 'SkyDome must avoid per-pixel gl_FragCoord dither noise in clouds');
+    assert.ok(frag.includes('uCloudSteps') && frag.includes('exp(-dens * 2.6)'));
+  } finally {
+    sky.dispose();
+  }
+
+  const cycle = new DayNightCycle(new THREE.Scene());
+  cycle.setTime(6000);
+  cycle.update(0.016, new THREE.Vector3(0, 80, 0), 0.0, 'overworld', 0.0);
+  const atmoHorizon = cycle.getAtmosphericHorizonColor();
+  assert.equal(
+    atmoHorizon.getHex(),
+    cycle.horizonColor.getHex(),
+    'DayNightCycle.getAtmosphericHorizonColor() must match horizonColor during clear daytime'
+  );
+
+  // 5. High+ RTXPipeline 16-tap depth-only god rays & softened CAS sharpening
+  const fakeRenderer = {
+    getSize: (v: THREE.Vector2) => v.set(1280, 720),
+    getDrawingBufferSize: (v: THREE.Vector2) => v.set(1280, 720),
+    getPixelRatio: () => 1,
+    setSize: () => {},
+    getRenderTarget: () => null,
+    setRenderTarget: () => {},
+    clear: () => {},
+    clearDepth: () => {},
+    render: () => {},
+    toneMapping: THREE.ACESFilmicToneMapping,
+    toneMappingExposure: 1.0,
+    outputColorSpace: THREE.SRGBColorSpace,
+    capabilities: { isWebGL2: true, maxSamples: 4, maxTextureSize: 4096, getMaxAnisotropy: () => 8 },
+    extensions: { get: () => null, has: () => true },
+    shadowMap: { enabled: true, autoUpdate: true, type: THREE.PCFSoftShadowMap },
+    domElement: null
+  } as unknown as THREE.WebGLRenderer;
+  const rtx = new RTXPipeline(fakeRenderer, new THREE.Scene(), new THREE.PerspectiveCamera(75, 1.77, 0.1, 200));
+  try {
+    rtx.setGraphicsVariant('photoreal');
+    rtx.setGraphicsPreset('ultra');
+    const atmosFrag = (rtx.atmospherePass as any).halfAtmosMat.fragmentShader as string;
+    assert.ok(atmosFrag.includes('0.9960'), 'God rays must use smooth horizon sky mask without hard depth sparkle cutoff');
+    assert.ok(atmosFrag.includes('16'), 'God rays must sample 16 depth-only steps for smooth bands');
+    const casStrength = (rtx as any).aaPass.uniforms.sharpenStrength.value as number;
+    assert.ok(casStrength > 0.2 && casStrength <= 0.32, `Ultra CAS sharpenStrength should be tuned cleanly, got ${casStrength}`);
+  } finally {
+    rtx.dispose();
   }
 });
 

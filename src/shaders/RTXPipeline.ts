@@ -212,7 +212,6 @@ class SplitSceneRenderPass extends RenderPass {
       this.fsQuadMesh.material = this.copyMat;
       renderer.setRenderTarget(this.renderToScreen ? null : readBuffer);
       renderer.autoClear = false;
-      renderer.clear(true, true, true);
       renderer.render(this.fsScene, this.fsCam);
 
       // 4. Layer 1 (Translucent Water, Ice, Glass, Portals) -> readBuffer (reuse shadow map from Step 1)
@@ -351,7 +350,7 @@ const HalfResAtmosShader = {
             viewN = nLen2 > 1e-8 ? viewN * inversesqrt(nLen2) : vec3(0.0, 0.0, 1.0);
             if (dot(viewN, -centerV) < 0.0) viewN = -viewN;
 
-            float pxRadius = clamp((0.88 * resolution.y * 0.5) / max(viewZ, 0.9), 2.5, 24.0);
+            float pxRadius = clamp((0.68 * resolution.y * 0.5) / max(viewZ, 1.0), 2.0, 14.0);
             float baseAngle = noise * 6.2831853;
             float occ = 0.0;
 
@@ -364,24 +363,24 @@ const HalfResAtmosShader = {
               if (tapRaw < 0.9995) {
                 vec3 diff = getViewPos(tapUv, tapRaw) - centerV;
                 float d2 = dot(diff, diff);
-                if (d2 > 0.0004 && d2 < 4.4) {
-                  float horizon = max(0.0, dot(viewN, diff * inversesqrt(d2)) - 0.14);
-                  float falloff = 1.0 - smoothstep(0.65, 4.4, d2);
+                if (d2 > 0.0006 && d2 < 3.8) {
+                  float horizon = max(0.0, dot(viewN, diff * inversesqrt(d2)) - 0.18);
+                  float falloff = 1.0 - smoothstep(0.55, 3.8, d2);
                   occ += horizon * falloff;
                 }
               }
             }
 
-            ao = 1.0 - clamp((occ / 6.0) * ssaoStrength * distFade * 1.15, 0.0, 0.50);
+            ao = 1.0 - clamp((occ / 6.0) * ssaoStrength * distFade * 0.95, 0.0, 0.44);
 
-            if (uSunEl > 0.05 && viewZ < 42.0) {
+            if (uSunEl > 0.05 && viewZ < 30.0) {
               vec3 rayD = normalize(uSunDirView);
               float cShadow = 1.0;
-              vec3 p0 = centerV + viewN * 0.03;
-              float stepD = 0.15;
-              float sunWeight = smoothstep(0.05, 0.22, uSunEl);
+              vec3 p0 = centerV + viewN * 0.035;
+              float stepD = 0.16;
+              float sunWeight = smoothstep(0.05, 0.24, uSunEl);
               for (int k = 0; k < 4; k++) {
-                vec3 p = p0 + rayD * (stepD * (float(k) + 0.35 + noise * 0.6));
+                vec3 p = p0 + rayD * (stepD * (float(k) + 0.45 + noise * 0.22));
                 vec4 clip = uProjectionMatrix * vec4(p, 1.0);
                 if (clip.w > 0.05) {
                   vec2 cUv = (clip.xy / clip.w) * 0.5 + 0.5;
@@ -391,22 +390,21 @@ const HalfResAtmosShader = {
                       float tapZ = -getViewPos(cUv, tapD).z;
                       float rayZ = -p.z;
                       float diff = rayZ - tapZ;
-                      if (diff > 0.015 && diff < 0.22) {
-                        cShadow *= (1.0 - 0.32 * (1.0 - float(k) * 0.20) * sunWeight);
-                        break;
+                      if (diff > 0.02 && diff < 0.24) {
+                        cShadow *= (1.0 - 0.16 * (1.0 - float(k) * 0.18) * sunWeight);
                       }
                     }
                   }
                 }
               }
-              float contactFade = 1.0 - smoothstep(26.0, 42.0, viewZ);
-              ao *= mix(1.0, clamp(cShadow, 0.60, 1.0), contactFade);
+              float contactFade = 1.0 - smoothstep(18.0, 30.0, viewZ);
+              ao *= mix(1.0, clamp(cShadow, 0.68, 1.0), contactFade);
             }
           }
         }
       }
 
-      // 2. Half-Res Sun & Moon Volumetric Shafts (strict sky occlusion >= 0.99990)
+      // 2. Half-Res Silky Volumetric Sun & Moon Shafts (16 depth-only samples + smooth radial attenuation)
       if (raysEnabled > 0.5) {
         bool useSun = sunVisibility >= moonVisibility;
         float activeVis = useSun ? sunVisibility : moonVisibility;
@@ -414,32 +412,35 @@ const HalfResAtmosShader = {
         vec3 activeCol = useSun ? sunColor : moonColor;
 
         if (activeVis > 0.001) {
-          const int NUM_SAMPLES = 10;
-          vec2 deltaTextCoord = (vUv - activePos) * (1.0 / float(NUM_SAMPLES)) * density;
-          vec2 textCoord = vUv - deltaTextCoord * noise;
-          float illuminationDecay = pow(decay, noise);
-          vec3 rayAccum = vec3(0.0);
+          const int NUM_SAMPLES = 16;
+          vec2 toLight = vUv - activePos;
+          float rayLen = length(toLight);
+          float maxRayLen = 0.72;
+          vec2 clampedDir = rayLen > maxRayLen ? toLight * (maxRayLen / max(rayLen, 0.0001)) : toLight;
+          vec2 deltaTextCoord = clampedDir * (1.0 / float(NUM_SAMPLES)) * density;
+          vec2 textCoord = vUv - deltaTextCoord * (noise * 0.28);
+          float illuminationDecay = 1.0;
+          float rayAccum = 0.0;
 
           for (int i = 0; i < NUM_SAMPLES; i++) {
             textCoord -= deltaTextCoord;
-            vec2 clampedUv = clamp(textCoord, 0.0, 1.0);
-            vec3 sampleCol = texture2D(tDiffuse, clampedUv).rgb;
-            float luma = dot(sampleCol, vec3(0.2126, 0.7152, 0.0722));
-
-            float shaftMask;
-            if (hasDepth > 0.5) {
-              float sampleDepth = texture2D(tDepth, clampedUv).r;
-              float skyOccluded = smoothstep(0.99990, 0.99999, sampleDepth);
-              shaftMask = skyOccluded * smoothstep(0.28, 0.95, luma);
-            } else {
-              shaftMask = smoothstep(0.62, 1.15, luma);
+            if (textCoord.x >= 0.0 && textCoord.x <= 1.0 && textCoord.y >= 0.0 && textCoord.y <= 1.0) {
+              float shaftMask;
+              if (hasDepth > 0.5) {
+                float sampleDepth = texture2D(tDepth, textCoord).r;
+                shaftMask = smoothstep(0.9960, 0.9997, sampleDepth);
+              } else {
+                vec3 sampleCol = texture2D(tDiffuse, textCoord).rgb;
+                float luma = dot(sampleCol, vec3(0.2126, 0.7152, 0.0722));
+                shaftMask = smoothstep(0.65, 1.15, luma);
+              }
+              rayAccum += shaftMask * illuminationDecay * (weight * 0.68);
             }
-
-            rayAccum += sampleCol * shaftMask * illuminationDecay * weight;
             illuminationDecay *= decay;
           }
 
-          shafts = clamp(rayAccum * activeCol * exposure * activeVis * godRaysMult * 1.72, vec3(0.0), vec3(1.2));
+          float radialGlow = exp(-rayLen * 1.90);
+          shafts = clamp(activeCol * rayAccum * exposure * activeVis * godRaysMult * radialGlow * 1.85, vec3(0.0), vec3(0.68));
         }
       }
 
@@ -448,7 +449,7 @@ const HalfResAtmosShader = {
   `
 };
 
-// Separable Depth-Aware Bilateral Filter (smooths GTAO + shafts without halo bleeding)
+// Separable Depth-Aware Bilateral Filter (crisp depth-aware AO + silky wide volumetric shaft scatter)
 const BilateralBlurShader = {
   uniforms: {
     tHalfTex: { value: null },
@@ -485,25 +486,34 @@ const BilateralBlurShader = {
         ? linearizeDepth(texture2D(tDepth, vUv).r, cameraNear, cameraFar)
         : 10.0;
 
-      vec4 sum = centerVal * 0.28;
-      float wSum = 0.28;
+      float aoSum = centerVal.r * 0.24;
+      float aoWSum = 0.24;
+      vec3 raySum = centerVal.gba * 0.24;
+      float rayWSum = 0.24;
 
-      for (int i = -2; i <= 2; i++) {
+      for (int i = -3; i <= 3; i++) {
         if (i == 0) continue;
         float fi = float(i);
-        vec2 tapUv = clamp(vUv + uDirection * fi, 0.001, 0.999);
-        vec4 tapVal = texture2D(tHalfTex, tapUv);
+        float absI = abs(fi);
+        float spatialW = absI < 1.5 ? 0.20 : absI < 2.5 ? 0.12 : 0.06;
+
+        vec2 aoUv = clamp(vUv + uDirection * fi, 0.001, 0.999);
+        vec4 aoTap = texture2D(tHalfTex, aoUv);
         float tapZ = hasDepth > 0.5
-          ? linearizeDepth(texture2D(tDepth, tapUv).r, cameraNear, cameraFar)
+          ? linearizeDepth(texture2D(tDepth, aoUv).r, cameraNear, cameraFar)
           : 10.0;
-        float spatialW = (i == 1 || i == -1) ? 0.22 : 0.14;
-        float depthW = hasDepth > 0.5 ? exp(-abs(centerZ - tapZ) * 0.62) : 1.0;
-        float w = spatialW * depthW;
-        sum += tapVal * w;
-        wSum += w;
+        float depthW = hasDepth > 0.5 ? exp(-abs(centerZ - tapZ) * 0.52) : 1.0;
+        float wAo = spatialW * depthW;
+        aoSum += aoTap.r * wAo;
+        aoWSum += wAo;
+
+        vec2 rayUv = clamp(vUv + uDirection * (fi * 1.45), 0.001, 0.999);
+        vec3 rayTap = texture2D(tHalfTex, rayUv).gba;
+        raySum += rayTap * spatialW;
+        rayWSum += spatialW;
       }
 
-      gl_FragColor = sum / max(wSum, 0.0001);
+      gl_FragColor = vec4(aoSum / max(aoWSum, 0.0001), raySum / max(rayWSum, 0.0001));
     }
   `
 };
@@ -565,35 +575,29 @@ const AtmosphereDepthShader = {
       bool wantAo = hasDepth > 0.5 && ssaoStrength > 0.01;
       bool wantRays = raysEnabled > 0.5 && (sunVisibility > 0.001 || moonVisibility > 0.001);
 
-      if (wantAo || wantRays) {
-        vec4 accum = vec4(0.0);
+      if (wantAo) {
+        float accumAo = 0.0;
         float wSum = 0.0;
         vec2 hTexel = 1.0 / max(halfResolution, vec2(1.0));
-        float centerZ = hasDepth > 0.5
-          ? linearizeDepth(texture2D(tDepth, vUv).r, cameraNear, cameraFar)
-          : 10.0;
+        float centerZ = linearizeDepth(texture2D(tDepth, vUv).r, cameraNear, cameraFar);
 
         for (int j = 0; j < 2; j++) {
           for (int i = 0; i < 2; i++) {
             vec2 off = (vec2(float(i), float(j)) - 0.5) * hTexel;
             vec2 tapUv = clamp(vUv + off, 0.001, 0.999);
-            vec4 hSample = texture2D(tHalfAtmos, tapUv);
-            float tapZ = hasDepth > 0.5
-              ? linearizeDepth(texture2D(tDepth, tapUv).r, cameraNear, cameraFar)
-              : 10.0;
-            float w = hasDepth > 0.5 ? (1.0 / (0.04 + abs(centerZ - tapZ))) : 1.0;
-            accum += hSample * w;
+            float hAo = texture2D(tHalfAtmos, tapUv).r;
+            float tapZ = linearizeDepth(texture2D(tDepth, tapUv).r, cameraNear, cameraFar);
+            float w = 1.0 / (0.04 + abs(centerZ - tapZ));
+            accumAo += hAo * w;
             wSum += w;
           }
         }
+        outRgb *= clamp(accumAo / max(wSum, 0.0001), 0.48, 1.0);
+      }
 
-        vec4 atmos = accum / max(wSum, 0.0001);
-        if (wantAo) {
-          outRgb *= clamp(atmos.r, 0.45, 1.0);
-        }
-        if (wantRays) {
-          outRgb += max(atmos.gba, vec3(0.0));
-        }
+      if (wantRays) {
+        vec3 smoothShafts = texture2D(tHalfAtmos, vUv).gba;
+        outRgb += max(smoothShafts, vec3(0.0));
       }
 
       gl_FragColor = vec4(outRgb, baseColor.a);
@@ -960,11 +964,11 @@ const FXAACasShader = {
       float mxL = max(lc, max(max(ln, ls), max(le, lw)));
       float softRange = max(mxL - mnL, 0.0001);
       float amp = clamp(min(mnL, max(1.0 - mxL, 0.0)) / max(mxL, 0.02), 0.0, 1.0);
-      float edgeMask = 1.0 - smoothstep(0.32, 0.82, softRange);
-      float wTap = -0.10 * strength * sqrt(amp) * edgeMask;
+      float edgeMask = 1.0 - smoothstep(0.16, 0.48, softRange);
+      float wTap = -0.052 * strength * sqrt(amp) * edgeMask;
 
       vec3 sharp = (c + (n + s + e + w) * wTap) / (1.0 + 4.0 * wTap);
-      return clamp(sharp, min(c, min(min(n, s), min(e, w))) * 0.94, max(c, max(max(n, s), max(e, w))) * 1.06);
+      return clamp(sharp, min(c, min(min(n, s), min(e, w))) * 0.96, max(c, max(max(n, s), max(e, w))) * 1.04);
     }
 
     void main() {

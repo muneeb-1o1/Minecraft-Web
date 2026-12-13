@@ -2394,7 +2394,9 @@ export class Game {
     const modeNote =
       session.activeTransportKind === 'websocket'
         ? '§bONLINE Relay§7'
-        : '§7LOCAL Tab — enter a Relay WS URL in Multiplayer for cross-device co-op';
+        : session.activeTransportKind === 'webrtc' || session.activeTransportKind === 'internet'
+          ? '§bONLINE Internet§7'
+          : '§7LOCAL Tab (offline fallback)§7';
     this.chat.addMessage(`§aHosting Co-op Room §e${roomCode} §7[${modeNote}§7] (Share from Esc menu)`, true);
     this.player.showToast(`Co-op Room: ${roomCode}`);
   }
@@ -2439,7 +2441,9 @@ export class Game {
     const modeNote =
       session.activeTransportKind === 'websocket'
         ? '§bONLINE Relay§7'
-        : '§7LOCAL Tab — enter a Relay WS URL in Multiplayer for cross-device co-op';
+        : session.activeTransportKind === 'webrtc' || session.activeTransportKind === 'internet'
+          ? '§bONLINE Internet§7'
+          : '§7LOCAL Tab (offline fallback)§7';
     this.chat.addMessage(`§aOpened world to Co-op! Room Code: §e${roomCode} §7[${modeNote}§7]`, true);
     this.player.showToast(`Room ${roomCode} Ready`);
   }
@@ -2484,7 +2488,12 @@ export class Game {
 
     session.bindGuestWorldAdapter(this.createWorldSyncAdapter());
     this.syncCoopMenusAndHud();
-    const modeNote = session.activeTransportKind === 'websocket' ? '§bONLINE' : '§7LOCAL Tab';
+    const modeNote =
+      session.activeTransportKind === 'websocket' ||
+      session.activeTransportKind === 'webrtc' ||
+      session.activeTransportKind === 'internet'
+        ? '§bONLINE'
+        : '§7LOCAL Tab';
     this.chat.addMessage(`§aJoined Co-op Room §e${welcome.roomCode} §7[${modeNote}§7]`, true);
     this.player.showToast(`Joined Room ${welcome.roomCode}`);
   }

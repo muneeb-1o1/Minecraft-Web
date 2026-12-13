@@ -837,8 +837,8 @@ export class World {
 
           for (int i = 0; i < 16; i++) {
             if (i >= maxSteps) break;
-            float t = clamp((float(i) + 0.35 + dither * 0.55) * invSteps, 0.02, 1.0);
-            float rayDist = t * t * 24.0;
+            float t = clamp((float(i) + 0.40 + dither * 0.18) * invSteps, 0.02, 1.0);
+            float rayDist = t * t * 15.0;
             vec3 currP = viewPos + rayDir * rayDist;
 
             vec4 clip = uProjMatrix * vec4(currP, 1.0);
@@ -850,7 +850,7 @@ export class World {
             if (rawDepth < 0.9995) {
               float sceneLinearZ = linearizeDepthW(rawDepth);
               float rayLinearZ = -currP.z;
-              float stepThickness = clamp(0.18 + rayLinearZ * 0.028, 0.18, 1.15);
+              float stepThickness = clamp(0.24 + rayLinearZ * 0.035, 0.24, 1.35);
               float diff = rayLinearZ - sceneLinearZ;
               if (sceneLinearZ > viewZ0 + 0.05 && diff > 0.02 && diff < stepThickness) {
                 vec3 lo = prevP;
@@ -1025,11 +1025,11 @@ export class World {
               }
 
               vec3 H = normalize(sunD + V);
-              float sunSpec = pow(max(dot(waveNormal, H), 0.0), 190.0) * smoothstep(-0.08, 0.25, sunD.y) * uWaterShimmer * (1.0 - uRainIntensity * 0.78);
+              float sunSpec = min(pow(max(dot(waveNormal, H), 0.0), 140.0), 0.95) * smoothstep(-0.08, 0.25, sunD.y) * uWaterShimmer * (1.0 - uRainIntensity * 0.78);
 
               vec3 Hmoon = normalize(moonD + V);
               float moonVis = smoothstep(-0.04, -0.22, sunD.y) * (1.0 - uRainIntensity * 0.80);
-              float moonSpec = pow(max(dot(waveNormal, Hmoon), 0.0), 110.0) * smoothstep(0.02, 0.35, moonD.y) * moonVis * uWaterShimmer;
+              float moonSpec = min(pow(max(dot(waveNormal, Hmoon), 0.0), 95.0), 0.85) * smoothstep(0.02, 0.35, moonD.y) * moonVis * uWaterShimmer;
 
               // Subsurface turquoise wave-crest scattering toward the sun
               float waveCrest = clamp(waveAmpSum * 11.0, 0.0, 1.0);
@@ -1501,10 +1501,10 @@ export class World {
             vec2 clampedMapDy = clampTileGrad(dFdy(vMapUv), activeGradRect);
 
             #ifdef USE_NORMALMAP
-              // 5-7 step Parallax Relief Offset + 1-tap height self-shadowing within 0..18m (0 extra samplers!)
+              // 4-step grazing-attenuated Parallax Relief Offset + 1-tap height self-shadowing within 0..13m
               if (uParallaxStrength > 0.01 && uDetailLevel > 1.5 && vFoliage < 0.5) {
                 float pCamDist = distance(cameraPosition, vTerrainWorldPos);
-                float pWeight = (1.0 - smoothstep(8.0, 18.0, pCamDist)) * uParallaxStrength;
+                float pWeight = (1.0 - smoothstep(5.0, 13.0, pCamDist)) * uParallaxStrength;
                 vec3 pNorm = normalize(vTerrainWorldNormal);
                 float isAxisCube = max(abs(pNorm.x), max(abs(pNorm.y), abs(pNorm.z)));
                 bool isLavaBase =
@@ -1519,37 +1519,42 @@ export class World {
                   vec3 pTan = normalize(vec3(pNorm.z + abs(pNorm.y), 0.0, -pNorm.x));
                   vec3 pBit = normalize(vec3(0.0, abs(pNorm.x) + abs(pNorm.z), -pNorm.y));
                   vec3 pEye = (vTerrainWorldPos - cameraPosition) / max(pCamDist, 0.001);
-                  float nDotE = max(abs(dot(pEye, pNorm)), 0.36);
-                  vec2 maxStep = vec2(dot(pEye, pTan), dot(pEye, pBit)) / nDotE * (0.048 * pWeight);
+                  float rawNDotE = abs(dot(pEye, pNorm));
+                  float angleFade = smoothstep(0.32, 0.72, rawNDotE);
+                  float effWeight = pWeight * angleFade;
+                  if (effWeight > 0.01) {
+                    float nDotE = max(rawNDotE, 0.45);
+                    vec2 maxStep = vec2(dot(pEye, pTan), dot(pEye, pBit)) / nDotE * (0.024 * effWeight);
 
-                  vec2 curLoc = tileLocal;
-                  float sampledH = 0.5;
-                  int pomSteps = uParallaxStrength > 0.72 ? 7 : 5;
-                  for (int pi = 0; pi < 8; pi++) {
-                    if (pi >= pomSteps) break;
-                    vec2 probeUv = activeRect.xy + clamp(curLoc, vec2(0.002), vec2(0.998)) * activeRect.zw;
-                    #if __VERSION__ >= 300
-                      sampledH = textureGrad(normalMap, probeUv, clampedMapDx, clampedMapDy).a;
-                    #else
-                      sampledH = texture2D(normalMap, probeUv).a;
-                    #endif
-                    curLoc = mix(curLoc, tileLocal + maxStep * (0.58 - sampledH), 0.58);
-                  }
-                  terrainSurfaceHeight = sampledH;
-                  pbrParallaxUv = activeRect.xy + clamp(curLoc, vec2(0.002), vec2(0.998)) * activeRect.zw;
-                  useParallaxUv = true;
+                    vec2 curLoc = tileLocal;
+                    float sampledH = 0.5;
+                    int pomSteps = uParallaxStrength > 0.70 ? 5 : 4;
+                    for (int pi = 0; pi < 6; pi++) {
+                      if (pi >= pomSteps) break;
+                      vec2 probeUv = activeRect.xy + clamp(curLoc, vec2(0.002), vec2(0.998)) * activeRect.zw;
+                      #if __VERSION__ >= 300
+                        sampledH = textureGrad(normalMap, probeUv, clampedMapDx, clampedMapDy).a;
+                      #else
+                        sampledH = texture2D(normalMap, probeUv).a;
+                      #endif
+                      curLoc = mix(curLoc, tileLocal + maxStep * (0.58 - sampledH), 0.50);
+                    }
+                    terrainSurfaceHeight = sampledH;
+                    pbrParallaxUv = activeRect.xy + clamp(curLoc, vec2(0.002), vec2(0.998)) * activeRect.zw;
+                    useParallaxUv = true;
 
-                  vec3 pSunD = normalize(uSunDirection);
-                  if (pSunD.y > 0.08) {
-                    vec2 sunTan = vec2(dot(pSunD, pTan), dot(pSunD, pBit));
-                    vec2 shLoc = curLoc + sunTan * 0.068;
-                    vec2 shUv = activeRect.xy + clamp(shLoc, vec2(0.002), vec2(0.998)) * activeRect.zw;
-                    #if __VERSION__ >= 300
-                      float nh = textureGrad(normalMap, shUv, clampedMapDx, clampedMapDy).a;
-                    #else
-                      float nh = texture2D(normalMap, shUv).a;
-                    #endif
-                    pomSelfShadow = 1.0 - clamp((nh - sampledH) * 2.2, 0.0, 0.34) * pWeight * smoothstep(0.08, 0.30, pSunD.y);
+                    vec3 pSunD = normalize(uSunDirection);
+                    if (pSunD.y > 0.08) {
+                      vec2 sunTan = vec2(dot(pSunD, pTan), dot(pSunD, pBit));
+                      vec2 shLoc = curLoc + sunTan * 0.048;
+                      vec2 shUv = activeRect.xy + clamp(shLoc, vec2(0.002), vec2(0.998)) * activeRect.zw;
+                      #if __VERSION__ >= 300
+                        float nh = textureGrad(normalMap, shUv, clampedMapDx, clampedMapDy).a;
+                      #else
+                        float nh = texture2D(normalMap, shUv).a;
+                      #endif
+                      pomSelfShadow = 1.0 - clamp((nh - sampledH) * 1.6, 0.0, 0.16) * effWeight * smoothstep(0.08, 0.30, pSunD.y);
+                    }
                   }
                 }
               }

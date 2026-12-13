@@ -189,7 +189,9 @@ export class PauseMenu {
       return;
     }
     if (this.pauseCoopBadge) {
-      const modeTag = info.transport === 'websocket' ? 'ONLINE' : 'LOCAL';
+      const isOnline =
+        info.transport === 'websocket' || info.transport === 'webrtc' || info.transport === 'internet';
+      const modeTag = isOnline ? 'ONLINE' : 'LOCAL';
       this.pauseCoopBadge.textContent = `Room: ${info.roomCode} · ${modeTag} · ${info.peerCount ?? 1}/8 Players (${info.isHost ? 'Host' : 'Guest'})`;
       this.pauseCoopBadge.classList.remove('hidden');
     }
