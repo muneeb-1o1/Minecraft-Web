@@ -720,9 +720,12 @@
     <div class="menu-dialog coop-dialog">
       <h2 class="menu-title">Multiplayer Co-op</h2>
       <div class="coop-section-card">
-        <div class="coop-section-title">Player Name</div>
+        <div class="coop-section-title">Player Name &amp; Relay (Optional)</div>
         <div class="coop-field-row">
           <input type="text" id="coop-player-name-input" class="coop-input" maxlength="16" placeholder="Builder name" />
+        </div>
+        <div class="coop-field-row">
+          <input type="text" id="coop-relay-input" class="coop-input" placeholder="Relay WS URL (optional, for cross-device co-op)" />
         </div>
       </div>
       <div class="coop-section-card">
@@ -730,9 +733,6 @@
         <div class="coop-field-row">
           <input type="text" id="coop-room-code-input" class="coop-input coop-code-input" maxlength="6" placeholder="K7M9P2" />
           <button type="button" class="mc-btn mc-btn-primary" id="coop-join-btn">Join Room</button>
-        </div>
-        <div class="coop-field-row">
-          <input type="text" id="coop-relay-input" class="coop-input" placeholder="Relay WS URL (optional)" />
         </div>
       </div>
       <div class="coop-section-card">

@@ -28,7 +28,7 @@ import { WeatherSystem } from './gameplay/WeatherSystem';
 import { PotionManager } from './gameplay/PotionManager';
 import { AdvancementManager } from './gameplay/Advancements';
 import { DeathScreen } from './ui/DeathScreen';
-import { Block, ItemId } from './world/BlockTypes';
+import { Block, BLOCK_DEFS, ItemId } from './world/BlockTypes';
 import { RedstoneManager } from './gameplay/RedstoneManager';
 import { RenderBackend } from './render/RenderBackend';
 import { buildShareUrl, parseLaunchParams } from './config/ShareLink';
@@ -125,6 +125,7 @@ export class Game {
   public multiplayer: SessionManager | null = null;
   public remotePlayers: RemotePlayerManager | null = null;
   private pendingJoinRoom: { room: string; relay?: string } | null = null;
+  private activeCoopRelayUrl: string | undefined = undefined;
   private mobSyncTimer: number = 0;
   private coopHudSyncTimer: number = 0;
   private readonly coopPalette: readonly string[] = [
@@ -344,14 +345,18 @@ export class Game {
       import('./shaders/RTXPipeline').catch(() => {})
     ]);
 
-    this.mainMenu.setBootProgress(82, 'Building 3D Title Vista...');
-    await new Promise<void>((r) =>
-      typeof requestAnimationFrame === 'function' ? requestAnimationFrame(() => r()) : setTimeout(r, 0)
-    );
+    const hasAutoLaunch = Boolean(this.pendingJoinRoom || this.pendingLaunchMeta);
+    if (!hasAutoLaunch) {
+      this.mainMenu.setBootProgress(82, 'Building 3D Title Vista...');
+      await new Promise<void>((r) =>
+        typeof requestAnimationFrame === 'function' ? requestAnimationFrame(() => r()) : setTimeout(r, 0)
+      );
 
-    this.setupTitleVista();
+      this.setupTitleVista();
+    } else {
+      this.mainMenu.setBootProgress(88, this.pendingJoinRoom ? 'Connecting to Co-op Room...' : 'Launching World...');
+    }
     this.isBootReady = true;
-    this.startLoop();
 
     if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator && typeof performance !== 'undefined') {
       const urls = Array.from(
@@ -373,14 +378,16 @@ export class Game {
       const { room, relay } = this.pendingJoinRoom;
       this.pendingJoinRoom = null;
       this.isVistaRevealed = true;
-      this.mainMenu.dismissBootSplash();
       try {
         await this.joinCoopRoom({
           roomCode: room,
           playerName: this.mainMenu.getPreferredPlayerName(),
           relayUrl: relay
         });
+        this.mainMenu.dismissBootSplash();
       } catch (err) {
+        this.setupTitleVista();
+        this.mainMenu.dismissBootSplash();
         this.mainMenu.showTitleScreen();
         this.mainMenu.openMultiplayerModal(
           room,
@@ -392,10 +399,12 @@ export class Game {
       const launch = this.pendingLaunchMeta;
       this.pendingLaunchMeta = null;
       this.isVistaRevealed = true;
-      this.mainMenu.dismissBootSplash();
       this.mainMenu.hideTitleScreen();
       await this.startWorld(launch);
+      this.mainMenu.dismissBootSplash();
     }
+
+    this.startLoop();
   }
 
   private async ensureRtxPipeline(): Promise<RTXPipeline> {
@@ -528,6 +537,7 @@ export class Game {
   public setGraphicsPreset(preset: AnyGraphicsPreset, preserveManualOverride: boolean = false) {
     const normalized = normalizeGraphicsPreset(preset);
     this.activeGraphicsPreset = normalized;
+    this.desiredExposure = null;
     const cfg = GRAPHICS_PRESET_CONFIGS[normalized];
     const vCfg = GRAPHICS_VARIANT_CONFIGS[this.activeGraphicsVariant];
 
@@ -538,11 +548,13 @@ export class Game {
     this.dayNight.setShadowResolution(cfg.shadowResolution);
     this.dayNight.setShadowFrustum(cfg.shadowFrustum);
     this.dayNight.setCsmEnabled(cfg.csmEnabled);
+    this.dayNight.invalidateFarCascade?.();
     this.dayNight.setCloudQuality(cfg.cloudQuality);
     this.dayNight.setCloudSteps?.(cfg.cloudSteps);
     this.dayNight.setRealisticClouds(vCfg.realisticClouds && normalized !== 'potato' && normalized !== 'low');
     if (this.isInGame) {
       this.world.renderDistance = cfg.renderDistance;
+      this.world.pruneChunksOutsideRenderDistance?.(this.player?.position.x, this.player?.position.z);
     }
     this.world.setGraphicsPreset(normalized);
     this.world.setGraphicsVariant(this.activeGraphicsVariant, normalized);
@@ -569,14 +581,8 @@ export class Game {
     } else {
       this.rtxPipeline?.setGraphicsPreset(normalized);
       this.rtxPipeline?.setGraphicsVariant(this.activeGraphicsVariant);
-      if (normalized === 'potato' || normalized === 'low') {
-        this.renderer.toneMapping = THREE.LinearToneMapping;
-        this.renderer.toneMappingExposure = 0.96 * vCfg.exposureMult;
-      } else {
-        // Balanced single-pass direct rendering uses native ACES Filmic tonemapping
-        this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-        this.renderer.toneMappingExposure = 1.05 * vCfg.exposureMult;
-      }
+      this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+      this.renderer.toneMappingExposure = cfg.exposure * vCfg.exposureMult;
     }
 
     if (this.options) {
@@ -601,8 +607,8 @@ export class Game {
     this.rtxPipeline?.setGraphicsVariant(normalized);
 
     if (!pCfg.pipelineEnabled) {
-      const baseExp = this.activeGraphicsPreset === 'potato' || this.activeGraphicsPreset === 'low' ? 0.96 : 1.05;
-      this.renderer.toneMappingExposure = baseExp * vCfg.exposureMult;
+      this.renderer.toneMappingExposure =
+        this.desiredExposure !== null ? this.desiredExposure : pCfg.exposure * vCfg.exposureMult;
     }
 
     if (this.debugScreen) {
@@ -1766,6 +1772,8 @@ export class Game {
               this.player.update(dt);
             }
             this.interaction.update(dt);
+          } else if (coopActive) {
+            this.interaction.updatePassiveEntities(dt);
           }
           this.mobManager.update(dt, this.player.position, this.dayNight, this.player.currentHeldItemId);
           this.remotePlayers?.update(dt, this.world.currentDimension);
@@ -2337,10 +2345,11 @@ export class Game {
     };
   }
 
-  private async hostCoopFromMenu(opts: { playerName: string; worldMeta?: WorldSaveMetadata; pvp: boolean }) {
+  private async hostCoopFromMenu(opts: { playerName: string; worldMeta?: WorldSaveMetadata; pvp: boolean; relayUrl?: string }) {
     if (!this.isBootReady) await this.bootPromise;
     this.teardownMultiplayer();
     const { SessionManager, RemotePlayerManager, generateRoomCode } = await this.loadMultiplayerRuntime();
+    const relayUrl = opts.relayUrl?.trim() || undefined;
 
     let targetMeta = opts.worldMeta;
     if (!targetMeta) {
@@ -2364,6 +2373,7 @@ export class Game {
     const remoteMgr = new RemotePlayerManager(this.scene, this.atlas, (mat) => this.world.patchEntityMaterial(mat));
     this.multiplayer = session;
     this.remotePlayers = remoteMgr;
+    this.activeCoopRelayUrl = relayUrl;
     this.chat.localPlayerName = opts.playerName;
     this.bindSessionCallbacks(session, remoteMgr);
 
@@ -2374,13 +2384,18 @@ export class Game {
       worldType: targetMeta.worldType,
       worldName: targetMeta.name,
       pvp: opts.pvp,
-      adapter: this.createWorldSyncAdapter()
+      adapter: this.createWorldSyncAdapter(),
+      connectOptions: relayUrl ? { relayUrl } : undefined
     });
 
     this.interaction.isMultiplayerGuest = false;
     this.mobManager.remoteGuestMode = false;
     this.syncCoopMenusAndHud();
-    this.chat.addMessage(`§aHosting Co-op Room §e${roomCode}§a (Share from Esc menu)`, true);
+    const modeNote =
+      session.activeTransportKind === 'websocket'
+        ? '§bONLINE Relay§7'
+        : '§7LOCAL Tab — enter a Relay WS URL in Multiplayer for cross-device co-op';
+    this.chat.addMessage(`§aHosting Co-op Room §e${roomCode} §7[${modeNote}§7] (Share from Esc menu)`, true);
     this.player.showToast(`Co-op Room: ${roomCode}`);
   }
 
@@ -2391,12 +2406,14 @@ export class Game {
       return;
     }
     const { SessionManager, RemotePlayerManager, generateRoomCode } = await this.loadMultiplayerRuntime();
+    const relayUrl = this.activeCoopRelayUrl || this.mainMenu.getPreferredRelayUrl();
     const roomCode = generateRoomCode();
     const playerName = this.mainMenu.getPreferredPlayerName();
     const session = new SessionManager();
     const remoteMgr = new RemotePlayerManager(this.scene, this.atlas, (mat) => this.world.patchEntityMaterial(mat));
     this.multiplayer = session;
     this.remotePlayers = remoteMgr;
+    this.activeCoopRelayUrl = relayUrl;
     this.chat.localPlayerName = playerName;
     this.bindSessionCallbacks(session, remoteMgr);
 
@@ -2407,7 +2424,8 @@ export class Game {
       worldType: this.currentWorldMeta.worldType,
       worldName: this.currentWorldMeta.name,
       pvp: false,
-      adapter: this.createWorldSyncAdapter()
+      adapter: this.createWorldSyncAdapter(),
+      connectOptions: relayUrl ? { relayUrl } : undefined
     });
 
     this.interaction.isMultiplayerGuest = false;
@@ -2418,7 +2436,11 @@ export class Game {
     if (url && typeof navigator !== 'undefined') {
       void navigator.clipboard?.writeText(url).catch(() => {});
     }
-    this.chat.addMessage(`§aOpened world to Co-op! Room Code: §e${roomCode}`, true);
+    const modeNote =
+      session.activeTransportKind === 'websocket'
+        ? '§bONLINE Relay§7'
+        : '§7LOCAL Tab — enter a Relay WS URL in Multiplayer for cross-device co-op';
+    this.chat.addMessage(`§aOpened world to Co-op! Room Code: §e${roomCode} §7[${modeNote}§7]`, true);
     this.player.showToast(`Room ${roomCode} Ready`);
   }
 
@@ -2426,6 +2448,7 @@ export class Game {
     if (!this.isBootReady) await this.bootPromise;
     this.teardownMultiplayer();
     const { SessionManager, RemotePlayerManager } = await this.loadMultiplayerRuntime();
+    const relayUrl = opts.relayUrl?.trim() || undefined;
 
     const session = new SessionManager();
     this.multiplayer = session;
@@ -2434,7 +2457,7 @@ export class Game {
     const welcome = await session.joinRoom({
       roomCode: opts.roomCode,
       playerName: opts.playerName,
-      connectOptions: { relayUrl: opts.relayUrl }
+      connectOptions: { relayUrl }
     });
 
     this.mainMenu.closeMultiplayerModal();
@@ -2450,6 +2473,7 @@ export class Game {
     };
 
     await this.startWorld(guestMeta);
+    this.activeCoopRelayUrl = relayUrl;
 
     const remoteMgr = new RemotePlayerManager(this.scene, this.atlas, (mat) => this.world.patchEntityMaterial(mat));
     this.remotePlayers = remoteMgr;
@@ -2460,7 +2484,8 @@ export class Game {
 
     session.bindGuestWorldAdapter(this.createWorldSyncAdapter());
     this.syncCoopMenusAndHud();
-    this.chat.addMessage(`§aJoined Co-op Room §e${welcome.roomCode}`, true);
+    const modeNote = session.activeTransportKind === 'websocket' ? '§bONLINE' : '§7LOCAL Tab';
+    this.chat.addMessage(`§aJoined Co-op Room §e${welcome.roomCode} §7[${modeNote}§7]`, true);
     this.player.showToast(`Joined Room ${welcome.roomCode}`);
   }
 
@@ -2534,8 +2559,75 @@ export class Game {
         this.world.switchDimension(snap.dimension);
       }
       const [sx, sy, sz] = snap.spawn;
+      const scx = Math.floor(sx) >> 4;
+      const scz = Math.floor(sz) >> 4;
+      let missingSpawnChunk = false;
+      for (let dx = -1; dx <= 1 && !missingSpawnChunk; dx++) {
+        for (let dz = -1; dz <= 1; dz++) {
+          if (!this.world.getChunk(scx + dx, scz + dz)) {
+            missingSpawnChunk = true;
+            break;
+          }
+        }
+      }
+      if (missingSpawnChunk) {
+        this.world.generateImmediateSpawnArea(scx, scz);
+      }
       this.world.updateAroundPlayer(sx, sz, 0.016);
-      this.player.setPosition(sx + 1.5, Math.max(sy, this.world.getSafeSpawnHeight(sx + 1.5, sz) + 0.5), sz);
+
+      const offsets: [number, number][] = [
+        [1.5, 0],
+        [-1.5, 0],
+        [0, 1.5],
+        [0, -1.5],
+        [1.5, 1.5],
+        [-1.5, 1.5],
+        [1.5, -1.5],
+        [-1.5, -1.5],
+        [2.5, 0],
+        [0, 0]
+      ];
+      let spawnX = sx + 1.5;
+      let spawnY = Math.round(sy);
+      let spawnZ = sz;
+      let foundPocket = false;
+      const refY = Math.max(2, Math.min(TerrainGenerator.CHUNK_HEIGHT - 4, Math.round(sy)));
+      for (const [ox, oz] of offsets) {
+        const candX = Math.floor(sx + ox);
+        const candZ = Math.floor(sz + oz);
+        for (let y = refY + 3; y >= Math.max(2, refY - 5); y--) {
+          const ground = this.world.getBlock(candX, y - 1, candZ);
+          const feet = this.world.getBlock(candX, y, candZ);
+          const head = this.world.getBlock(candX, y + 1, candZ);
+          if (
+            ground !== Block.AIR &&
+            ground !== Block.WATER &&
+            ground !== Block.LAVA &&
+            BLOCK_DEFS[ground]?.solid &&
+            feet !== Block.WATER &&
+            feet !== Block.LAVA &&
+            !BLOCK_DEFS[feet]?.solid &&
+            head !== Block.WATER &&
+            head !== Block.LAVA &&
+            !BLOCK_DEFS[head]?.solid
+          ) {
+            spawnX = candX + 0.5;
+            spawnY = y + 0.15;
+            spawnZ = candZ + 0.5;
+            foundPocket = true;
+            break;
+          }
+        }
+        if (foundPocket) break;
+      }
+      if (!foundPocket) {
+        const safe = this.world.getSafeSpawnLocation(Math.floor(sx + 1.5), Math.floor(sz));
+        spawnX = safe.x + 0.5;
+        spawnY = safe.y + 0.25;
+        spawnZ = safe.z + 0.5;
+      }
+      this.player.setPosition(spawnX, spawnY, spawnZ);
+
       if (this.chestGui?.isOpen) this.chestGui.render();
       if (this.furnaceGui?.isOpen) this.furnaceGui.render();
       if (this.brewingGui?.isOpen) this.brewingGui.render();
@@ -2606,17 +2698,20 @@ export class Game {
       this.pauseMenu.syncCoopState({ active: false });
       return;
     }
+    const transport = session.activeTransportKind;
     this.hud.updateCoopStatus({
       active: true,
       roomCode: session.roomCode,
       peerCount: session.peers.size,
-      pingMs: session.pingMs
+      pingMs: session.pingMs,
+      transport
     });
     this.pauseMenu.syncCoopState({
       active: true,
       roomCode: session.roomCode,
       isHost: session.isHost,
-      peerCount: session.peers.size
+      peerCount: session.peers.size,
+      transport
     });
   }
 
@@ -2644,7 +2739,7 @@ export class Game {
     const baseHref =
       typeof window !== 'undefined' && typeof window.location?.href === 'string'
         ? window.location.href
-        : 'https://minecraft-web.pages.dev/';
+        : 'https://minecraft-web-2nn.pages.dev/';
     const activeRoom = this.multiplayer?.isActive ? this.multiplayer.roomCode : undefined;
     if (!activeRoom && !includeSeedWhenSolo) return null;
     return buildShareUrl(
@@ -2652,7 +2747,7 @@ export class Game {
       this.currentWorldMeta,
       this.activeGraphicsPreset,
       this.activeGraphicsVariant,
-      activeRoom ? { room: activeRoom } : undefined
+      activeRoom ? { room: activeRoom, relay: this.activeCoopRelayUrl } : undefined
     );
   }
 
@@ -2661,6 +2756,7 @@ export class Game {
     this.remotePlayers = null;
     this.multiplayer?.dispose();
     this.multiplayer = null;
+    this.activeCoopRelayUrl = undefined;
     if (this.mobManager) {
       this.mobManager.remoteGuestMode = false;
     }

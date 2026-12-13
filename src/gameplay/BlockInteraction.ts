@@ -1392,6 +1392,46 @@ export class BlockInteraction {
       this.miningSoundTimer = 0;
     }
 
+    // 3-5b & 7. Update passive world entities (dropped items, orbs, arrows, vehicles, redstone/TNT)
+    this.updatePassiveEntities(dt);
+
+    // 6. Nether & End portal standing teleport check
+    const px = Math.floor(this.player.position.x);
+    const py = Math.floor(this.player.position.y);
+    const pz = Math.floor(this.player.position.z);
+    const blockFeet = this.world.getBlock(px, py, pz);
+    const blockBody = this.world.getBlock(px, py + 1, pz);
+
+    if (blockFeet === Block.PORTAL || blockBody === Block.PORTAL) {
+      this.portalTimer += dt;
+      if (this.portalTimer > 2.0) {
+        this.portalTimer = 0;
+        const nextDim = this.world.currentDimension === 'overworld' ? 'nether' : 'overworld';
+        this.world.switchDimension(nextDim);
+        const spawn = this.world.getSafeSpawnLocation(0, 0);
+        this.player.setPosition(spawn.x, spawn.y + 0.5, spawn.z);
+        this.sounds.playPortalWarp();
+      }
+    } else {
+      this.portalTimer = 0;
+    }
+
+    if (blockFeet === Block.END_PORTAL || blockBody === Block.END_PORTAL) {
+      this.endPortalTimer += dt;
+      if (this.endPortalTimer > 0.6) {
+        this.endPortalTimer = 0;
+        const nextDim = this.world.currentDimension === 'end' ? 'overworld' : 'end';
+        this.world.switchDimension(nextDim);
+        const spawn = this.world.getSafeSpawnLocation(0, 0);
+        this.player.setPosition(spawn.x, spawn.y + 0.5, spawn.z);
+        this.sounds.playPortalWarp();
+      }
+    } else {
+      this.endPortalTimer = 0;
+    }
+  }
+
+  public updatePassiveEntities(dt: number) {
     // 3. Update dropped items
     for (let i = this.itemEntities.length - 1; i >= 0; i--) {
       const entity = this.itemEntities[i];
@@ -1447,41 +1487,6 @@ export class BlockInteraction {
       if (this.player.mountedVehicle !== cart) {
         cart.update(dt, this.world);
       }
-    }
-
-    // 6. Nether & End portal standing teleport check
-    const px = Math.floor(this.player.position.x);
-    const py = Math.floor(this.player.position.y);
-    const pz = Math.floor(this.player.position.z);
-    const blockFeet = this.world.getBlock(px, py, pz);
-    const blockBody = this.world.getBlock(px, py + 1, pz);
-
-    if (blockFeet === Block.PORTAL || blockBody === Block.PORTAL) {
-      this.portalTimer += dt;
-      if (this.portalTimer > 2.0) {
-        this.portalTimer = 0;
-        const nextDim = this.world.currentDimension === 'overworld' ? 'nether' : 'overworld';
-        this.world.switchDimension(nextDim);
-        const spawn = this.world.getSafeSpawnLocation(0, 0);
-        this.player.setPosition(spawn.x, spawn.y + 0.5, spawn.z);
-        this.sounds.playPortalWarp();
-      }
-    } else {
-      this.portalTimer = 0;
-    }
-
-    if (blockFeet === Block.END_PORTAL || blockBody === Block.END_PORTAL) {
-      this.endPortalTimer += dt;
-      if (this.endPortalTimer > 0.6) {
-        this.endPortalTimer = 0;
-        const nextDim = this.world.currentDimension === 'end' ? 'overworld' : 'end';
-        this.world.switchDimension(nextDim);
-        const spawn = this.world.getSafeSpawnLocation(0, 0);
-        this.player.setPosition(spawn.x, spawn.y + 0.5, spawn.z);
-        this.sounds.playPortalWarp();
-      }
-    } else {
-      this.endPortalTimer = 0;
     }
 
     // 7. Update redstone automation & TNT physics

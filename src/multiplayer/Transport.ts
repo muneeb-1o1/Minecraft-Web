@@ -293,7 +293,6 @@ export class BroadcastChannelTransport extends BaseTransport {
   public close(): void {
     if (this.status === 'closed') return;
     if (this.channel) {
-      this.send({ v: 1, t: 'peer_leave', peerId: this.peerId, reason: 'left room' });
       this.channel.close();
       this.channel = null;
     }

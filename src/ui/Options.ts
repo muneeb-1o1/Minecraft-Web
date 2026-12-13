@@ -410,7 +410,7 @@ export class OptionsManager {
 
     if (state.exposurePercent !== undefined) {
       this.exposurePercent = state.exposurePercent;
-      this.gameCallbacks?.setExposure((state.exposurePercent / 100) * 1.15);
+      this.gameCallbacks?.setExposure(state.exposurePercent / 100);
     }
 
     if (state.godRaysEnabled !== undefined && state.godRaysEnabled !== this.godRaysEnabled) {
@@ -534,6 +534,7 @@ export class OptionsManager {
       this.currentRenderDistance = dist;
       if (this.renderVal) this.renderVal.textContent = dist.toString();
       this.world.renderDistance = dist;
+      this.world.pruneChunksOutsideRenderDistance?.();
       this.notifyChanged();
     });
 
@@ -557,7 +558,7 @@ export class OptionsManager {
       const expPercent = parseInt(this.exposureSlider.value, 10);
       this.exposurePercent = expPercent;
       if (this.exposureVal) this.exposureVal.textContent = `${expPercent}%`;
-      this.gameCallbacks?.setExposure((expPercent / 100) * 1.15);
+      this.gameCallbacks?.setExposure(expPercent / 100);
       this.notifyChanged();
     });
 

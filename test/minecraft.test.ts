@@ -66,10 +66,13 @@ import {
   parseNetPacket,
   sanitizePlayerName
 } from '../src/multiplayer/Protocol.ts';
-import { MemoryRelayHub, WebSocketRoomTransport } from '../src/multiplayer/Transport.ts';
+import { BroadcastChannelTransport, MemoryRelayHub, WebSocketRoomTransport } from '../src/multiplayer/Transport.ts';
 import { SessionManager, WorldSyncAdapter } from '../src/multiplayer/SessionManager.ts';
 import { RemotePlayerManager } from '../src/multiplayer/RemotePlayerManager.ts';
 import { PlayerModel } from '../src/player/PlayerModel.ts';
+import { Chat } from '../src/gameplay/Chat.ts';
+import { HUD } from '../src/ui/HUD.ts';
+import { PauseMenu } from '../src/ui/PauseMenu.ts';
 import { attachWsRoomRelay } from '../scripts/wsRoomRelay.ts';
 
 // 1. Noise Generator Tests
@@ -5416,6 +5419,204 @@ test('138. M6 Co-op UI & Avatars: parses ?room= URLs, fixes PlayerModel held-blo
       html.includes('id="pause-host-coop-btn"')
   );
 });
+
+// 139. Graphics Sky/Water/ToneMapping & Multiplayer Consistency Regressions
+test('Graphics & Co-op Consistency: ACESFilmic direct tiers, SkyDome/water overhaul, CSM sync, immediate chunk pruning, and ONLINE/LOCAL badges', async () => {
+  // 1. Direct presets (potato/low/medium) use consistent ACESFilmicToneMapping
+  const scene = new THREE.Scene();
+  const camera = new THREE.PerspectiveCamera(75, 16 / 9, 0.1, 1000);
+  const mockRenderer = {
+    capabilities: { isWebGL2: false },
+    toneMapping: THREE.ACESFilmicToneMapping,
+    toneMappingExposure: 1.0,
+    autoClear: true,
+    shadowMap: { autoUpdate: true },
+    getSize: (v: THREE.Vector2) => v.set(1280, 720),
+    getPixelRatio: () => 1,
+    setSize: () => {},
+    getRenderTarget: () => null,
+    setRenderTarget: () => {},
+    clearDepth: () => {},
+    render: () => {}
+  };
+  const pipe = new RTXPipeline(mockRenderer as any, scene, camera);
+  for (const preset of ['potato', 'low', 'medium'] as const) {
+    pipe.setGraphicsPreset(preset);
+    assert.equal(mockRenderer.toneMapping, THREE.ACESFilmicToneMapping, `${preset} must use ACESFilmicToneMapping`);
+  }
+
+  // 2. SkyDome uses toneMapped=true, #include <tonemapping_fragment>, and planar cloud offset (no slabScale streak warp)
+  const sky = new SkyDome(720);
+  try {
+    assert.equal(sky.material.toneMapped, true, 'SkyDome material must opt into tone mapping');
+    assert.ok(sky.material.fragmentShader.includes('#include <tonemapping_fragment>'));
+    assert.ok(!sky.material.fragmentShader.includes('slabScale'));
+  } finally {
+    sky.mesh.geometry.dispose();
+    sky.material.dispose();
+  }
+
+  // 3. DayNightCycle.renderFarCascade throttles unchanged frames, honors invalidateFarCascade(), and keeps farShadowMatrix synced
+  const prevWindow = (globalThis as any).window;
+  let farRenders = 0;
+  mockRenderer.render = () => {
+    farRenders++;
+  };
+  const dnc = new DayNightCycle(scene);
+  try {
+    dnc.setShadowResolution(1024);
+    dnc.setCsmEnabled(true);
+    dnc.setTime(4200);
+    dnc.update(0, new THREE.Vector3(0, 64, 0), 1.0, 'overworld');
+    dnc.renderFarCascade(mockRenderer as any, scene);
+    assert.equal(farRenders, 1, 'Initial far cascade render should execute');
+    const cachedMatrix = dnc.farShadowMatrix.clone();
+
+    // Small movement (< 2 blocks) and small tick delta (< 12) must throttle and NOT drift farShadowMatrix
+    dnc.update(0.016, new THREE.Vector3(1.2, 64, 0.8), 1.0, 'overworld');
+    dnc.renderFarCascade(mockRenderer as any, scene);
+    assert.equal(farRenders, 1, 'Far cascade should throttle within movement/tick thresholds');
+    assert.ok(dnc.farShadowMatrix.equals(cachedMatrix), 'farShadowMatrix must remain locked to cached cascade when throttled');
+
+    // invalidateFarCascade forces immediate refresh
+    dnc.invalidateFarCascade();
+    dnc.renderFarCascade(mockRenderer as any, scene);
+    assert.equal(farRenders, 2, 'invalidateFarCascade() must trigger immediate re-render');
+  } finally {
+    dnc.dispose();
+  }
+
+  // 4. World waterMaterial has no blocky normalMap and pruneChunksOutsideRenderDistance unloads far chunks immediately
+  const atlas = new TextureAtlas();
+  const world = new World(scene, atlas);
+  try {
+    assert.equal(world.waterMaterial.normalMap, null, 'waterMaterial must use analytic waves rather than generic block normalMap');
+    world.renderDistance = 10;
+    world.getOrCreateChunk(0, 0);
+    world.getOrCreateChunk(9, 0);
+    assert.ok(world.chunks.has('0,0') && world.chunks.has('9,0'));
+    world.renderDistance = 4;
+    world.pruneChunksOutsideRenderDistance(0, 0);
+    assert.equal(world.chunks.has('0,0'), true, 'Nearby origin chunk must stay loaded');
+    assert.equal(world.chunks.has('9,0'), false, 'Out-of-range chunk must be pruned synchronously on renderDistance shrink');
+
+    // Switching High -> Medium must clear stale opaque refraction/SSR snapshot
+    world.setGraphicsPreset('high');
+    world.updateOpaqueSnapshot({
+      colorTexture: new THREE.Texture(),
+      depthTexture: new THREE.DepthTexture(32, 32),
+      puddleColorTexture: null,
+      prevViewProjMatrix: new THREE.Matrix4(),
+      width: 640,
+      height: 360,
+      camera
+    });
+    assert.equal(world.waterUniforms.uHasOpaqueSnapshot.value, 1.0);
+    world.setGraphicsPreset('medium');
+    assert.equal(world.waterUniforms.uHasOpaqueSnapshot.value, 0.0, 'Medium preset must clear stale opaque snapshot');
+
+    // ChunkMesher omits ocean border vertical walls at y <= seaLevel against unloaded neighbor chunks
+    const borderChunk = new Chunk(0, 0);
+    borderChunk.setBlock(0, TerrainGenerator.SEA_LEVEL - 1, 4, Block.STONE);
+    borderChunk.setBlock(0, TerrainGenerator.SEA_LEVEL, 4, Block.WATER);
+    borderChunk.dirtySectionsMask = 0xffff;
+    const withoutNeighbor = meshChunkSections(0, 0, borderChunk.data, borderChunk.light, borderChunk.biomes);
+    const secIdx = Math.floor(TerrainGenerator.SEA_LEVEL / SECTION_HEIGHT);
+    const wNoNb = withoutNeighbor.sections[secIdx]?.water;
+    assert.ok(wNoNb, 'Water section buffer should be emitted');
+    let negXCount = 0;
+    for (let i = 0; i < wNoNb.normals.length; i += 3) {
+      if (wNoNb.normals[i] < -0.5) negXCount++;
+    }
+    assert.equal(negXCount, 0, 'Unloaded neighbor edge at sea level must not emit vertical water wall');
+  } finally {
+    world.dispose();
+  }
+
+  // 5. BlockInteraction exposes updatePassiveEntities & Chat exposes submitInput + /pvp, /kick, /list
+  assert.equal(typeof BlockInteraction.prototype.updatePassiveEntities, 'function');
+  assert.equal(typeof Chat.prototype.submitInput, 'function');
+  const chatSrc = fs.readFileSync(path.join(process.cwd(), 'src/gameplay/Chat.ts'), 'utf-8');
+  assert.ok(chatSrc.includes("'/pvp'") && chatSrc.includes("'/kick'") && chatSrc.includes("'/list'"));
+
+  // 6. HUD & PauseMenu explicitly surface ONLINE vs LOCAL transport badges
+  const fakeClassList = () => {
+    const s = new Set<string>(['hidden']);
+    return {
+      add: (c: string) => s.add(c),
+      remove: (c: string) => s.delete(c),
+      contains: (c: string) => s.has(c)
+    };
+  };
+  const hudPill = { textContent: '', classList: fakeClassList() };
+  const fakeHud = { coopHudPill: hudPill, lastCoopPillText: '' };
+  HUD.prototype.updateCoopStatus.call(fakeHud, { active: true, roomCode: 'K7M9P2', peerCount: 2, pingMs: 14, transport: 'websocket' });
+  assert.ok(hudPill.textContent.includes('ONLINE'), `Expected ONLINE in HUD pill: ${hudPill.textContent}`);
+  HUD.prototype.updateCoopStatus.call(fakeHud, { active: true, roomCode: 'K7M9P2', peerCount: 2, pingMs: 1, transport: 'broadcast' });
+  assert.ok(hudPill.textContent.includes('LOCAL'), `Expected LOCAL in HUD pill: ${hudPill.textContent}`);
+
+  const pauseBadge = { textContent: '', classList: fakeClassList() };
+  const fakePause = {
+    pauseCoopBadge: pauseBadge,
+    pauseHostCoopBtn: { classList: fakeClassList() },
+    pauseCopyInviteBtn: { classList: fakeClassList() },
+    saveQuitBtn: { textContent: '' }
+  };
+  PauseMenu.prototype.syncCoopState.call(fakePause, { active: true, roomCode: 'K7M9P2', isHost: true, peerCount: 2, transport: 'websocket' });
+  assert.ok(pauseBadge.textContent.includes('ONLINE'), `Expected ONLINE in Pause badge: ${pauseBadge.textContent}`);
+  PauseMenu.prototype.syncCoopState.call(fakePause, { active: true, roomCode: 'K7M9P2', isHost: false, peerCount: 2, transport: 'broadcast' });
+  assert.ok(pauseBadge.textContent.includes('LOCAL'), `Expected LOCAL in Pause badge: ${pauseBadge.textContent}`);
+
+  // 7. BroadcastChannelTransport.close does not duplicate peer_leave already sent by SessionManager.dispose
+  const prevBC = (globalThis as any).BroadcastChannel;
+  const postedPackets: any[] = [];
+  (globalThis as any).BroadcastChannel = class MockBC {
+    public onmessage: any = null;
+    constructor(_name: string) {}
+    postMessage(msg: any) {
+      postedPackets.push(msg);
+    }
+    close() {}
+  };
+  try {
+    const bc = new BroadcastChannelTransport();
+    await bc.connect('K7M9P2', 'peer_test_1');
+    bc.close();
+    const leaveCount = postedPackets.filter((m) => m?.t === 'peer_leave').length;
+    assert.equal(leaveCount, 0, 'BroadcastChannelTransport.close() must not emit duplicate peer_leave');
+  } finally {
+    (globalThis as any).BroadcastChannel = prevBC;
+    (globalThis as any).window = prevWindow;
+  }
+
+  // 8. index.html places shared #coop-relay-input above Join & Host sections and keeps landmarks
+  const html = fs.readFileSync(path.join(process.cwd(), 'index.html'), 'utf-8');
+  const relayIdx = html.indexOf('id="coop-relay-input"');
+  const codeIdx = html.indexOf('id="coop-room-code-input"');
+  assert.ok(relayIdx > 0 && codeIdx > relayIdx, '#coop-relay-input must sit in the shared header before Join & Host cards');
+
+  // 9. SessionManager rolling min-of-3 RTT filter discards isolated main-thread stalls while converging sustained latency
+  const sm = new SessionManager();
+  try {
+    (sm as any).sessionStartedAt = Date.now() - 25000;
+    (sm as any).pingMs = 0;
+    (sm as any).handleIncomingPacket({ v: 1, t: 'pong', peerId: 'p_host', sentAt: Date.now() - 5200, pingMs: 0 });
+    assert.equal(sm.pingMs, 0, 'Uncorroborated >500ms first probe must not seed pingMs');
+    (sm as any).handleIncomingPacket({ v: 1, t: 'pong', peerId: 'p_host', sentAt: Date.now() - 1574, pingMs: 0 });
+    assert.equal(sm.pingMs, 0, 'Two consecutive >500ms startup stall probes must wait for 3rd corroborating probe');
+    (sm as any).handleIncomingPacket({ v: 1, t: 'pong', peerId: 'p_host', sentAt: Date.now() - 28, pingMs: 12 });
+    assert.ok(sm.pingMs >= 15 && sm.pingMs < 150, `Expected clean follow-up pingMs in [15, 150), got ${sm.pingMs}`);
+    (sm as any).handleIncomingPacket({ v: 1, t: 'pong', peerId: 'p_host', sentAt: Date.now() - 3500, pingMs: 12 });
+    assert.ok(sm.pingMs < 150, `Isolated 3500ms frame hitch should be absorbed by rolling min-of-3, got ${sm.pingMs}`);
+    (sm as any).handleIncomingPacket({ v: 1, t: 'pong', peerId: 'p_host', sentAt: Date.now() - 750, pingMs: 12 });
+    (sm as any).handleIncomingPacket({ v: 1, t: 'pong', peerId: 'p_host', sentAt: Date.now() - 750, pingMs: 12 });
+    (sm as any).handleIncomingPacket({ v: 1, t: 'pong', peerId: 'p_host', sentAt: Date.now() - 750, pingMs: 12 });
+    assert.ok(sm.pingMs >= 200, `Three consecutive 750ms probes must converge upward >= 200ms, got ${sm.pingMs}`);
+  } finally {
+    sm.dispose();
+  }
+});
+
 
 
 

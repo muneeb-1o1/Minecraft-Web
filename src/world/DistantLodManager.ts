@@ -169,14 +169,21 @@ export class DistantLodManager {
             gl_FragColor.rgb += uSunColor * sunGlint * 0.68;
             gl_FragColor.rgb += vec3(0.76, 0.88, 1.0) * moonGlint * 0.36;
           } else {
-            // Crisp quantized micro-voxel foliage/soil variation + geological rock cliff strata + distant woodland canopy relief
+            // Crisp alpine voxel relief: blend screen-space geometric face normal 45% with vertex normal
+            vec3 faceCross = cross(dFdx(vLodWorldPos), dFdy(vLodWorldPos));
+            vec3 geoNorm = length(faceCross) > 1e-5 ? normalize(faceCross) : wNorm;
+            vec3 ridgeNorm = normalize(mix(wNorm, geoNorm, 0.45));
+
+            // Quantized micro-voxel foliage/soil variation + crisp geological rock cliff strata
             vec2 microCell = floor(vLodWorldPos.xz * 0.5);
-            float voxelGrain = (lodHash21(microCell) - 0.5) * 0.11;
-            float canopySpeckle = (lodNoise2(vLodWorldPos.xz * 0.16) - 0.5) * 0.085 * smoothstep(0.55, 0.90, wNorm.y);
-            float slopeFactor = smoothstep(0.50, 0.88, 1.0 - max(wNorm.y, 0.0));
-            float strata = sin(vLodWorldPos.y * 0.85 + lodNoise2(vLodWorldPos.xz * 0.08) * 3.6);
-            float rockCrevice = strata * 0.085 * slopeFactor;
-            float ridgeAO = clamp(0.86 + 0.14 * wNorm.y, 0.72, 1.06);
+            float voxelGrain = (lodHash21(microCell) - 0.5) * 0.12;
+            float canopySpeckle = floor(lodNoise2(vLodWorldPos.xz * 0.18) * 4.0 - 1.5) * 0.042 * smoothstep(0.50, 0.88, ridgeNorm.y);
+            float slopeFactor = smoothstep(0.38, 0.82, 1.0 - max(ridgeNorm.y, 0.0));
+            float strataWave = sin(vLodWorldPos.y * 1.15 + lodNoise2(vLodWorldPos.xz * 0.10) * 4.2);
+            float strata = sign(strataWave) * pow(max(abs(strataWave), 1e-4), 0.72);
+            float rockCrevice = strata * 0.105 * slopeFactor;
+            float ridgeSun = clamp(dot(ridgeNorm, normalize(vec3(0.55, 0.72, 0.42))) * 0.14 + 0.90, 0.72, 1.08);
+            float ridgeAO = clamp(0.84 + 0.16 * ridgeNorm.y, 0.70, 1.06) * ridgeSun;
 
             // Fade micro grain smoothly beyond 320m to prevent moire
             float detailFade = 1.0 - smoothstep(140.0, 360.0, lodCamDist);

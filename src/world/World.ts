@@ -391,8 +391,7 @@ export class World {
     // Translucent water, ice, glass, and portals material
     this.waterMaterial = new THREE.MeshStandardMaterial({
       map: this.atlas.texture,
-      normalMap: this.atlas.normalTexture,
-      normalScale: new THREE.Vector2(0.35, 0.35),
+      normalMap: null,
       emissiveMap: this.atlas.emissiveTexture,
       emissive: new THREE.Color(0xffffff),
       emissiveIntensity: 1.15,
@@ -521,6 +520,17 @@ export class World {
 
       const key = this.getChunkKey(meta.cx, meta.cz);
       this.pendingGenKeys.delete(key);
+
+      if (
+        meta.dimension === this.currentDimension &&
+        Math.abs(this.lastScanCX) < 100000 &&
+        Math.abs(this.lastScanCZ) < 100000
+      ) {
+        const dx = meta.cx - this.lastScanCX;
+        const dz = meta.cz - this.lastScanCZ;
+        const maxKeep = this.renderDistance + 1.5;
+        if (dx * dx + dz * dz > maxKeep * maxKeep) return;
+      }
 
       const dimMap = this.getChunkMapForDimension(meta.dimension);
       if (dimMap.has(key)) return;
@@ -688,12 +698,13 @@ export class World {
           vVoxelLight = aLight;
           vBlockColor = aBlockColor;
           vWaterDepth = aWaterDepth;
-          // Analytic 3-harmonic surface wave displacement on horizontal water tops
+          // Analytic 3-harmonic surface wave displacement on horizontal water tops (tapered near shorelines)
           if (normal.y > 0.5 && aWaterDepth > 0.001) {
+            float depthTaper = smoothstep(0.06, 0.28, aWaterDepth);
             float wave1 = sin(position.x * 1.35 + uTime * 2.1) * cos(position.z * 1.25 + uTime * 1.7);
             float wave2 = sin((position.x * 0.85 - position.z * 1.15) * 2.1 - uTime * 2.7);
             float wave3 = sin((position.x * 0.6 + position.z * 0.8) * 3.4 + uTime * 3.3);
-            transformed.y += (wave1 * 0.024 + wave2 * 0.012 + wave3 * 0.006);
+            transformed.y += (wave1 * 0.016 + wave2 * 0.008 + wave3 * 0.004) * depthTaper;
           }
           `
         )
@@ -766,6 +777,7 @@ export class World {
         }
 
         float waterVoronoi(vec2 x, float t) {
+          x += vec2(sin(x.y * 1.9 + t * 0.85), cos(x.x * 1.7 - t * 0.75)) * 0.28;
           vec2 n = floor(x);
           vec2 f = fract(x);
           float md1 = 8.0;
@@ -786,7 +798,7 @@ export class World {
             }
           }
           float edge = sqrt(md2) - sqrt(md1);
-          return smoothstep(0.20, 0.0, edge);
+          return pow(clamp(1.0 - edge / 0.28, 0.0, 1.0), 2.8) * 0.85;
         }
 
         float waterRainRipples(vec2 wp, float t, float rainAmt) {
@@ -817,17 +829,18 @@ export class World {
           float facingFade = clamp(1.0 - smoothstep(0.15, 0.72, viewReflDir.z), 0.0, 1.0);
           if (facingFade <= 0.01) return vec4(0.0);
 
-          float maxRayDist = 34.0;
-          float stepSize = maxRayDist / float(maxSteps);
+          float invSteps = 1.0 / float(maxSteps);
           float dither = waterIgn(gl_FragCoord.xy);
           vec3 rayDir = normalize(viewReflDir);
           vec3 prevP = viewPos;
-          vec3 currP = viewPos + rayDir * (stepSize * (0.25 + dither * 0.75));
           float viewZ0 = max(0.05, -viewPos.z);
-          float thickness = max(0.65, 0.25 + viewZ0 * 0.045);
 
           for (int i = 0; i < 16; i++) {
             if (i >= maxSteps) break;
+            float t = clamp((float(i) + 0.35 + dither * 0.55) * invSteps, 0.02, 1.0);
+            float rayDist = t * t * 24.0;
+            vec3 currP = viewPos + rayDir * rayDist;
+
             vec4 clip = uProjMatrix * vec4(currP, 1.0);
             if (clip.w <= 0.05) break;
             vec2 uv = (clip.xy / clip.w) * 0.5 + 0.5;
@@ -837,8 +850,9 @@ export class World {
             if (rawDepth < 0.9995) {
               float sceneLinearZ = linearizeDepthW(rawDepth);
               float rayLinearZ = -currP.z;
+              float stepThickness = clamp(0.18 + rayLinearZ * 0.028, 0.18, 1.15);
               float diff = rayLinearZ - sceneLinearZ;
-              if (diff > 0.04 && diff < thickness) {
+              if (sceneLinearZ > viewZ0 + 0.05 && diff > 0.02 && diff < stepThickness) {
                 vec3 lo = prevP;
                 vec3 hi = currP;
                 vec2 hitUv = uv;
@@ -856,14 +870,13 @@ export class World {
                 }
                 if (hitUv.x < 0.0 || hitUv.x > 1.0 || hitUv.y < 0.0 || hitUv.y > 1.0) break;
                 vec2 edge = min(hitUv, 1.0 - hitUv);
-                float edgeFade = smoothstep(0.0, 0.08, min(edge.x, edge.y));
-                float distFade = 1.0 - smoothstep(0.55, 1.0, float(i) / float(maxSteps));
+                float edgeFade = smoothstep(0.0, 0.10, min(edge.x, edge.y));
+                float distFade = 1.0 - smoothstep(0.60, 1.0, t);
                 vec3 hitCol = texture2D(uOpaqueColorMap, hitUv).rgb;
                 return vec4(hitCol, edgeFade * distFade * facingFade);
               }
             }
             prevP = currP;
-            currP += rayDir * stepSize;
           }
           return vec4(0.0);
         }
@@ -932,16 +945,25 @@ export class World {
             float skyFade = cavFade * dayWaterVis;
 
             if (uWaterShimmer < 0.05 && uUnderwater < 0.5) {
-              float cosTheta = clamp(dot(V, N), 0.0, 1.0);
-              float fresnel = 0.02 + 0.98 * pow(1.0 - cosTheta, 4.2);
-              vec3 litWater = mix(gl_FragColor.rgb, depthWaterCol * skyFade, 0.72);
-              vec3 skyRefl = mix(uHorizonColor, uSkyColor, 0.45);
-              litWater = mix(litWater, skyRefl, fresnel * 0.50);
+              vec2 fwp = vCustomWorldPosition.xz;
+              float fWave = sin(fwp.x * 1.5 + uTime * 1.8) * cos(fwp.y * 1.4 - uTime * 1.5);
+              vec3 fNorm = normalize(N + vec3(fWave * 0.035, 0.0, -fWave * 0.035));
+              float cosTheta = clamp(dot(V, fNorm), 0.0, 1.0);
+              float fresnel = 0.02 + 0.98 * pow(1.0 - cosTheta, 4.4);
+              vec3 tintWater = mix(gl_FragColor.rgb * uShallowColor * 1.45, depthWaterCol, 0.62) * skyFade;
+              vec3 skyRefl = mix(uHorizonColor, uZenithColor, 0.42);
+              vec3 litWater = mix(tintWater, skyRefl, fresnel * 0.56 * cavFade + 0.02);
+              vec3 fH = normalize(sunD + V);
+              float fGlint = pow(max(dot(fNorm, fH), 0.0), 110.0) * smoothstep(0.02, 0.25, sunD.y) * (1.0 - uRainIntensity * 0.78);
+              litWater += uSunColor * fGlint * 0.65;
+              float fShore = smoothstep(0.09, 0.02, vWaterDepth);
+              litWater = mix(litWater, vec3(0.92, 0.97, 1.0), fShore * 0.28 * skyFade);
               vec3 wBlkColFast = dot(vBlockColor, vec3(1.0)) > 0.01 ? vBlockColor : vec3(1.0, 0.48, 0.16);
               litWater += wBlkColFast * (vVoxelLight.y * 0.40);
 
               gl_FragColor.rgb = litWater;
-              gl_FragColor.a = clamp(0.18 + depthFactor * 0.58 + fresnel * 0.32, 0.22, 0.90);
+              float shoreFadeFast = smoothstep(0.0, 0.18, depthMeter);
+              gl_FragColor.a = clamp(shoreFadeFast * (0.26 + depthFactor * 0.54 + fresnel * 0.34), 0.14, 0.90);
             } else {
               // 5 golden-angle multi-directional capillary waves (eliminates orthogonal X/Z stripes)
               vec2 wp = vCustomWorldPosition.xz;
@@ -990,7 +1012,7 @@ export class World {
                 vec3 dayCloudRefl = mix(vec3(0.92, 0.96, 1.0), uSunColor * 1.15, 0.38 * smoothstep(-0.1, 0.3, sunD.y));
                 vec3 nightCloudRefl = vec3(0.14, 0.22, 0.38);
                 vec3 cCol = mix(dayCloudRefl, nightCloudRefl, nightVis);
-                gradSky = mix(gradSky, cCol, cMask * 0.68 * (1.0 - uRainIntensity * 0.55));
+                gradSky = mix(gradSky, cCol, cMask * 0.32 * (1.0 - uRainIntensity * 0.55));
               }
 
               // Sun & Moon water glitter paths + Screen-Space Reflection (High/Ultra/Cinematic)
@@ -999,7 +1021,7 @@ export class World {
               if (uSsrEnabled > 0.5 && uHasOpaqueSnapshot > 0.5 && !isWaterfallFace) {
                 vec3 viewReflDir = normalize((viewMatrix * vec4(reflDir, 0.0)).xyz);
                 vec4 ssr = sampleSsr(vCustomViewPos, viewReflDir, int(uSsrSteps + 0.5));
-                skyRefl = mix(skyRefl, ssr.rgb, clamp(ssr.a * 0.92, 0.0, 0.95));
+                skyRefl = mix(skyRefl, ssr.rgb, clamp(ssr.a * 0.78, 0.0, 0.78));
               }
 
               vec3 H = normalize(sunD + V);
@@ -1014,15 +1036,16 @@ export class World {
               float sssBack = pow(max(dot(-V, sunD), 0.0), 3.0) * waveCrest * smoothstep(0.0, 0.45, sunD.y);
               vec3 sssCol = mix(uShallowColor, vec3(0.24, 0.98, 0.90), 0.55) * sssBack * 0.54 * uWaterClarity;
 
-              // Crisp Solar Refracted Caustics visible through shallow crystal water
+              // Crisp Solar Refracted Caustics visible through shallow crystal water (sunlit only)
               float caustics = 0.0;
-              float cStr = max(uCausticsIntensity, uUnderwater * 0.85);
+              float sunCausticGate = smoothstep(0.02, 0.22, sunD.y) * (1.0 - uRainIntensity * 0.75);
+              float cStr = max(uCausticsIntensity, uUnderwater * 0.85) * sunCausticGate;
               if (cStr > 0.02) {
                 vec2 cProj = wp + vCustomWorldPosition.y * (sunD.xz / max(abs(sunD.y), 0.35)) * 0.45;
                 float vc1 = waterVoronoi(cProj * 0.72 + vec2(uTime * 0.12, uTime * 0.08), uTime * 1.35);
-                if (uDetailLevel > 1.5) {
+                if (uDetailLevel > 0.5) {
                   float vc2 = waterVoronoi(cProj * 1.22 - vec2(uTime * 0.16, -uTime * 0.11), uTime * 1.05);
-                  caustics = clamp(vc1 * 0.62 + vc2 * 0.48, 0.0, 1.0) * cStr;
+                  caustics = clamp(vc1 * 0.55 + vc2 * 0.45, 0.0, 1.0) * cStr;
                 } else {
                   caustics = vc1 * cStr;
                 }
@@ -1038,22 +1061,23 @@ export class World {
                 ? (shoreMask * smoothstep(0.42, 0.78, foamNoise) * 0.58)
                 : 0.0;
               float waterfallFoam = isWaterfallFace
-                ? (0.24 + 0.46 * pow(clamp(0.5 + 0.5 * sin(vCustomWorldPosition.y * 4.8 + uTime * 9.5 + (wp.x + wp.y) * 3.2), 0.0, 1.0), 1.8))
+                ? (0.12 + 0.24 * pow(clamp(0.5 + 0.5 * sin(vCustomWorldPosition.y * 4.8 + uTime * 9.5 + (wp.x + wp.y) * 3.2), 0.0, 1.0), 1.8))
                 : 0.0;
               float totalFoam = clamp(shoreFoam + waterfallFoam, 0.0, 0.68);
 
-              // Background wave-perturbed refraction with foreground depth guard (zero double-vision)
+              // Background wave-perturbed refraction with calm UV shift and foreground/sky depth guard
               float tileMix = clamp(mix(0.76, 0.96, clamp(uWaterClarity - 0.5, 0.0, 1.0)), 0.72, 0.97);
               bool useRefraction = hasTerrainBehind && uUnderwater < 0.5;
               vec3 litWater;
               if (useRefraction) {
-                float refractAmp = clamp(colDepth * 0.32, 0.0, 1.0) * 0.018 * clamp(1.0 / max(waterLinearZ * 0.12, 0.4), 0.15, 1.0);
-                vec2 refrUv = clamp(wScreenUv + vec2(gradX, gradZ) * refractAmp * 16.0, vec2(0.002), vec2(0.998));
+                float refractAmp = clamp(colDepth * 0.45, 0.0, 1.0) * 0.0055 * clamp(1.0 / max(waterLinearZ * 0.16, 0.45), 0.18, 1.0);
+                vec2 refrOffset = clamp(vec2(gradX, gradZ) * refractAmp * 8.0, vec2(-0.006), vec2(0.006));
+                vec2 refrUv = clamp(wScreenUv + refrOffset, vec2(0.002), vec2(0.998));
                 float refrRawD = texture2D(uOpaqueDepthMap, refrUv).r;
-                if (refrRawD < 0.9995 && linearizeDepthW(refrRawD) <= waterLinearZ + 0.02) {
+                if (refrRawD >= 0.9995 || linearizeDepthW(refrRawD) <= waterLinearZ + 0.05) {
                   refrUv = wScreenUv;
                 }
-                vec3 sceneBg = texture2D(uOpaqueColorMap, refrUv).rgb;
+                vec3 sceneBg = min(texture2D(uOpaqueColorMap, refrUv).rgb, vec3(1.15));
                 vec3 beerTrans = exp(-vec3(0.42, 0.14, 0.065) * depthMeter * absorbK);
                 vec3 refractedBody = sceneBg * beerTrans + depthWaterCol * (1.0 - beerTrans) * skyFade;
                 litWater = mix(refractedBody, depthWaterCol * skyFade, clamp(0.18 * (1.0 - clamp(uWaterClarity - 0.5, 0.0, 1.0)), 0.04, 0.32));
@@ -1062,8 +1086,8 @@ export class World {
               }
 
               litWater += sssCol * skyFade;
-              litWater = mix(litWater, skyRefl, clamp(fresnel * (0.72 + 0.24 * uWaterShimmer) * cavFade + 0.06, 0.0, 0.95));
-              litWater += vec3(0.42, 0.90, 1.0) * caustics * 0.24 * skyFade * (1.0 - depthFactor * 0.45);
+              litWater = mix(litWater, skyRefl, clamp(fresnel * (0.68 + 0.22 * uWaterShimmer) * cavFade + 0.02, 0.0, 0.92));
+              litWater += vec3(0.42, 0.90, 1.0) * caustics * (useRefraction ? 0.06 : 0.14) * skyFade * (1.0 - depthFactor * 0.45);
               litWater += uSunColor * sunSpec * 1.35 + vec3(0.76, 0.88, 1.0) * moonSpec * 0.68;
               litWater += vec3(0.86, 0.94, 1.0) * max(rainRip, 0.0) * 0.34 * skyFade;
               litWater = mix(litWater, vec3(0.94, 0.98, 1.0), totalFoam * skyFade);
@@ -1083,7 +1107,7 @@ export class World {
               gl_FragColor.rgb = litWater;
               if (useRefraction) {
                 // Smooth anti-aliased edge right where water intersects terrain without double-vision over refracted stones
-                float shoreEdgeAlpha = isWaterfallFace ? max(smoothstep(0.0, 0.04, depthMeter), 0.78) : smoothstep(0.0, 0.05, depthMeter);
+                float shoreEdgeAlpha = isWaterfallFace ? max(smoothstep(0.0, 0.06, depthMeter), 0.78) : smoothstep(0.0, 0.18, depthMeter);
                 gl_FragColor.a = clamp(max(shoreEdgeAlpha, totalFoam + fresnel * 0.25), 0.0, 1.0);
               } else {
                 float baseShallowAlpha = mix(0.38, 0.16, clamp(uWaterClarity - 0.5, 0.0, 1.0));
@@ -1315,7 +1339,7 @@ export class World {
           'directLight.color *= ( directLight.visible && receiveShadow ) ? getShadow( directionalShadowMap[ i ], directionalLightShadow.shadowMapSize, directionalLightShadow.shadowBias, directionalLightShadow.shadowRadius, vDirectionalShadowCoord[ i ] ) : 1.0;',
           `float nearSh = ( directLight.visible && receiveShadow ) ? getShadow( directionalShadowMap[ i ], directionalLightShadow.shadowMapSize, directionalLightShadow.shadowBias, directionalLightShadow.shadowRadius, vDirectionalShadowCoord[ i ] ) : 1.0;
           if (uCsmEnabled > 0.5 && directLight.visible && receiveShadow) {
-            float csmBlend = smoothstep(16.0, 21.5, tCamDist);
+            float csmBlend = smoothstep(14.5, 20.5, tCamDist);
             if (csmBlend > 0.01) {
               vec4 farCoord = uFarShadowMatrix * vec4(vTerrainWorldPos + normalize(vTerrainWorldNormal) * 0.08, 1.0);
               vec3 farProj = farCoord.xyz / max(farCoord.w, 0.0001) * 0.5 + 0.5;
@@ -1397,6 +1421,7 @@ export class World {
         }
 
         float terrainVoronoi(vec2 x, float t) {
+          x += vec2(sin(x.y * 1.9 + t * 0.85), cos(x.x * 1.7 - t * 0.75)) * 0.28;
           vec2 n = floor(x);
           vec2 f = fract(x);
           float md1 = 8.0;
@@ -1417,7 +1442,7 @@ export class World {
             }
           }
           float edge = sqrt(md2) - sqrt(md1);
-          return smoothstep(0.20, 0.0, edge);
+          return pow(clamp(1.0 - edge / 0.28, 0.0, 1.0), 2.8) * 0.85;
         }
 
         vec2 terrainPuddleRippleGrad(vec2 wp, float t, float rainAmt) {
@@ -1796,8 +1821,9 @@ export class World {
             reflectedLight.indirectDiffuse += diffuseColor.rgb * groundBounceCol * bounceDir * skyAtten * cloudShadow * 0.22 * clamp(uSunIntensity, 0.15, 1.25);
           }
 
-          // Dual-octave Voronoi cellular underwater caustics below SEA_LEVEL or when camera is submerged
-          float causticStr = max(uCausticsIntensity, uUnderwater * 0.75);
+          // Dual-octave Voronoi cellular underwater caustics below SEA_LEVEL or when camera is submerged (sunlit only)
+          float terrainSunGate = smoothstep(0.02, 0.22, litSunD.y) * (1.0 - uRainIntensity * 0.75);
+          float causticStr = max(uCausticsIntensity, uUnderwater * 0.75) * terrainSunGate;
           if ((uUnderwater > 0.5 || vTerrainWorldPos.y < uSeaLevel - 0.15) && skyAtten > 0.16 && causticStr > 0.02) {
             float subDepth = max(0.0, uSeaLevel - vTerrainWorldPos.y);
             float wDepth = uUnderwater > 0.5
@@ -1807,19 +1833,15 @@ export class World {
             float caust;
             if (uDetailLevel > 0.5) {
               float tv1 = terrainVoronoi(tcProj * 0.58 + vec2(uTime * 0.11, uTime * 0.07), uTime * 1.25);
-              if (uDetailLevel > 1.5) {
-                float tv2 = terrainVoronoi(tcProj * 1.05 - vec2(uTime * 0.14, -uTime * 0.09), uTime * 0.95);
-                caust = clamp(tv1 * 0.64 + tv2 * 0.48, 0.0, 1.0);
-              } else {
-                caust = tv1;
-              }
+              float tv2 = terrainVoronoi(tcProj * 1.05 - vec2(uTime * 0.14, -uTime * 0.09), uTime * 0.95);
+              caust = clamp(tv1 * 0.55 + tv2 * 0.45, 0.0, 1.0);
             } else {
               float c1 = sin(tcProj.x * 1.35 + uTime * 1.35) * cos(tcProj.y * 1.35 + uTime * 1.05);
               float c2 = cos(tcProj.x * 2.15 - tcProj.y * 1.95 - uTime * 1.55);
               caust = pow(clamp((c1 + c2) * 0.5 + 0.5, 0.0, 1.0), 2.8);
             }
             float sunBoost = mix(0.28, 1.0, clamp(uSunIntensity, 0.0, 1.0));
-            reflectedLight.indirectDiffuse += diffuseColor.rgb * vec3(0.32, 0.84, 1.0) * caust * wDepth * skyAtten * sunBoost * causticStr * (uUnderwater > 0.5 ? 0.64 : 0.46);
+            reflectedLight.indirectDiffuse += diffuseColor.rgb * vec3(0.32, 0.84, 1.0) * caust * wDepth * skyAtten * sunBoost * causticStr * (uUnderwater > 0.5 ? 0.48 : 0.30);
           }
           `
         )
@@ -1985,7 +2007,7 @@ export class World {
     this.waterUniforms.uSsrSteps.value = cfg.ssrSteps;
     this.terrainUniforms.uSsrEnabled.value = cfg.ssrEnabled ? 1.0 : 0.0;
     this.terrainUniforms.uSsrSteps.value = cfg.ssrSteps;
-    if (normalized === 'potato' || normalized === 'low') {
+    if (!cfg.pipelineEnabled) {
       this.clearOpaqueSnapshot();
     }
     this.waterUniforms.uCausticsIntensity.value = cfg.waterShimmer ? 1.0 : 0.25;
@@ -2911,6 +2933,48 @@ export class World {
 
     worker.postMessage(req, transfers);
     return true;
+  }
+
+  public pruneChunksOutsideRenderDistance(centerX?: number, centerZ?: number) {
+    const r = this.renderDistance;
+    const centerCX =
+      typeof centerX === 'number' && Number.isFinite(centerX)
+        ? Math.floor(centerX / TerrainGenerator.CHUNK_WIDTH)
+        : this.lastScanCX;
+    const centerCZ =
+      typeof centerZ === 'number' && Number.isFinite(centerZ)
+        ? Math.floor(centerZ / TerrainGenerator.CHUNK_DEPTH)
+        : this.lastScanCZ;
+    if (!Number.isFinite(centerCX) || !Number.isFinite(centerCZ)) return;
+
+    const unloadDistSq = r * r + 1;
+    for (const [key, chunk] of this.chunks.entries()) {
+      const dx = chunk.chunkX - centerCX;
+      const dz = chunk.chunkZ - centerCZ;
+      if (dx * dx + dz * dz > unloadDistSq) {
+        chunk.removeAllMeshesFromScene(this.scene);
+        chunk.dispose();
+        this.chunks.delete(key);
+        this.queuedKeys.delete(key);
+        this.priorityQueuedKeys.delete(key);
+        this.queuedGenKeys.delete(key);
+        this.fluidSimulator.pruneChunk(chunk.chunkX, chunk.chunkZ);
+      }
+    }
+
+    if (this.generationQueue.length > 0) {
+      this.generationQueue = this.generationQueue.filter((item) => {
+        const dx = item.cx - centerCX;
+        const dz = item.cz - centerCZ;
+        if (dx * dx + dz * dz > r * r + 1) {
+          this.queuedGenKeys.delete(this.getChunkKey(item.cx, item.cz));
+          return false;
+        }
+        return true;
+      });
+    }
+
+    this.chunkScanTimer = 0;
   }
 
   public updateAroundPlayer(playerX: number, playerZ: number, dt: number = 0.016) {

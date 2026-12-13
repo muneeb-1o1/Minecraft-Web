@@ -129,16 +129,23 @@ const SKY_FRAGMENT_SHADER = /* glsl */ `
     return v;
   }
 
+  float billowFbm(vec2 p) {
+    float smoothField = cloudFbm(p);
+    float b1 = 1.0 - abs(noise2(p * 1.45 + vec2(9.2, -5.4)) * 2.0 - 1.0);
+    float b2 = 1.0 - abs(noise2(p * 2.95 - vec2(4.7, 11.3)) * 2.0 - 1.0);
+    return clamp(smoothField * 0.62 + (b1 * 0.65 + b2 * 0.35) * 0.38, 0.0, 1.0);
+  }
+
   // Analytical HDR Solar Disc rendered behind volumetric clouds
   vec3 computeSolarDisc(vec3 dir, vec3 sunDir, vec3 sunCol, float sunAbove, float weatherMask) {
     if (sunAbove <= 0.001 || weatherMask <= 0.001) return vec3(0.0);
     float cosSun = dot(dir, sunDir);
-    if (cosSun < 0.994) return vec3(0.0);
+    if (cosSun < 0.995) return vec3(0.0);
     float angDist = acos(clamp(cosSun, -1.0, 1.0));
-    float radius = 0.044;
-    float discMask = 1.0 - smoothstep(radius * 0.84, radius * 1.06, angDist);
+    float radius = 0.032;
+    float discMask = 1.0 - smoothstep(radius * 0.82, radius * 1.06, angDist);
     float limb = clamp(1.0 - pow(angDist / radius, 2.0), 0.0, 1.0);
-    vec3 coreCol = mix(sunCol * 1.65, vec3(2.8, 2.65, 2.35), limb);
+    vec3 coreCol = mix(sunCol * 1.45, vec3(2.2, 2.08, 1.85), limb);
     return coreCol * discMask * sunAbove * weatherMask;
   }
 
@@ -172,15 +179,15 @@ const SKY_FRAGMENT_SHADER = /* glsl */ `
     return litMoon * discMask * moonAbove * weatherMask * nightVis;
   }
 
-  // 3D Raymarched Volumetric Cumulus Slab (6-10 steps on High+) + 2D fast path on Medium + High Cirrus
+  // 3D Raymarched Volumetric Cumulus Slab (6-10 steps on High+) + 2D fast path on Medium + subtle Cirrus
   vec4 computeVolumetricSkyClouds(vec3 dir, vec3 sunDir, float cosSun, float nightVis, float rainFactor, float lightning) {
     if (dir.y <= 0.012 || uRealisticClouds <= 0.01 || uCloudSteps < 0.5) {
       return vec4(0.0);
     }
 
-    float horizonFade = smoothstep(0.008, 0.11, dir.y);
-    float domeProjDist = 1.0 / (dir.y + 0.09);
-    vec2 uvBase = dir.xz * domeProjDist * 1.40 + uCloudOffset * 0.0085;
+    float horizonFade = smoothstep(0.012, 0.14, dir.y);
+    float invElev = 1.0 / (dir.y + 0.16);
+    vec2 basePlane = dir.xz * invElev * 1.15 + uCloudOffset * 0.0075;
 
     // Active celestial light direction: sun by day, moon (-sunDir) by night
     vec3 lightDir = mix(sunDir, -sunDir, nightVis);
@@ -188,41 +195,43 @@ const SKY_FRAGMENT_SHADER = /* glsl */ `
     vec2 lightStep = lightDir.xz / max(abs(lightDir.y) + 0.35, 0.35);
 
     float goldenWindow = smoothstep(-0.18, 0.03, sunDir.y) * (1.0 - smoothstep(0.05, 0.36, sunDir.y));
-    vec3 skyShadowCol = mix(vec3(0.46, 0.58, 0.78), vec3(0.24, 0.27, 0.44), goldenWindow);
-    skyShadowCol = mix(skyShadowCol, vec3(0.025, 0.042, 0.092), nightVis);
+    vec3 skyShadowCol = mix(vec3(0.56, 0.68, 0.86), vec3(0.30, 0.30, 0.48), goldenWindow);
+    skyShadowCol = mix(skyShadowCol, vec3(0.012, 0.022, 0.052), nightVis);
     skyShadowCol = mix(skyShadowCol, vec3(0.20, 0.24, 0.30), rainFactor * 0.84);
 
-    vec3 sunlitCol = mix(vec3(1.14, 1.12, 1.09), uSunColor * 1.24, goldenWindow * 0.85);
-    sunlitCol = mix(sunlitCol, vec3(0.16, 0.25, 0.44), nightVis);
+    vec3 sunlitCol = mix(vec3(1.12, 1.11, 1.09), uSunColor * 1.18, goldenWindow * 0.85);
+    sunlitCol = mix(sunlitCol, vec3(0.06, 0.10, 0.19), nightVis);
     sunlitCol = mix(sunlitCol, vec3(0.38, 0.44, 0.52), rainFactor * 0.84);
 
-    // 1. High-altitude feathery Cirrus streaks
-    vec2 cirrusUv = uvBase * vec2(0.65, 2.35) + vec2(uTime * 0.0035, 0.0);
-    float cirrusField = cloudFbm(cirrusUv + vec2(cloudFbm(cirrusUv * 0.6), 0.0) * 0.9);
-    float cirrusAlpha = smoothstep(0.50, 0.82, cirrusField) * 0.30 * (1.0 - rainFactor * 0.72) * smoothstep(0.03, 0.22, dir.y);
+    // 1. Subtle isotropic high-altitude Cirrus wisps
+    vec2 cirrusUv = basePlane * 1.45 + vec2(uTime * 0.0025, 0.0);
+    float cirrusField = cloudFbm(cirrusUv + vec2(cloudFbm(cirrusUv * 0.55), 0.0) * 0.65);
+    float cirrusAlpha = smoothstep(0.54, 0.84, cirrusField) * 0.14 * (1.0 - rainFactor * 0.72) * (1.0 - nightVis * 0.55) * smoothstep(0.04, 0.24, dir.y);
     vec3 cirrusCol = mix(vec3(1.02, 1.03, 1.06), uSunColor * 1.05, goldenWindow * 0.74);
-    cirrusCol = mix(cirrusCol, vec3(0.09, 0.14, 0.26), nightVis);
+    cirrusCol = mix(cirrusCol, vec3(0.05, 0.08, 0.16), nightVis);
 
     float daySilverLining = mix(miePhase(cosSun, 0.68), miePhase(cosSun, -0.18), 0.22) * smoothstep(-0.14, 0.25, sunDir.y);
     float moonSilverLining = miePhase(cosLight, 0.56) * smoothstep(-0.08, 0.28, -sunDir.y) * nightVis;
-    float coverThreshold = mix(0.44, 0.25, rainFactor);
+    float coverThreshold = mix(0.52, 0.28, rainFactor);
+    float nightCloudOpacity = mix(1.0, 0.45, nightVis * (1.0 - rainFactor));
+    vec2 motion = vec2(uTime * 0.0055, uTime * 0.0020);
 
-    // 2A. Fast 2D cumulus path for Medium preset (uCloudSteps <= 3)
+    // 2A. Fast 2D billow cumulus path for Medium preset (uCloudSteps <= 3)
     if (uCloudSteps < 3.5) {
-      vec2 cumUv = uvBase + vec2(uTime * 0.006, uTime * 0.0022);
-      float dBase = cloudFbm(cumUv);
-      float cumDensity = smoothstep(coverThreshold, coverThreshold + 0.29, dBase);
-      float dLit = cloudFbm(cumUv + lightStep * 0.18);
-      float opticalShadow = clamp(1.0 - (dLit - dBase + 0.14) * 2.5, 0.18, 1.0);
+      vec2 cumUv = basePlane + motion;
+      float dBase = billowFbm(cumUv);
+      float cumDensity = smoothstep(coverThreshold, coverThreshold + 0.24, dBase);
+      float dLit = billowFbm(cumUv + lightStep * 0.12);
+      float opticalShadow = clamp(1.0 - (dLit - dBase + 0.11) * 2.8, 0.20, 1.0);
       vec3 cumCol = mix(skyShadowCol, sunlitCol, opticalShadow);
-      cumCol += uSunColor * daySilverLining * (1.0 - cumDensity * 0.55) * 0.42 * (1.0 - nightVis * 0.90) * (1.0 - rainFactor * 0.72);
-      cumCol += vec3(0.55, 0.74, 1.0) * moonSilverLining * (1.0 - cumDensity * 0.45) * 0.24 * (1.0 - rainFactor * 0.80);
+      cumCol += uSunColor * daySilverLining * (1.0 - cumDensity * 0.55) * 0.32 * (1.0 - nightVis * 0.90) * (1.0 - rainFactor * 0.72);
+      cumCol += vec3(0.45, 0.64, 0.95) * moonSilverLining * (1.0 - cumDensity * 0.45) * 0.18 * (1.0 - rainFactor * 0.80);
       if (lightning > 0.005) {
         cumCol += vec3(0.75, 0.86, 1.0) * lightning * (0.55 + 0.45 * dBase);
       }
-      float cumAlpha = cumDensity * mix(0.88, 0.96, rainFactor);
+      float cumAlpha = cumDensity * mix(0.86, 0.95, rainFactor) * nightCloudOpacity;
       vec3 combinedCol = mix(cirrusCol, cumCol, clamp(cumAlpha * 1.28, 0.0, 1.0));
-      float totalAlpha = clamp(cumAlpha + cirrusAlpha * (1.0 - cumAlpha), 0.0, 0.96) * horizonFade * uRealisticClouds;
+      float totalAlpha = clamp(cumAlpha + cirrusAlpha * (1.0 - cumAlpha), 0.0, 0.95) * horizonFade * uRealisticClouds;
       return vec4(combinedCol, totalAlpha);
     }
 
@@ -230,50 +239,48 @@ const SKY_FRAGMENT_SHADER = /* glsl */ `
     float steps = clamp(floor(uCloudSteps + 0.5), 4.0, 10.0);
     float invStep = 1.0 / steps;
     float dither = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
-    vec2 motion = vec2(uTime * 0.006, uTime * 0.0022);
 
     vec3 accumCol = vec3(0.0);
     float transmittance = 1.0;
 
     for (int i = 0; i < 10; i++) {
       if (float(i) >= steps || transmittance < 0.025) break;
-      float h = (float(i) + dither) * invStep; // 0 = flat base, 1 = billowing anvil top
-      float slabScale = mix(0.88, 1.26, h);
-      vec2 sampleUv = dir.xz * domeProjDist * 1.40 * slabScale + uCloudOffset * 0.0085 + motion;
+      float h = (float(i) + dither) * invStep; // 0 = flat base, 1 = billowing crown
+      vec2 sampleUv = basePlane + dir.xz * (invElev * 0.14 * h) + motion;
 
-      float baseShape = cloudFbm(sampleUv);
-      float erode = noise2(sampleUv * 3.4 + vec2(h * 1.7, -h * 1.3));
-      float heightProfile = smoothstep(0.0, 0.20, h) * (1.0 - smoothstep(0.44, 1.0, h));
-      float field = baseShape * (0.76 + 0.34 * heightProfile) + (erode - 0.5) * 0.14;
-      float dens = smoothstep(coverThreshold, coverThreshold + 0.26, field) * heightProfile;
+      float baseShape = billowFbm(sampleUv);
+      float erode = noise2(sampleUv * 3.6 + vec2(h * 1.4, -h * 1.1));
+      float heightProfile = smoothstep(0.0, 0.22, h) * (1.0 - smoothstep(0.48, 1.0, h));
+      float field = baseShape * (0.78 + 0.30 * heightProfile) + (erode - 0.5) * 0.11;
+      float dens = smoothstep(coverThreshold, coverThreshold + 0.22, field) * heightProfile;
 
       if (dens > 0.01) {
-        float dLit = cloudFbm(sampleUv + lightStep * (0.14 + 0.09 * h));
-        float lightTrans = clamp(1.0 - (dLit - baseShape + 0.10) * 2.55, 0.14, 1.0);
+        float dLit = billowFbm(sampleUv + lightStep * (0.11 + 0.07 * h));
+        float lightTrans = clamp(1.0 - (dLit - baseShape + 0.09) * 2.75, 0.16, 1.0);
         // Beer-Powder scattering boosts bright fluffy cauliflower cloud rims
-        float powder = 1.0 - exp(-dens * 2.6);
-        float topBounce = mix(0.55, 1.05, h);
-        float litFactor = clamp(lightTrans * mix(0.68, 1.08, powder) * topBounce, 0.12, 1.0);
+        float powder = 1.0 - exp(-dens * 2.8);
+        float topBounce = mix(0.58, 1.06, h);
+        float litFactor = clamp(lightTrans * mix(0.70, 1.08, powder) * topBounce, 0.14, 1.0);
 
         vec3 stepCol = mix(skyShadowCol, sunlitCol, litFactor);
         // Warm sunset belly underlighting along cloud base
-        stepCol += uSunColor * goldenWindow * (1.0 - h) * lightTrans * 0.34 * (1.0 - rainFactor * 0.7);
-        stepCol += uSunColor * daySilverLining * (1.0 - dens * 0.45) * 0.48 * (1.0 - nightVis * 0.90) * (1.0 - rainFactor * 0.72);
-        stepCol += vec3(0.55, 0.74, 1.0) * moonSilverLining * (1.0 - dens * 0.42) * 0.26 * (1.0 - rainFactor * 0.80);
+        stepCol += uSunColor * goldenWindow * (1.0 - h) * lightTrans * 0.32 * (1.0 - rainFactor * 0.7);
+        stepCol += uSunColor * daySilverLining * (1.0 - dens * 0.45) * 0.36 * (1.0 - nightVis * 0.90) * (1.0 - rainFactor * 0.72);
+        stepCol += vec3(0.45, 0.64, 0.95) * moonSilverLining * (1.0 - dens * 0.42) * 0.20 * (1.0 - rainFactor * 0.80);
         if (lightning > 0.005) {
           stepCol += vec3(0.75, 0.88, 1.0) * lightning * (0.50 + 0.50 * baseShape);
         }
 
-        float stepAlpha = clamp(dens * (3.1 * invStep) * mix(0.95, 1.32, rainFactor), 0.0, 0.90);
+        float stepAlpha = clamp(dens * (3.2 * invStep) * mix(0.95, 1.32, rainFactor) * nightCloudOpacity, 0.0, 0.90);
         accumCol += stepCol * stepAlpha * transmittance;
         transmittance *= (1.0 - stepAlpha);
       }
     }
 
-    float cumAlpha = clamp(1.0 - transmittance, 0.0, 0.96);
+    float cumAlpha = clamp(1.0 - transmittance, 0.0, 0.95);
     vec3 cumCol = cumAlpha > 0.001 ? accumCol / cumAlpha : skyShadowCol;
     vec3 combinedCol = mix(cirrusCol, cumCol, clamp(cumAlpha / max(cumAlpha + cirrusAlpha * (1.0 - cumAlpha), 0.001), 0.0, 1.0));
-    float totalAlpha = clamp(cumAlpha + cirrusAlpha * (1.0 - cumAlpha), 0.0, 0.96) * horizonFade * uRealisticClouds;
+    float totalAlpha = clamp(cumAlpha + cirrusAlpha * (1.0 - cumAlpha), 0.0, 0.95) * horizonFade * uRealisticClouds;
     return vec4(combinedCol, totalAlpha);
   }
 
@@ -477,9 +484,9 @@ const SKY_FRAGMENT_SHADER = /* glsl */ `
 
       // High-dynamic-range analytical Solar Core + Mie Forward Corona + Solar Disc
       float sunAbove = smoothstep(-0.10, 0.06, sunElev);
-      float sunDisc = pow(max(cosSun, 0.0), 420.0) * 1.45;
-      float mieTight = miePhase(cosSun, 0.89) * 0.42;
-      float mieWide = miePhase(cosSun, 0.62) * 0.20;
+      float sunDisc = pow(max(cosSun, 0.0), 720.0) * 0.85;
+      float mieTight = miePhase(cosSun, 0.92) * 0.15;
+      float mieWide = miePhase(cosSun, 0.64) * 0.065;
       float weatherMask = 1.0 - uRainFactor * 0.86;
       vec3 coronaColor = mix(vec3(1.0, 0.96, 0.88), uSunColor, 0.65);
       baseSky += coronaColor * (mieWide + mieTight + sunDisc) * sunAbove * weatherMask;
@@ -533,12 +540,13 @@ const SKY_FRAGMENT_SHADER = /* glsl */ `
 
       // Forward sun & moon transmission bleeding softly through thin cumulus edges
       float cloudBleed = (1.0 - volClouds.a * 0.82);
-      baseSky += coronaColor * pow(max(cosSun, 0.0), 180.0) * 0.36 * sunAbove * weatherMask * cloudBleed;
+      baseSky += coronaColor * pow(max(cosSun, 0.0), 260.0) * 0.22 * sunAbove * weatherMask * cloudBleed;
 
       outCol = baseSky;
     }
 
     gl_FragColor = vec4(max(outCol, vec3(0.0)), 1.0);
+    #include <tonemapping_fragment>
     #include <colorspace_fragment>
   }
 `;
@@ -579,7 +587,7 @@ export class SkyDome {
       depthTest: true,
       depthFunc: THREE.LessEqualDepth,
       fog: false,
-      toneMapped: false
+      toneMapped: true
     });
 
     this.mesh = new THREE.Mesh(this.geometry, this.material);

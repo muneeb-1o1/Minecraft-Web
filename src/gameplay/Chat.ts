@@ -37,6 +37,9 @@ const COMMAND_LIST = [
   '/give',
   '/weather',
   '/enchant',
+  '/pvp',
+  '/kick',
+  '/list',
   '/kill',
   '/help'
 ];
@@ -212,6 +215,8 @@ export class Chat {
       if (argIndex === 1) {
         candidates = this.getAllItemSlugCandidates().map((e) => e.slug);
       }
+    } else if (cmd === 'pvp') {
+      if (argIndex === 1) candidates = ['on', 'off'];
     }
 
     if (candidates.length === 0) return;
@@ -247,29 +252,34 @@ export class Chat {
     }
   }
 
+  public submitInput() {
+    if (!this.inputEl) return;
+    const text = this.inputEl.value.trim();
+    if (text) {
+      if (this.commandHistory[this.commandHistory.length - 1] !== text) {
+        this.commandHistory.push(text);
+        if (this.commandHistory.length > 50) {
+          this.commandHistory.shift();
+        }
+      }
+      this.historyIndex = -1;
+      this.historyDraft = '';
+
+      if (text.startsWith('/')) {
+        this.handleCommand(text);
+      } else {
+        this.addMessage(`<${this.localPlayerName}> ${text}`);
+        this.onBroadcastChat?.(text);
+      }
+    }
+    this.close();
+  }
+
   private initEvents() {
     if (!this.inputEl) return;
     this.inputEl.addEventListener('keydown', (e) => {
       if (e.key === 'Enter') {
-        const text = this.inputEl!.value.trim();
-        if (text) {
-          if (this.commandHistory[this.commandHistory.length - 1] !== text) {
-            this.commandHistory.push(text);
-            if (this.commandHistory.length > 50) {
-              this.commandHistory.shift();
-            }
-          }
-          this.historyIndex = -1;
-          this.historyDraft = '';
-
-          if (text.startsWith('/')) {
-            this.handleCommand(text);
-          } else {
-            this.addMessage(`<${this.localPlayerName}> ${text}`);
-            this.onBroadcastChat?.(text);
-          }
-        }
-        this.close();
+        this.submitInput();
       } else if (e.key === 'Escape') {
         this.close();
       } else if (e.key === 'ArrowUp') {

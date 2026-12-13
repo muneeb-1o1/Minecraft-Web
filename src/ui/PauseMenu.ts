@@ -102,19 +102,19 @@ export class PauseMenu {
       this.sounds.playClick();
       const shareUrl = this.onBuildShareUrl?.();
       if (!shareUrl || !this.copyShareLinkBtn) return;
-      try {
-        await navigator.clipboard?.writeText(shareUrl);
-      } catch {
-        // Fallback when clipboard permission is unavailable in non-secure / headless contexts
-      }
-      const prev = this.copyShareLinkBtn.textContent || 'Share World';
       this.copyShareLinkBtn.dataset.lastShareUrl = shareUrl;
+      const prev = this.copyShareLinkBtn.textContent || 'Share World';
       this.copyShareLinkBtn.textContent = 'Link Copied!';
       setTimeout(() => {
         if (this.copyShareLinkBtn) {
           this.copyShareLinkBtn.textContent = prev;
         }
       }, 1500);
+      try {
+        await navigator.clipboard?.writeText(shareUrl);
+      } catch {
+        // Fallback when clipboard permission is unavailable in non-secure / headless contexts
+      }
     });
 
     if (typeof document !== 'undefined') {
@@ -152,11 +152,6 @@ export class PauseMenu {
       this.sounds.playClick();
       const url = this.onCopyCoopInvite?.() || this.onBuildShareUrl?.();
       if (!url || !this.pauseCopyInviteBtn) return;
-      try {
-        await navigator.clipboard?.writeText(url);
-      } catch {
-        // fallback in headless contexts
-      }
       this.pauseCopyInviteBtn.dataset.lastInviteUrl = url;
       this.pauseCopyInviteBtn.textContent = 'Invite Copied!';
       setTimeout(() => {
@@ -164,6 +159,11 @@ export class PauseMenu {
           this.pauseCopyInviteBtn.textContent = 'Copy Co-op Invite';
         }
       }, 1800);
+      try {
+        await navigator.clipboard?.writeText(url);
+      } catch {
+        // fallback in headless contexts
+      }
     });
 
     this.saveQuitBtn?.addEventListener('click', async () => {
@@ -178,7 +178,7 @@ export class PauseMenu {
     });
   }
 
-  public syncCoopState(info: { active: boolean; roomCode?: string; isHost?: boolean; peerCount?: number }) {
+  public syncCoopState(info: { active: boolean; roomCode?: string; isHost?: boolean; peerCount?: number; transport?: string }) {
     if (!info.active || !info.roomCode) {
       this.pauseCoopBadge?.classList.add('hidden');
       this.pauseHostCoopBtn?.classList.remove('hidden');
@@ -189,7 +189,8 @@ export class PauseMenu {
       return;
     }
     if (this.pauseCoopBadge) {
-      this.pauseCoopBadge.textContent = `Room: ${info.roomCode} · ${info.peerCount ?? 1}/8 Players (${info.isHost ? 'Host' : 'Guest'})`;
+      const modeTag = info.transport === 'websocket' ? 'ONLINE' : 'LOCAL';
+      this.pauseCoopBadge.textContent = `Room: ${info.roomCode} · ${modeTag} · ${info.peerCount ?? 1}/8 Players (${info.isHost ? 'Host' : 'Guest'})`;
       this.pauseCoopBadge.classList.remove('hidden');
     }
     this.pauseHostCoopBtn?.classList.add('hidden');

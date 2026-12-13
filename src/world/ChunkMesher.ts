@@ -894,6 +894,14 @@ function meshChunkCore(
     return Block.AIR;
   };
 
+  const isMissingNeighbor = (lx: number, lz: number): boolean => {
+    if (lx === -1) return !nxEdge && !neighbors?.nx;
+    if (lx === W) return !pxEdge && !neighbors?.px;
+    if (lz === -1) return !nzEdge && !neighbors?.nz;
+    if (lz === D) return !pzEdge && !neighbors?.pz;
+    return false;
+  };
+
   const getLightByteLocalOrNeighbor = (lx: number, y: number, lz: number): number => {
     if (y >= H) return 0xf0;
     if (y < 0) return 0x00;
@@ -1386,6 +1394,7 @@ function meshChunkCore(
             if (isWater) {
               if (neighbor === Block.WATER || neighbor === Block.KELP || neighbor === Block.SEAGRASS) continue;
               if (!nDef.transparent && neighbor !== Block.AIR) continue;
+              if (f !== 2 && f !== 3 && y <= seaLevel && isMissingNeighbor(nx, nz)) continue;
             } else if (isLava) {
               if (neighbor === Block.LAVA) continue;
               if (!nDef.transparent && neighbor !== Block.AIR) continue;

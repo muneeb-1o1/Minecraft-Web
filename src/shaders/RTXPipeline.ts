@@ -868,13 +868,13 @@ const RTXGradingShader = {
 
       // Underwater wave refraction + subtle chromatic edge dispersion
       if (isUnderwater > 0.5) {
-        float waveX = sin(uv.y * 26.0 + time * 3.1) * 0.0036;
-        float waveY = cos(uv.x * 24.0 + time * 2.7) * 0.0036;
+        float waveX = sin(uv.y * 18.0 + time * 2.1) * 0.0010;
+        float waveY = cos(uv.x * 16.0 + time * 1.8) * 0.0010;
         vec2 refractedUv = clamp(uv + vec2(waveX, waveY), 0.001, 0.999);
 
         vec2 radial = uv - 0.5;
         float edgeDist = dot(radial, radial);
-        vec2 chromaShift = radial * (0.0028 + edgeDist * 0.012);
+        vec2 chromaShift = radial * (0.0007 + edgeDist * 0.0030);
 
         float r = texture2D(tDiffuse, clamp(refractedUv + chromaShift, 0.001, 0.999)).r;
         float g = texture2D(tDiffuse, refractedUv).g;
@@ -1444,10 +1444,7 @@ export class RTXPipeline {
       if (this.renderPass) this.renderPass.ssrActive = cfg.ssrEnabled;
       if (this.bloomPass) this.bloomPass.enabled = false;
       if (this.atmospherePass) this.atmospherePass.enabled = false;
-      const directToneMapping =
-        normalized === 'potato' || normalized === 'low'
-          ? THREE.LinearToneMapping
-          : THREE.ACESFilmicToneMapping;
+      const directToneMapping = THREE.ACESFilmicToneMapping;
       this.savedToneMapping = directToneMapping;
       this.renderer.toneMapping = directToneMapping;
       this.renderer.toneMappingExposure = this.gradingExposure;

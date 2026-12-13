@@ -37,7 +37,7 @@ export class MainMenu {
   private selectedWorldId: string | null = null;
   public onStartWorld?: (meta: WorldSaveMetadata) => void;
   public onPlayV1Local?: () => void;
-  public onHostRoom?: (opts: { playerName: string; worldMeta?: WorldSaveMetadata; pvp: boolean }) => Promise<void> | void;
+  public onHostRoom?: (opts: { playerName: string; worldMeta?: WorldSaveMetadata; pvp: boolean; relayUrl?: string }) => Promise<void> | void;
   public onJoinRoom?: (opts: { roomCode: string; playerName: string; relayUrl?: string }) => Promise<void> | void;
   public onDeleteWorld?: (id: string) => void;
   public onToggleFullscreen?: () => void;
@@ -304,7 +304,7 @@ export class MainMenu {
       this.sounds.playClick();
       const playerName = this.readAndPersistPlayerName();
       const code = (this.coopRoomCodeInput?.value || '').trim().toUpperCase();
-      const relayUrl = (this.coopRelayInput?.value || '').trim() || undefined;
+      const relayUrl = this.readAndPersistRelayUrl();
       if (code.length !== 6) {
         this.setMultiplayerStatus('Enter a valid 6-character room code.', true);
         return;
@@ -324,9 +324,10 @@ export class MainMenu {
       const worlds = this.loadWorldsFromStorage();
       const worldMeta = worlds.find((w) => w.id === selectedId);
       const pvp = Boolean(this.coopPvpCheckbox?.checked);
+      const relayUrl = this.readAndPersistRelayUrl();
       this.setMultiplayerStatus('Creating room...', false);
       try {
-        await this.onHostRoom?.({ playerName, worldMeta, pvp });
+        await this.onHostRoom?.({ playerName, worldMeta, pvp, relayUrl });
       } catch (err) {
         this.setMultiplayerStatus(err instanceof Error ? err.message : 'Failed to host room', true);
       }
@@ -743,6 +744,31 @@ export class MainMenu {
     return name;
   }
 
+  public getPreferredRelayUrl(): string | undefined {
+    const field = (this.coopRelayInput?.value || '').trim().slice(0, 180);
+    if (field) return field;
+    try {
+      const saved = (localStorage?.getItem('mc_coop_relay') || '').trim().slice(0, 180);
+      return saved || undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
+  private readAndPersistRelayUrl(): string | undefined {
+    const raw = (this.coopRelayInput?.value || '').trim().slice(0, 180);
+    try {
+      if (raw) {
+        localStorage?.setItem('mc_coop_relay', raw);
+      } else {
+        localStorage?.removeItem('mc_coop_relay');
+      }
+    } catch {
+      // ignore
+    }
+    return raw || undefined;
+  }
+
   public openMultiplayerModal(prefillRoom?: string, prefillRelay?: string, statusMsg?: string) {
     if (!this.multiplayerScreenEl && typeof document !== 'undefined') {
       this.multiplayerScreenEl = document.getElementById('multiplayer-screen');
@@ -760,8 +786,18 @@ export class MainMenu {
     if (this.coopRoomCodeInput && prefillRoom) {
       this.coopRoomCodeInput.value = prefillRoom.toUpperCase().slice(0, 6);
     }
-    if (this.coopRelayInput && prefillRelay) {
-      this.coopRelayInput.value = prefillRelay;
+    if (this.coopRelayInput) {
+      if (prefillRelay) {
+        this.coopRelayInput.value = prefillRelay;
+        try {
+          localStorage?.setItem('mc_coop_relay', prefillRelay);
+        } catch {
+          // ignore
+        }
+      } else if (!this.coopRelayInput.value.trim()) {
+        const savedRelay = this.getPreferredRelayUrl();
+        if (savedRelay) this.coopRelayInput.value = savedRelay;
+      }
     }
     if (this.coopHostWorldSelect) {
       const worlds = this.loadWorldsFromStorage();

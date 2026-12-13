@@ -163,6 +163,8 @@ export class SessionManager {
   private pingTimer: ReturnType<typeof setInterval> | null = null;
   private hostSyncTimer: ReturnType<typeof setInterval> | null = null;
   private statsTimer: ReturnType<typeof setInterval> | null = null;
+  private sessionStartedAt: number = 0;
+  private rttSamples: number[] = [];
   private lastPoseSentMs: number = 0;
   private lastPoseSignature: string = '';
   private seqCounter: number = 1;
@@ -379,9 +381,12 @@ export class SessionManager {
 
   private startTimers() {
     this.stopTimers();
+    this.sessionStartedAt = Date.now();
+    this.rttSamples = [];
 
     this.pingTimer = setInterval(() => {
       if (!this.isActive || !this.transport?.isConnected) return;
+      if (Date.now() - this.sessionStartedAt < 1800) return;
       this.sendPacket({
         v: 1,
         t: 'ping',
@@ -719,9 +724,24 @@ export class SessionManager {
       case 'pong': {
         const rtt = Math.max(0, Date.now() - pkt.sentAt);
         if (rtt < 10000) {
-          this.pingMs = this.pingMs === 0 ? rtt : Math.round(this.pingMs * 0.6 + rtt * 0.4);
-          const self = this.peers.get(this.peerId);
-          if (self) self.pingMs = this.pingMs;
+          this.rttSamples.push(rtt);
+          if (this.rttSamples.length > 3) {
+            this.rttSamples.shift();
+          }
+          // Main-thread WebGL/GC pauses only add positive delay; never lock an
+          // uncorroborated >500ms first probe as baseline, and use the rolling
+          // min-of-3 to reject isolated frame stalls while preserving sustained latency.
+          const filtered = Math.min(...this.rttSamples);
+          if (this.pingMs === 0 && this.rttSamples.length < 3 && filtered > 500) {
+            // Wait for 3 corroborating probes before reporting >500ms startup baseline
+          } else {
+            this.pingMs =
+              this.pingMs === 0
+                ? filtered
+                : Math.round(this.pingMs * 0.65 + filtered * 0.35);
+            const self = this.peers.get(this.peerId);
+            if (self) self.pingMs = this.pingMs;
+          }
         }
         const remote = this.peers.get(pkt.peerId);
         if (remote) {
@@ -1105,6 +1125,8 @@ export class SessionManager {
     this.hostId = '';
     this.roomCode = '';
     this.pingMs = 0;
+    this.sessionStartedAt = 0;
+    this.rttSamples = [];
     this.txPerSec = 0;
     this.rxPerSec = 0;
     this.lastPoseSignature = '';

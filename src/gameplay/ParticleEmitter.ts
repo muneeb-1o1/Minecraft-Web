@@ -572,11 +572,11 @@ export class ParticleEmitterSystem {
     const angle = Math.random() * Math.PI * 2;
     const dist = 2.0 + Math.random() * 11.0;
     const isButterfly = Math.random() < 0.22;
-    const size = isButterfly ? 0.085 : (0.032 + Math.random() * 0.025);
+    const size = isButterfly ? 0.055 : (0.025 + Math.random() * 0.015);
     this.allocateParticle(
       KIND_POLLEN,
       playerPos.x + Math.cos(angle) * dist,
-      playerPos.y + 0.2 + Math.random() * 3.4,
+      playerPos.y - 0.6 + Math.random() * 2.2,
       playerPos.z + Math.sin(angle) * dist,
       (Math.random() - 0.5) * (isButterfly ? 0.65 : 0.25),
       isButterfly ? (0.12 + Math.random() * 0.2) : (0.04 + Math.random() * 0.08),
