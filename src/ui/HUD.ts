@@ -525,7 +525,9 @@ export class HUD {
       }
       return;
     }
-    const modeTag = info.transport === 'websocket' ? 'ONLINE' : 'LOCAL';
+    const isOnline =
+      info.transport === 'websocket' || info.transport === 'webrtc' || info.transport === 'internet';
+    const modeTag = isOnline ? 'ONLINE' : 'LOCAL';
     const text = `ROOM ${info.roomCode} · ${modeTag} · ${info.peerCount ?? 1}P · ${info.pingMs ?? 0}ms`;
     if (text !== this.lastCoopPillText) {
       this.lastCoopPillText = text;
@@ -569,7 +571,13 @@ export class HUD {
     }
     if (this.tabRoomTransportEl) {
       this.tabRoomTransportEl.textContent =
-        data.transport === 'websocket' ? 'ONLINE (WebSocket Relay)' : 'LOCAL (Same-Browser Tab)';
+        data.transport === 'websocket'
+          ? 'ONLINE (WebSocket Relay)'
+          : data.transport === 'webrtc'
+            ? 'ONLINE (Internet P2P)'
+            : data.transport === 'internet'
+              ? 'ONLINE (Internet Relay)'
+              : 'LOCAL (Same-Browser Tab)';
     }
     if (this.tabPlayerRowsEl) {
       this.tabPlayerRowsEl.textContent = '';

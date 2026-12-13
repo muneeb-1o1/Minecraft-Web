@@ -1157,9 +1157,9 @@ export class DayNightCycle {
     } else if (sunElevation > 0.20) {
       // 1. Broad Sunny Daylight — crisp optical cerulean zenith & airy Horizon pale-blue mist
       const t = Math.min(1, (sunElevation - 0.20) / 0.55);
-      skyColor.setHex(0x9ac4ff).lerp(this.tempColorB.setHex(0x79b0fa), t);
-      this.zenithColor.setHex(0x3b7ee6).lerp(this.tempColorB.setHex(0x2c6adc), t);
-      this.horizonColor.setHex(0xbce0ff).lerp(this.tempColorB.setHex(0xaad4ff), t);
+      skyColor.setHex(0x88bfff).lerp(this.tempColorB.setHex(0x63a3f8), t);
+      this.zenithColor.setHex(0x2867d8).lerp(this.tempColorB.setHex(0x1a50c4), t);
+      this.horizonColor.setHex(0xadd8ff).lerp(this.tempColorB.setHex(0x96ccff), t);
       this.sunColor.setHex(0xfff4d4).lerp(this.tempColorB.setHex(0xfffaea), t);
 
       this.ambientLight.intensity = THREE.MathUtils.lerp(0.34, 0.38, t) * (0.68 + 0.32 * this.rainAttenuation);
@@ -1415,7 +1415,7 @@ export class DayNightCycle {
       const goldenIntensity = 1.0 - Math.abs(elev - 0.05) / 0.17;
       return this.horizonColorOut.setHex(0xf05020).lerp(this.tempColorA.setHex(0xffb238), Math.max(0, Math.min(1, goldenIntensity)));
     }
-    return this.horizonColorOut.copy(this.currentSkyColor);
+    return this.horizonColorOut.copy(this.horizonColor);
   }
 
   public dispose() {

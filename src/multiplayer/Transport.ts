@@ -6,19 +6,28 @@ import {
   sanitizePlayerName
 } from './Protocol';
 
-export type TransportKind = 'websocket' | 'broadcast' | 'memory' | 'auto';
+import { InternetRoomSession } from './InternetTransport';
+
+export type TransportKind = 'websocket' | 'internet' | 'webrtc' | 'broadcast' | 'memory' | 'auto';
+export type ActiveTransportKind = 'websocket' | 'webrtc' | 'internet' | 'broadcast' | 'memory';
 export type TransportStatus = 'idle' | 'connecting' | 'connected' | 'reconnecting' | 'closed' | 'error';
+
+export function isOnlineTransportKind(kind: string | undefined | null): boolean {
+  return kind === 'websocket' || kind === 'webrtc' || kind === 'internet';
+}
 
 export interface TransportConnectOptions {
   playerName?: string;
   relayUrl?: string;
   connectTimeoutMs?: number;
   baseUrl?: string;
+  isHost?: boolean;
+  brokers?: readonly string[];
 }
 
 export interface MultiplayerTransport {
   readonly kind: TransportKind;
-  readonly activeKind: 'websocket' | 'broadcast' | 'memory';
+  readonly activeKind: ActiveTransportKind;
   readonly status: TransportStatus;
   readonly isConnected: boolean;
   connect(roomCode: string, peerId: string, opts?: TransportConnectOptions): Promise<void>;
@@ -33,12 +42,12 @@ type StatusHandler = (status: TransportStatus, detail?: string) => void;
 
 class BaseTransport implements MultiplayerTransport {
   public readonly kind: TransportKind;
-  public activeKind: 'websocket' | 'broadcast' | 'memory';
+  public activeKind: ActiveTransportKind;
   public status: TransportStatus = 'idle';
   private packetHandlers: Set<PacketHandler> = new Set();
   private statusHandlers: Set<StatusHandler> = new Set();
 
-  constructor(kind: TransportKind, activeKind: 'websocket' | 'broadcast' | 'memory') {
+  constructor(kind: TransportKind, activeKind: ActiveTransportKind) {
     this.kind = kind;
     this.activeKind = activeKind;
   }
@@ -492,10 +501,51 @@ export class WebSocketRoomTransport extends BaseTransport {
   }
 }
 
+export class InternetRoomTransport extends BaseTransport {
+  private session: InternetRoomSession | null = null;
+
+  constructor() {
+    super('internet', 'internet');
+  }
+
+  public async connect(roomCode: string, peerId: string, opts?: TransportConnectOptions): Promise<void> {
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      throw new Error('Browser is offline');
+    }
+    this.session?.close();
+    this.session = new InternetRoomSession(
+      {
+        onPacket: (pkt) => this.emitPacket(pkt),
+        onStatus: (st, detail) => this.setStatus(st, detail),
+        onActiveKindChange: (kind) => {
+          this.activeKind = kind;
+        }
+      },
+      opts?.brokers
+    );
+    await this.session.connect(roomCode, peerId, {
+      isHost: opts?.isHost,
+      timeoutMs: opts?.connectTimeoutMs
+    });
+  }
+
+  public send(packet: NetPacket): void {
+    this.session?.send(packet);
+  }
+
+  public close(): void {
+    if (this.status === 'closed') return;
+    this.session?.close();
+    this.session = null;
+    this.setStatus('closed');
+  }
+}
+
 /**
  * Connects via `/api/room/:code` WebSocket relay when available, automatically
- * falling back to zero-backend BroadcastChannel on pure static hosts when no
- * custom relay URL was specified.
+ * switching to zero-config Internet P2P/WSS room transport on static hosts (such as
+ * Cloudflare Pages / GitHub Pages), and falling back to local BroadcastChannel
+ * only when offline or when internet brokers are unreachable.
  */
 export class AutoRoomTransport extends BaseTransport {
   private inner: MultiplayerTransport | null = null;
@@ -507,26 +557,54 @@ export class AutoRoomTransport extends BaseTransport {
 
   public async connect(roomCode: string, peerId: string, opts?: TransportConnectOptions): Promise<void> {
     this.cleanupInner();
+
+    // 1. Custom relay URL -> direct WebSocket relay only
+    if (opts?.relayUrl && opts.relayUrl.trim()) {
+      const ws = new WebSocketRoomTransport();
+      this.attachInner(ws);
+      await ws.connect(roomCode, peerId, {
+        ...opts,
+        connectTimeoutMs: opts.connectTimeoutMs ?? 5000
+      });
+      this.activeKind = 'websocket';
+      return;
+    }
+
+    // 2. Same-origin /api/room/:code WebSocket relay (Vite dev / Cloudflare Worker)
     const ws = new WebSocketRoomTransport();
     this.attachInner(ws);
     try {
       await ws.connect(roomCode, peerId, {
         ...opts,
-        connectTimeoutMs: opts?.connectTimeoutMs ?? 5000
+        connectTimeoutMs: opts?.connectTimeoutMs ?? 1800
       });
       this.activeKind = 'websocket';
       return;
-    } catch (err) {
+    } catch {
       this.cleanupInner();
       ws.close();
-      if (!opts?.relayUrl && typeof BroadcastChannel !== 'undefined') {
+    }
+
+    // 3. Zero-config Internet P2P + WSS broker signaling/relay (works on static hosts!)
+    const internet = new InternetRoomTransport();
+    this.attachInner(internet);
+    try {
+      await internet.connect(roomCode, peerId, opts);
+      this.activeKind = internet.activeKind;
+      return;
+    } catch (netErr) {
+      this.cleanupInner();
+      internet.close();
+
+      // 4. Offline / airgapped same-browser tab co-op fallback
+      if (typeof BroadcastChannel !== 'undefined') {
         const bc = new BroadcastChannelTransport();
         this.attachInner(bc);
         await bc.connect(roomCode, peerId);
         this.activeKind = 'broadcast';
         return;
       }
-      throw err;
+      throw netErr;
     }
   }
 
@@ -535,7 +613,12 @@ export class AutoRoomTransport extends BaseTransport {
     this.activeKind = inner.activeKind;
     this.innerUnsubs.push(
       inner.onPacket((p) => this.emitPacket(p)),
-      inner.onStatusChange((st, detail) => this.setStatus(st, detail))
+      inner.onStatusChange((st, detail) => {
+        if (this.inner) {
+          this.activeKind = this.inner.activeKind;
+        }
+        this.setStatus(st, detail);
+      })
     );
   }
 

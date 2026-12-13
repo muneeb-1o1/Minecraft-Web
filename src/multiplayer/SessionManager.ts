@@ -176,6 +176,8 @@ export class SessionManager {
   private joinResolve: ((welcome: WelcomePayload) => void) | null = null;
   private joinReject: ((err: Error) => void) | null = null;
   private joinTimeoutTimer: ReturnType<typeof setTimeout> | null = null;
+  private helloRetryTimer: ReturnType<typeof setInterval> | null = null;
+  private lastWelcomeSentMs: Map<string, number> = new Map();
 
   // Engine UI & Gameplay Callbacks
   public onChatMessage?: (sender: string, text: string, kind: 'chat' | 'system' | 'death') => void;
@@ -257,7 +259,8 @@ export class SessionManager {
     this.attachTransport(transport);
     await transport.connect(code, this.peerId, {
       ...opts.connectOptions,
-      playerName: this.playerName
+      playerName: this.playerName,
+      isHost: true
     });
 
     this.isActive = true;
@@ -283,7 +286,8 @@ export class SessionManager {
     this.attachTransport(transport);
     await transport.connect(code, this.peerId, {
       ...opts.connectOptions,
-      playerName: this.playerName
+      playerName: this.playerName,
+      isHost: false
     });
 
     this.isActive = true;
@@ -291,8 +295,20 @@ export class SessionManager {
       this.joinResolve = resolve;
       this.joinReject = reject;
 
-      const timeoutMs = opts.timeoutMs ?? 7000;
+      const sendHello = () => {
+        if (!this.isActive || !this.joinReject) return;
+        this.sendPacket({
+          v: 1,
+          t: 'hello',
+          peerId: this.peerId,
+          name: this.playerName,
+          protocol: PROTOCOL_VERSION
+        });
+      };
+
+      const timeoutMs = opts.timeoutMs ?? 12000;
       this.joinTimeoutTimer = setTimeout(() => {
+        this.clearJoinTimers();
         if (this.joinReject) {
           const rej = this.joinReject;
           this.joinResolve = null;
@@ -302,14 +318,20 @@ export class SessionManager {
         }
       }, timeoutMs);
 
-      this.sendPacket({
-        v: 1,
-        t: 'hello',
-        peerId: this.peerId,
-        name: this.playerName,
-        protocol: PROTOCOL_VERSION
-      });
+      sendHello();
+      this.helloRetryTimer = setInterval(sendHello, 1100);
     });
+  }
+
+  private clearJoinTimers() {
+    if (this.joinTimeoutTimer !== null) {
+      clearTimeout(this.joinTimeoutTimer);
+      this.joinTimeoutTimer = null;
+    }
+    if (this.helloRetryTimer !== null) {
+      clearInterval(this.helloRetryTimer);
+      this.helloRetryTimer = null;
+    }
   }
 
   /**
@@ -635,7 +657,7 @@ export class SessionManager {
       case '_relay_init': {
         this.hostId = pkt.hostId;
         const shouldBeHost = pkt.hostId === this.peerId;
-        if (shouldBeHost && !this.isHost) {
+        if (shouldBeHost && !this.isHost && !this.joinReject && this.isWorldReady) {
           this.promoteToHost();
         }
         return;
@@ -662,10 +684,7 @@ export class SessionManager {
             const rej = this.joinReject;
             this.joinResolve = null;
             this.joinReject = null;
-            if (this.joinTimeoutTimer !== null) {
-              clearTimeout(this.joinTimeoutTimer);
-              this.joinTimeoutTimer = null;
-            }
+            this.clearJoinTimers();
             this.dispose();
             rej(new Error(pkt.reason || 'Kicked from room'));
             return;
@@ -794,13 +813,20 @@ export class SessionManager {
 
     let summary = this.peers.get(pkt.peerId);
     const isNew = !summary;
+    const now = Date.now();
+    const lastSent = this.lastWelcomeSentMs.get(pkt.peerId) ?? 0;
+    if (!isNew && now - lastSent < 800) {
+      return;
+    }
+    this.lastWelcomeSentMs.set(pkt.peerId, now);
+
     if (!summary) {
       summary = {
         peerId: pkt.peerId,
         name: pkt.name,
         colorIndex: this.allocateColorIndex(),
         isHost: false,
-        joinedAt: Date.now(),
+        joinedAt: now,
         pingMs: 0,
         dimension: 'overworld',
         gameMode: 'survival',
@@ -890,10 +916,7 @@ export class SessionManager {
       });
     }
 
-    if (this.joinTimeoutTimer !== null) {
-      clearTimeout(this.joinTimeoutTimer);
-      this.joinTimeoutTimer = null;
-    }
+    this.clearJoinTimers();
 
     const resolve = this.joinResolve;
     this.joinResolve = null;
@@ -916,6 +939,7 @@ export class SessionManager {
     const existing = this.peers.get(peerId);
     this.peers.delete(peerId);
     this.remotePoses.delete(peerId);
+    this.lastWelcomeSentMs.delete(peerId);
 
     if (existing) {
       this.onChatMessage?.('Server', `§e${existing.name} left the game`, 'system');
@@ -1084,10 +1108,7 @@ export class SessionManager {
 
   public dispose() {
     this.stopTimers();
-    if (this.joinTimeoutTimer !== null) {
-      clearTimeout(this.joinTimeoutTimer);
-      this.joinTimeoutTimer = null;
-    }
+    this.clearJoinTimers();
     if (this.joinReject) {
       const rej = this.joinReject;
       this.joinResolve = null;
@@ -1119,6 +1140,7 @@ export class SessionManager {
     this.queuedUntilReady.length = 0;
     this.peers.clear();
     this.remotePoses.clear();
+    this.lastWelcomeSentMs.clear();
     this.isActive = false;
     this.isHost = false;
     this.isWorldReady = false;
