@@ -44,6 +44,9 @@ export class HUD {
   public onDropItem?: () => void;
   public onToggleFullscreen?: () => void;
   public onToggleOrientation?: () => void;
+  public onToggleVoiceMic?: () => void;
+  public onToggleVoiceSpeaker?: () => void;
+  public onToggleVoiceMode?: () => void;
 
   private hudElement: HTMLElement;
   private hotbarSlots: HTMLElement[] = [];
@@ -64,11 +67,17 @@ export class HUD {
   private bossBarTitle: HTMLElement | null;
   private bossBarFill: HTMLElement | null;
   private coopHudPill: HTMLElement | null = null;
+  private voiceHudBar: HTMLElement | null = null;
+  private voiceMicBtn: HTMLButtonElement | null = null;
+  private voiceSpeakerBtn: HTMLButtonElement | null = null;
+  private voiceModeBtn: HTMLButtonElement | null = null;
+  private voiceSpeakingBadge: HTMLElement | null = null;
   private tabPlayerListEl: HTMLElement | null = null;
   private tabRoomTitleEl: HTMLElement | null = null;
   private tabRoomTransportEl: HTMLElement | null = null;
   private tabPlayerRowsEl: HTMLElement | null = null;
   private lastCoopPillText: string = '';
+  private lastVoiceSig: string = '';
   private touchFullscreenBtn: HTMLElement | null = null;
   private touchRotateBtn: HTMLElement | null = null;
 
@@ -109,6 +118,11 @@ export class HUD {
     this.bossBarTitle = document.getElementById('boss-bar-title');
     this.bossBarFill = document.getElementById('boss-bar-fill');
     this.coopHudPill = document.getElementById('coop-hud-pill');
+    this.voiceHudBar = document.getElementById('voice-hud-bar');
+    this.voiceMicBtn = document.getElementById('voice-mic-btn') as HTMLButtonElement | null;
+    this.voiceSpeakerBtn = document.getElementById('voice-speaker-btn') as HTMLButtonElement | null;
+    this.voiceModeBtn = document.getElementById('voice-mode-btn') as HTMLButtonElement | null;
+    this.voiceSpeakingBadge = document.getElementById('voice-speaking-badge');
     this.tabPlayerListEl = document.getElementById('tab-player-list');
     this.tabRoomTitleEl = document.getElementById('tab-room-title');
     this.tabRoomTransportEl = document.getElementById('tab-room-transport');
@@ -116,7 +130,23 @@ export class HUD {
 
     this.initHotbar();
     this.initTouchQuickButtons();
+    this.initVoiceButtons();
     this.inventory.onChange = () => this.updateHotbar();
+  }
+
+  private initVoiceButtons() {
+    const bindBtn = (btn: HTMLButtonElement | null, cb: () => void) => {
+      if (!btn) return;
+      btn.addEventListener('pointerdown', (e) => e.stopPropagation());
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        this.player.sounds.playClick();
+        cb();
+      });
+    };
+    bindBtn(this.voiceMicBtn, () => this.onToggleVoiceMic?.());
+    bindBtn(this.voiceSpeakerBtn, () => this.onToggleVoiceSpeaker?.());
+    bindBtn(this.voiceModeBtn, () => this.onToggleVoiceMode?.());
   }
 
   public show() {
@@ -536,6 +566,62 @@ export class HUD {
     }
   }
 
+  public updateVoiceStatus(info: {
+    active: boolean;
+    micActive?: boolean;
+    deafened?: boolean;
+    speaking?: boolean;
+    mode?: 'squad' | 'proximity';
+    speakingNames?: string[];
+  } | null) {
+    if (!this.voiceHudBar && typeof document !== 'undefined') {
+      this.voiceHudBar = document.getElementById('voice-hud-bar');
+      this.voiceMicBtn = document.getElementById('voice-mic-btn') as HTMLButtonElement | null;
+      this.voiceSpeakerBtn = document.getElementById('voice-speaker-btn') as HTMLButtonElement | null;
+      this.voiceModeBtn = document.getElementById('voice-mode-btn') as HTMLButtonElement | null;
+      this.voiceSpeakingBadge = document.getElementById('voice-speaking-badge');
+    }
+    if (!this.voiceHudBar) return;
+    if (!info || !info.active) {
+      if (this.lastVoiceSig !== 'hidden') {
+        this.lastVoiceSig = 'hidden';
+        this.voiceHudBar.classList.add('hidden');
+      }
+      return;
+    }
+
+    const speakersText = info.speakingNames && info.speakingNames.length > 0
+      ? `LIVE: ${info.speakingNames.slice(0, 2).join(', ')}${info.speakingNames.length > 2 ? '…' : ''}`
+      : '';
+    const sig = `${info.micActive ? 1 : 0}:${info.deafened ? 1 : 0}:${info.speaking ? 1 : 0}:${info.mode || 'squad'}:${speakersText}`;
+    if (sig === this.lastVoiceSig) return;
+    this.lastVoiceSig = sig;
+
+    this.voiceHudBar.classList.remove('hidden');
+    if (this.voiceMicBtn) {
+      this.voiceMicBtn.textContent = info.micActive ? 'Mic: LIVE (V)' : 'Mic: OFF (V)';
+      this.voiceMicBtn.classList.toggle('active', Boolean(info.micActive));
+      this.voiceMicBtn.classList.toggle('speaking', Boolean(info.micActive && info.speaking));
+    }
+    if (this.voiceSpeakerBtn) {
+      this.voiceSpeakerBtn.textContent = info.deafened ? 'Spk: MUTED (M)' : 'Spk: ON (M)';
+      this.voiceSpeakerBtn.classList.toggle('active', !info.deafened);
+      this.voiceSpeakerBtn.classList.toggle('muted', Boolean(info.deafened));
+    }
+    if (this.voiceModeBtn) {
+      this.voiceModeBtn.textContent = info.mode === 'proximity' ? '3D PROX (B)' : 'ALL (B)';
+      this.voiceModeBtn.classList.toggle('active', info.mode !== 'proximity');
+    }
+    if (this.voiceSpeakingBadge) {
+      if (speakersText) {
+        this.voiceSpeakingBadge.textContent = speakersText;
+        this.voiceSpeakingBadge.classList.remove('hidden');
+      } else {
+        this.voiceSpeakingBadge.classList.add('hidden');
+      }
+    }
+  }
+
   public setTabListVisible(
     visible: boolean,
     data?: {
@@ -552,6 +638,8 @@ export class HUD {
       isHost: boolean;
       localPeerId: string;
       paletteColors: readonly string[];
+      voiceStates?: Record<string, { micActive: boolean; speaking: boolean; muted: boolean }>;
+      onTogglePeerMute?: (peerId: string) => void;
       onKick?: (peerId: string) => void;
     }
   ) {
@@ -605,6 +693,19 @@ export class HUD {
           left.appendChild(badge);
         }
 
+        const vState = data.voiceStates?.[peer.peerId];
+        if (vState?.speaking) {
+          const spkTag = document.createElement('span');
+          spkTag.className = 'tab-voice-tag';
+          spkTag.textContent = 'LIVE';
+          left.appendChild(spkTag);
+        } else if (vState?.micActive) {
+          const micTag = document.createElement('span');
+          micTag.className = 'tab-voice-tag';
+          micTag.textContent = 'MIC';
+          left.appendChild(micTag);
+        }
+
         const right = document.createElement('div');
         right.className = 'tab-player-right';
 
@@ -615,6 +716,18 @@ export class HUD {
 
         right.appendChild(dimSpan);
         right.appendChild(pingSpan);
+
+        if (peer.peerId !== data.localPeerId && data.onTogglePeerMute) {
+          const muteBtn = document.createElement('button');
+          muteBtn.type = 'button';
+          muteBtn.className = `tab-voice-btn${vState?.muted ? ' muted' : ''}`;
+          muteBtn.textContent = vState?.muted ? 'Unmute' : 'Mute';
+          muteBtn.addEventListener('click', (e) => {
+            e.stopPropagation();
+            data.onTogglePeerMute?.(peer.peerId);
+          });
+          right.appendChild(muteBtn);
+        }
 
         if (data.isHost && peer.peerId !== data.localPeerId && data.onKick) {
           const kickBtn = document.createElement('button');

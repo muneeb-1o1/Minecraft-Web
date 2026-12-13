@@ -30,6 +30,8 @@ interface RemoteAvatar {
   hurtTimer: number;
   lastArmorKey: string;
   lastHeldId: number;
+  voiceSpeaking: boolean;
+  voiceMicActive: boolean;
 }
 
 export class RemotePlayerManager {
@@ -102,7 +104,9 @@ export class RemotePlayerManager {
         swingPhase: 0,
         hurtTimer: 0,
         lastArmorKey: '',
-        lastHeldId: -999
+        lastHeldId: -999,
+        voiceSpeaking: false,
+        voiceMicActive: false
       };
       this.avatars.set(pose.peerId, avatar);
     } else {
@@ -124,10 +128,25 @@ export class RemotePlayerManager {
         avatar.colorIndex = colorIdx;
         const color = PLAYER_ACCENT_COLORS[colorIdx % PLAYER_ACCENT_COLORS.length] || '#38bdf8';
         avatar.model.setShirtColor(color);
-        this.rebuildAvatarNametag(avatar, displayName, color);
+        this.rebuildAvatarNametag(avatar, displayName, color, avatar.voiceSpeaking);
       }
 
       avatar.targetPose = { ...pose };
+    }
+  }
+
+  public setPeerVoiceState(peerId: string, state: { micActive: boolean; speaking: boolean }) {
+    const avatar = this.avatars.get(peerId);
+    if (!avatar) return;
+    if (avatar.voiceSpeaking === state.speaking && avatar.voiceMicActive === state.micActive) {
+      return;
+    }
+    const prevSpeaking = avatar.voiceSpeaking;
+    avatar.voiceMicActive = state.micActive;
+    avatar.voiceSpeaking = state.speaking;
+    if (prevSpeaking !== state.speaking) {
+      const color = PLAYER_ACCENT_COLORS[avatar.colorIndex % PLAYER_ACCENT_COLORS.length] || '#38bdf8';
+      this.rebuildAvatarNametag(avatar, avatar.name, color, avatar.voiceSpeaking);
     }
   }
 
@@ -251,14 +270,14 @@ export class RemotePlayerManager {
     return best;
   }
 
-  private rebuildAvatarNametag(avatar: RemoteAvatar, name: string, accentHex: string) {
+  private rebuildAvatarNametag(avatar: RemoteAvatar, name: string, accentHex: string, speaking: boolean = false) {
     if (avatar.nametag) {
       avatar.model.group.remove(avatar.nametag);
     }
     avatar.nametagMat?.dispose();
     avatar.nametagTexture?.dispose();
 
-    const tag = this.createNametagSprite(name, accentHex);
+    const tag = this.createNametagSprite(name, accentHex, speaking);
     if (tag) {
       tag.sprite.position.set(0, 2.18, 0);
       avatar.model.group.add(tag.sprite);
@@ -274,7 +293,8 @@ export class RemotePlayerManager {
 
   private createNametagSprite(
     name: string,
-    accentHex: string
+    accentHex: string,
+    speaking: boolean = false
   ): { sprite: THREE.Sprite; texture: THREE.CanvasTexture; material: THREE.SpriteMaterial } | null {
     if (typeof document === 'undefined') return null;
     const canvas = document.createElement('canvas');
@@ -284,21 +304,27 @@ export class RemotePlayerManager {
     if (!ctx) return null;
 
     ctx.clearRect(0, 0, canvas.width, canvas.height);
+    const label = speaking ? `◉ ${name}` : name;
     ctx.font = 'bold 24px "Courier New", monospace';
-    const measured = Math.min(232, Math.max(72, Math.ceil(ctx.measureText(name).width) + 28));
+    const measured = Math.min(242, Math.max(72, Math.ceil(ctx.measureText(label).width) + 28));
     const boxX = (canvas.width - measured) * 0.5;
 
-    ctx.fillStyle = 'rgba(10, 14, 22, 0.68)';
+    ctx.fillStyle = speaking ? 'rgba(10, 46, 26, 0.84)' : 'rgba(10, 14, 22, 0.68)';
     ctx.fillRect(boxX, 6, measured, 34);
-    ctx.fillStyle = accentHex;
+    ctx.fillStyle = speaking ? '#4ade80' : accentHex;
     ctx.fillRect(boxX, 6, 5, 34);
+    if (speaking) {
+      ctx.strokeStyle = '#4ade80';
+      ctx.lineWidth = 2;
+      ctx.strokeRect(boxX + 1, 7, measured - 2, 32);
+    }
 
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     ctx.fillStyle = 'rgba(0, 0, 0, 0.85)';
-    ctx.fillText(name, canvas.width * 0.5 + 2, 24 + 1);
-    ctx.fillStyle = '#ffffff';
-    ctx.fillText(name, canvas.width * 0.5, 23);
+    ctx.fillText(label, canvas.width * 0.5 + 2, 24 + 1);
+    ctx.fillStyle = speaking ? '#dcfce7' : '#ffffff';
+    ctx.fillText(label, canvas.width * 0.5, 23);
 
     const texture = new THREE.CanvasTexture(canvas);
     texture.minFilter = THREE.LinearFilter;

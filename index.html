@@ -29,8 +29,14 @@
     </div>
     <!-- Live Corner FPS Pill -->
     <div id="fps-pill" class="fps-pill">60 FPS</div>
-    <!-- Live Co-op Room Pill -->
+    <!-- Live Co-op Room Pill & Live Squad Voice Bar -->
     <div id="coop-hud-pill" class="coop-hud-pill hidden"></div>
+    <div id="voice-hud-bar" class="voice-hud-bar hidden">
+      <button type="button" id="voice-mic-btn" class="voice-pill-btn" title="Toggle Live Mic (V)">Mic: OFF (V)</button>
+      <button type="button" id="voice-speaker-btn" class="voice-pill-btn active" title="Toggle Speaker (M)">Spk: ON (M)</button>
+      <button type="button" id="voice-mode-btn" class="voice-pill-btn" title="Switch Team All / 3D Proximity (B)">ALL</button>
+      <span id="voice-speaking-badge" class="voice-speaking-badge hidden"></span>
+    </div>
 
     <!-- Crosshair -->
     <div id="crosshair"></div>
@@ -518,6 +524,11 @@
           <button type="button" class="mc-btn" id="pause-rotate-btn">Rotate View</button>
         </div>
         <div id="pause-coop-badge" class="pause-coop-badge hidden"></div>
+        <div id="pause-voice-row" class="pause-utility-row hidden">
+          <button type="button" class="mc-btn" id="pause-voice-mic-btn">Mic: OFF</button>
+          <button type="button" class="mc-btn" id="pause-voice-speaker-btn">Speaker: ON</button>
+          <button type="button" class="mc-btn" id="pause-voice-mode-btn">Voice: ALL</button>
+        </div>
         <div class="pause-utility-row">
           <button type="button" class="mc-btn title-btn-coop" id="pause-host-coop-btn">Host Co-op Room</button>
           <button type="button" class="mc-btn hidden" id="pause-copy-invite-btn">Copy Co-op Invite</button>
@@ -608,6 +619,7 @@
         <div class="control-item"><span>W A S D / Space / Shift</span><span>Move / Jump / Sneak</span></div>
         <div class="control-item"><span>Left / Right Click</span><span>Mine (Hold) / Place or Use</span></div>
         <div class="control-item"><span>1 - 9 / Q / F</span><span>Hotbar / Drop / Fly (Creative)</span></div>
+        <div class="control-item"><span>V / M / B (Co-op)</span><span>Live Mic / Speaker / All vs 3D Voice</span></div>
         <div class="control-item"><span>Touch Swipe / Pinch</span><span>Look / Zoom Camera</span></div>
         <div class="control-item"><span>Touch Tap / Hold / 3-Finger</span><span>Use / Mine / Pause</span></div>
       </div>

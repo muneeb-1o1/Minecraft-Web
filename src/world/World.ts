@@ -1929,6 +1929,13 @@ export class World {
     const normalized = normalizeGraphicsPreset(preset);
     const cfg = GRAPHICS_PRESET_CONFIGS[normalized];
 
+    const prevTerrainHasNormal = Boolean(this.terrainMaterial.normalMap);
+    const prevTerrainHasRoughness = Boolean(this.terrainMaterial.roughnessMap);
+    const prevTerrainHasMetalness = Boolean(this.terrainMaterial.metalnessMap);
+    const prevCutoutHasNormal = Boolean(this.cutoutMaterial.normalMap);
+    const prevCutoutHasRoughness = Boolean(this.cutoutMaterial.roughnessMap);
+    const prevCutoutHasMetalness = Boolean(this.cutoutMaterial.metalnessMap);
+
     if (normalized === 'cinematic' || normalized === 'ultra') {
       const isCin = normalized === 'cinematic';
       this.terrainMaterial.normalMap = this.atlas.normalTexture;
@@ -2031,9 +2038,20 @@ export class World {
     this.lodManager.uniforms.uWaterShallowColor.value.setHex(vCfg.waterShallowHex);
     this.lodManager.uniforms.uWaterDeepColor.value.setHex(vCfg.waterDeepHex);
 
-    this.waterMaterial.needsUpdate = true;
-    this.terrainMaterial.needsUpdate = true;
-    this.cutoutMaterial.needsUpdate = true;
+    if (
+      prevTerrainHasNormal !== Boolean(this.terrainMaterial.normalMap) ||
+      prevTerrainHasRoughness !== Boolean(this.terrainMaterial.roughnessMap) ||
+      prevTerrainHasMetalness !== Boolean(this.terrainMaterial.metalnessMap)
+    ) {
+      this.terrainMaterial.needsUpdate = true;
+    }
+    if (
+      prevCutoutHasNormal !== Boolean(this.cutoutMaterial.normalMap) ||
+      prevCutoutHasRoughness !== Boolean(this.cutoutMaterial.roughnessMap) ||
+      prevCutoutHasMetalness !== Boolean(this.cutoutMaterial.metalnessMap)
+    ) {
+      this.cutoutMaterial.needsUpdate = true;
+    }
   }
 
   public updateOpaqueSnapshot(snap: OpaqueSnapshotInfo) {
@@ -2357,7 +2375,6 @@ export class World {
       this.waterMaterial.roughness = 0.65;
       this.waterMaterial.metalness = 0.0;
     }
-    this.waterMaterial.needsUpdate = true;
   }
 
   public updateShaders(
@@ -2472,21 +2489,29 @@ export class World {
     return found;
   }
 
-  public getOrCreateChunk(cx: number, cz: number): Chunk {
+  private getOrCreateRawChunk(cx: number, cz: number): { chunk: Chunk; created: boolean } {
     const key = this.getChunkKey(cx, cz);
     let chunk = this.chunks.get(key);
+    let created = false;
     if (!chunk) {
       const biomes = new Uint8Array(CHUNK_COLUMN_AREA);
       const data = this.generator.generateChunkData(cx, cz, biomes);
       chunk = new Chunk(cx, cz, data, biomes);
       this.applyChunkDeltasToChunk(this.currentDimension, chunk);
-      chunk.computeLighting(this.gatherNeighborLightData(cx, cz), this.hasSkyLight());
       this.chunks.set(key, chunk);
       this.lastChunkCX = cx;
       this.lastChunkCZ = cz;
       this.lastChunkDim = this.currentDimension;
       this.lastChunkRef = chunk;
+      created = true;
+    }
+    return { chunk, created };
+  }
 
+  public getOrCreateChunk(cx: number, cz: number): Chunk {
+    const { chunk, created } = this.getOrCreateRawChunk(cx, cz);
+    if (created) {
+      chunk.computeLighting(this.gatherNeighborLightData(cx, cz), this.hasSkyLight());
       const neighbors = [
         this.getChunk(cx - 1, cz),
         this.getChunk(cx + 1, cz),
@@ -2801,18 +2826,56 @@ export class World {
     return applied;
   }
 
-  public generateImmediateSpawnArea(centerCX: number = 0, centerCZ: number = 0) {
+  public generateImmediateSpawnArea(
+    centerCX: number = 0,
+    centerCZ: number = 0,
+    opts?: { centerOnly?: boolean }
+  ) {
+    if (opts?.centerOnly && this.workers.length > 0) {
+      const coords: [number, number][] = [
+        [centerCX, centerCZ],
+        [centerCX - 1, centerCZ],
+        [centerCX + 1, centerCZ],
+        [centerCX, centerCZ - 1],
+        [centerCX, centerCZ + 1]
+      ];
+      for (const [cx, cz] of coords) {
+        const { chunk, created } = this.getOrCreateRawChunk(cx, cz);
+        if (created) {
+          chunk.isLightDirty = true;
+          chunk.markAllSectionsDirty();
+        }
+      }
+      const centerChunk = this.getChunk(centerCX, centerCZ);
+      if (
+        centerChunk &&
+        (!centerChunk.hasMountedMesh() || centerChunk.isLightDirty || centerChunk.dirtySectionsMask !== 0)
+      ) {
+        this.rebuildChunkMesh(centerChunk);
+      }
+      for (let i = 1; i < coords.length; i++) {
+        const [cx, cz] = coords[i];
+        const neighbor = this.getChunk(cx, cz);
+        if (neighbor && (!neighbor.hasMountedMesh() || neighbor.isLightDirty || neighbor.dirtySectionsMask !== 0)) {
+          this.enqueuePriorityMesh(neighbor);
+        }
+      }
+      return;
+    }
+
     for (let dx = -1; dx <= 1; dx++) {
       for (let dz = -1; dz <= 1; dz++) {
-        this.getOrCreateChunk(centerCX + dx, centerCZ + dz);
+        const { chunk, created } = this.getOrCreateRawChunk(centerCX + dx, centerCZ + dz);
+        if (created) {
+          chunk.isLightDirty = true;
+          chunk.markAllSectionsDirty();
+        }
       }
     }
     for (let dx = -1; dx <= 1; dx++) {
       for (let dz = -1; dz <= 1; dz++) {
         const chunk = this.getChunk(centerCX + dx, centerCZ + dz);
-        if (chunk) {
-          chunk.isLightDirty = true;
-          chunk.markAllSectionsDirty();
+        if (chunk && (!chunk.hasMountedMesh() || chunk.isLightDirty || chunk.dirtySectionsMask !== 0)) {
           this.rebuildChunkMesh(chunk);
         }
       }

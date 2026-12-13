@@ -54,6 +54,7 @@ export class DayNightCycle {
   public cloudSteps: number = 6;
   public realisticSkyClouds: boolean = true;
   public cloudBaseY: number = 104;
+  private cloudsMeshDirty: boolean = true;
   private cloudOffset: THREE.Vector2 = new THREE.Vector2(0, 0);
   private cloudMaterials: THREE.Material[] = [];
   private cloudShaderUniforms = {
@@ -240,10 +241,15 @@ export class DayNightCycle {
     this.stars.visible = !this.skyDome;
     this.celestialGroup.add(this.stars);
 
-    // 5. Multi-layered Lit 3D Cloud system at y = 104
+    // 5. Multi-layered Lit 3D Cloud system at y = 104 (built lazily when voxel clouds are active)
     this.cloudsGroup = new THREE.Group();
     this.scene.add(this.cloudsGroup);
-    this.buildClouds();
+    if (!this.realisticSkyClouds) {
+      this.buildClouds();
+    } else {
+      this.cloudsGroup.visible = false;
+      this.cloudsMeshDirty = true;
+    }
 
     // Initialize orbital vectors cleanly at construction time
     this.computeSunDirection(this.time, this.sunDir);
@@ -387,18 +393,29 @@ export class DayNightCycle {
   }
 
   public setShadowResolution(res: number) {
+    if (
+      this.shadowResolution === res &&
+      (res <= 0
+        ? !this.sunLight.shadow.autoUpdate
+        : this.sunLight.castShadow && this.sunLight.shadow.mapSize.width === res && this.sunLight.shadow.mapSize.height === res)
+    ) {
+      return;
+    }
     this.shadowResolution = res;
     if (res <= 0) {
       this.sunLight.shadow.autoUpdate = false;
     } else {
       this.sunLight.castShadow = true;
       this.sunLight.shadow.autoUpdate = true;
-      this.sunLight.shadow.mapSize.width = res;
-      this.sunLight.shadow.mapSize.height = res;
-      if (this.sunLight.shadow.map) {
+      if (
+        this.sunLight.shadow.map &&
+        (this.sunLight.shadow.map.width !== res || this.sunLight.shadow.map.height !== res)
+      ) {
         this.sunLight.shadow.map.dispose();
         this.sunLight.shadow.map = null as unknown as THREE.WebGLRenderTarget;
       }
+      this.sunLight.shadow.mapSize.width = res;
+      this.sunLight.shadow.mapSize.height = res;
       this.setupShadowCamera();
     }
   }
@@ -734,8 +751,12 @@ export class DayNightCycle {
   }
 
   public setCloudQuality(quality: CloudQuality) {
+    if (this.cloudQuality === quality) return;
     this.cloudQuality = quality;
-    this.buildClouds();
+    this.cloudsMeshDirty = true;
+    if (!this.realisticSkyClouds) {
+      this.buildClouds();
+    }
   }
 
   public setCloudSteps(steps: number) {
@@ -743,7 +764,11 @@ export class DayNightCycle {
   }
 
   public setRealisticClouds(enabled: boolean) {
+    if (this.realisticSkyClouds === enabled) return;
     this.realisticSkyClouds = enabled;
+    if (!enabled && this.cloudsMeshDirty) {
+      this.buildClouds();
+    }
   }
 
   private createCloudMaterial(opacity: number, isFlat: boolean, map?: THREE.Texture): THREE.ShaderMaterial {
@@ -850,6 +875,7 @@ export class DayNightCycle {
   }
 
   private buildClouds() {
+    this.cloudsMeshDirty = false;
     if (this.volumetricCloudMesh) {
       this.cloudsGroup.remove(this.volumetricCloudMesh);
       this.volumetricCloudMesh.geometry.dispose();
@@ -1100,7 +1126,11 @@ export class DayNightCycle {
       this.cloudOffset.x += dt * 0.9;
       this.cloudOffset.y += dt * 0.35;
     }
-    this.cloudsGroup.visible = cloudsActive && !this.realisticSkyClouds;
+    const showVoxelClouds = cloudsActive && !this.realisticSkyClouds;
+    if (showVoxelClouds && this.cloudsMeshDirty) {
+      this.buildClouds();
+    }
+    this.cloudsGroup.visible = showVoxelClouds;
     if (this.cloudsGroup.visible) {
       const cloudHalfPeriod = 320;
       const cx = (((playerPos.x + this.cloudOffset.x) % cloudHalfPeriod) + cloudHalfPeriod) % cloudHalfPeriod;

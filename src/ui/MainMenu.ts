@@ -126,7 +126,7 @@ export class MainMenu {
       if (this.loadingBarFill) this.loadingBarFill.style.width = '0%';
     };
     if (typeof window !== 'undefined' && typeof setTimeout === 'function') {
-      window.setTimeout(finishHide, 340);
+      window.setTimeout(finishHide, 120);
     } else {
       finishHide();
     }

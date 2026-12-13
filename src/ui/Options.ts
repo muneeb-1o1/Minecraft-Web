@@ -309,12 +309,15 @@ export class OptionsManager {
     this.world.renderDistance = cfg.renderDistance;
     this.exposurePercent = Math.round(cfg.exposure * 100);
 
-    this.dayNight.setCloudQuality(cfg.cloudQuality);
-    this.dayNight.setRealisticClouds?.(vCfg.realisticClouds && normalized !== 'potato' && normalized !== 'low');
-    this.dayNight.setShadowResolution(cfg.shadowResolution);
     this.world.setSmoothLighting?.(cfg.smoothLighting);
-    this.world.setWaterShimmer?.(cfg.waterShimmer);
-    this.gameCallbacks?.setGraphicsPreset(normalized);
+    if (this.gameCallbacks?.setGraphicsPreset) {
+      this.gameCallbacks.setGraphicsPreset(normalized);
+    } else {
+      this.dayNight.setCloudQuality(cfg.cloudQuality);
+      this.dayNight.setRealisticClouds?.(vCfg.realisticClouds && normalized !== 'potato' && normalized !== 'low');
+      this.dayNight.setShadowResolution(cfg.shadowResolution);
+      this.world.setWaterShimmer?.(cfg.waterShimmer);
+    }
   }
 
   private applyVariant(variant: GraphicsVariant | string) {

@@ -13,7 +13,8 @@ import {
   PROTOCOL_VERSION,
   sanitizeChatText,
   sanitizePlayerName,
-  SerializedMobSnapshotEntry
+  SerializedMobSnapshotEntry,
+  VoiceNetPacket
 } from './Protocol';
 import {
   AutoRoomTransport,
@@ -195,6 +196,7 @@ export class SessionManager {
   public onStatusChanged?: (status: TransportStatus, detail?: string) => void;
   public onBecameHost?: () => void;
   public onWorldSnapshotApplied?: (snapshot: Extract<NetPacket, { t: 'world_snapshot' }>) => void;
+  public onVoicePacket?: (pkt: VoiceNetPacket) => void;
 
   constructor(peerId?: string) {
     this.peerId = peerId || createPeerId();
@@ -773,6 +775,15 @@ export class SessionManager {
         this.onChatMessage?.(pkt.sender, pkt.text, pkt.kind || 'chat');
         return;
       }
+      case 'voice_offer':
+      case 'voice_answer':
+      case 'voice_ice':
+      case 'voice_state': {
+        if (pkt.peerId !== this.peerId) {
+          this.onVoicePacket?.(pkt);
+        }
+        return;
+      }
       default: {
         if (!this.isWorldReady) {
           if (this.queuedUntilReady.length < 2048) {
@@ -783,6 +794,11 @@ export class SessionManager {
         this.processWorldPacket(pkt);
       }
     }
+  }
+
+  public sendVoicePacket(pkt: VoiceNetPacket): void {
+    if (!this.isActive) return;
+    this.sendPacket(pkt);
   }
 
   private handleHello(pkt: Extract<NetPacket, { t: 'hello' }>) {
