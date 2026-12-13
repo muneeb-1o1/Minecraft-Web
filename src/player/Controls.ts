@@ -36,6 +36,9 @@ export class Controls {
   public onOpenChat?: (withSlash?: boolean) => void;
   public onTabList?: (visible: boolean) => void;
   public onDropItem?: () => void;
+  public onToggleVoiceMic?: () => void;
+  public onToggleVoiceSpeaker?: () => void;
+  public onToggleVoiceMode?: () => void;
   public onPointerLock?: () => void;
   public onPointerUnlock?: () => void;
   public canLockPointer?: () => boolean;
@@ -280,6 +283,12 @@ export class Controls {
           e.preventDefault();
           this.onOpenChat?.(e.code === 'Slash');
         }
+      } else if (e.code === 'KeyV') {
+        if (!e.repeat) this.onToggleVoiceMic?.();
+      } else if (e.code === 'KeyM') {
+        if (!e.repeat) this.onToggleVoiceSpeaker?.();
+      } else if (e.code === 'KeyB') {
+        if (!e.repeat) this.onToggleVoiceMode?.();
       } else if (e.code === 'Tab') {
         if (this.isLocked) {
           e.preventDefault();

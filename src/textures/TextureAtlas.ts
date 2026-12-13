@@ -200,7 +200,6 @@ export class TextureAtlas {
     ]) {
       if (tex && tex.anisotropy !== level) {
         tex.anisotropy = level;
-        tex.needsUpdate = true;
       }
     }
   }

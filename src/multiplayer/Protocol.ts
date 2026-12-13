@@ -281,7 +281,42 @@ export type NetPacket =
       targetPeerId: string;
       reason: string;
       _to?: string;
+    }
+  | {
+      v: 1;
+      t: 'voice_offer';
+      peerId: string;
+      sdp: { type: RTCSdpType; sdp: string };
+      _to?: string;
+    }
+  | {
+      v: 1;
+      t: 'voice_answer';
+      peerId: string;
+      sdp: { type: RTCSdpType; sdp: string };
+      _to?: string;
+    }
+  | {
+      v: 1;
+      t: 'voice_ice';
+      peerId: string;
+      candidate: { candidate: string; sdpMid?: string | null; sdpMLineIndex?: number | null };
+      _to?: string;
+    }
+  | {
+      v: 1;
+      t: 'voice_state';
+      peerId: string;
+      micActive: boolean;
+      deafened: boolean;
+      speaking: boolean;
+      _to?: string;
     };
+
+export type VoiceNetPacket = Extract<
+  NetPacket,
+  { t: 'voice_offer' | 'voice_answer' | 'voice_ice' | 'voice_state' }
+>;
 
 export function generateRoomCode(): string {
   let code = '';
@@ -835,6 +870,54 @@ export function parseNetPacket(raw: unknown): NetPacket | null {
         t: 'kick',
         targetPeerId: obj.targetPeerId.slice(0, 48),
         reason: typeof obj.reason === 'string' ? obj.reason.slice(0, 120) : 'Kicked from room',
+        _to: typeof obj._to === 'string' ? obj._to.slice(0, 48) : undefined
+      };
+    case 'voice_offer':
+    case 'voice_answer': {
+      if (
+        typeof obj.peerId !== 'string' ||
+        !obj.sdp ||
+        typeof obj.sdp.sdp !== 'string' ||
+        (obj.sdp.type !== 'offer' && obj.sdp.type !== 'answer' && obj.sdp.type !== 'pranswer' && obj.sdp.type !== 'rollback')
+      ) {
+        return null;
+      }
+      return {
+        v: 1,
+        t: obj.t,
+        peerId: obj.peerId.slice(0, 48),
+        sdp: {
+          type: obj.sdp.type,
+          sdp: obj.sdp.sdp.slice(0, 16384)
+        },
+        _to: typeof obj._to === 'string' ? obj._to.slice(0, 48) : undefined
+      };
+    }
+    case 'voice_ice': {
+      if (typeof obj.peerId !== 'string' || !obj.candidate || typeof obj.candidate.candidate !== 'string') {
+        return null;
+      }
+      return {
+        v: 1,
+        t: 'voice_ice',
+        peerId: obj.peerId.slice(0, 48),
+        candidate: {
+          candidate: obj.candidate.candidate.slice(0, 1024),
+          sdpMid: typeof obj.candidate.sdpMid === 'string' ? obj.candidate.sdpMid.slice(0, 64) : null,
+          sdpMLineIndex: isFiniteNum(obj.candidate.sdpMLineIndex) ? Math.max(0, Math.trunc(obj.candidate.sdpMLineIndex)) : null
+        },
+        _to: typeof obj._to === 'string' ? obj._to.slice(0, 48) : undefined
+      };
+    }
+    case 'voice_state':
+      if (typeof obj.peerId !== 'string') return null;
+      return {
+        v: 1,
+        t: 'voice_state',
+        peerId: obj.peerId.slice(0, 48),
+        micActive: Boolean(obj.micActive),
+        deafened: Boolean(obj.deafened),
+        speaking: Boolean(obj.speaking),
         _to: typeof obj._to === 'string' ? obj._to.slice(0, 48) : undefined
       };
     default:

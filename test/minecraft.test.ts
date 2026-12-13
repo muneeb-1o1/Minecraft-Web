@@ -85,6 +85,8 @@ import { PlayerModel } from '../src/player/PlayerModel.ts';
 import { Chat } from '../src/gameplay/Chat.ts';
 import { HUD } from '../src/ui/HUD.ts';
 import { PauseMenu } from '../src/ui/PauseMenu.ts';
+import { Controls } from '../src/player/Controls.ts';
+import { VoiceManager } from '../src/multiplayer/VoiceManager.ts';
 import { attachWsRoomRelay } from '../scripts/wsRoomRelay.ts';
 
 // 1. Noise Generator Tests
@@ -5796,6 +5798,382 @@ test('Internet Multiplayer, Crisp Sky & High+ Shimmer Optimization: MQTT wire fo
     assert.ok(casStrength > 0.2 && casStrength <= 0.32, `Ultra CAS sharpenStrength should be tuned cleanly, got ${casStrength}`);
   } finally {
     rtx.dispose();
+  }
+});
+
+// 141. Native Live Voice Chat (Squad & 3D Proximity), Fast Spawn Reuse, & Hitch-Free Preset Switching
+test('Live Voice Chat & Preset Performance: validates voice packets, WebRTC squad/proximity controls, single-pass spawn, and zero-recompilation preset switches', async () => {
+  // 1. VoiceNetPacket validation & rejection
+  const validOffer = parseNetPacket(
+    JSON.stringify({ v: 1, t: 'voice_offer', peerId: 'p_host', _to: 'p_guest', sdp: { type: 'offer', sdp: 'v=0' } })
+  );
+  assert.equal(validOffer?.t, 'voice_offer');
+  const validState = parseNetPacket(
+    JSON.stringify({ v: 1, t: 'voice_state', peerId: 'p_guest', micActive: true, deafened: false, speaking: true })
+  );
+  assert.equal(validState?.t, 'voice_state');
+  const badOffer = parseNetPacket(
+    JSON.stringify({ v: 1, t: 'voice_offer', peerId: 'p_host', _to: 'p_guest' })
+  );
+  assert.equal(badOffer, null, 'Malformed voice_offer without sdp must be rejected cleanly');
+  const badState = parseNetPacket(
+    JSON.stringify({ v: 1, t: 'voice_state', micActive: true, deafened: false, speaking: false })
+  );
+  assert.equal(badState, null, 'Malformed voice_state without peerId must be rejected cleanly');
+
+  // 2. SessionManager direct voice packet routing
+  const hub = new MemoryRelayHub();
+  const hostSession = new SessionManager('p_leader');
+  const guestSession = new SessionManager('p_mate');
+  const hostReceivedVoice: any[] = [];
+  const guestReceivedVoice: any[] = [];
+  hostSession.onVoicePacket = (pkt) => hostReceivedVoice.push(pkt);
+  guestSession.onVoicePacket = (pkt) => guestReceivedVoice.push(pkt);
+
+  const voiceTestWorld = new World(new THREE.Scene(), new TextureAtlas(), 2026, 'flat');
+  const stubAdapter: WorldSyncAdapter = {
+    world: voiceTestWorld,
+    getTime: () => 6000,
+    getDayCount: () => 0,
+    setTime: () => {},
+    getWeather: () => 'clear',
+    setWeather: () => {},
+    getSpawnPoint: () => [0, 8, 0],
+    exportChests: () => [],
+    importChests: () => {},
+    applyChestSync: () => {},
+    exportFurnaces: () => [],
+    importFurnaces: () => {},
+    applyFurnaceSync: () => {},
+    exportBrewing: () => [],
+    importBrewing: () => {},
+    applyBrewingSync: () => {},
+    exportLevers: () => [],
+    importLevers: () => {},
+    applyLeverSync: () => {}
+  };
+
+  await hostSession.startHost({
+    roomCode: 'V7M9P2',
+    playerName: 'Leader',
+    seed: 2026,
+    worldType: 'flat',
+    worldName: 'Voice Squad',
+    pvp: true,
+    adapter: stubAdapter,
+    transport: hub.createTransport()
+  });
+  await guestSession.joinRoom({
+    roomCode: hostSession.roomCode,
+    playerName: 'Mate',
+    transport: hub.createTransport()
+  });
+
+  guestSession.sendVoicePacket({
+    v: 1,
+    t: 'voice_state',
+    peerId: guestSession.peerId,
+    micActive: true,
+    deafened: false,
+    speaking: true
+  });
+  hostSession.sendVoicePacket({
+    v: 1,
+    t: 'voice_ice',
+    peerId: hostSession.peerId,
+    _to: guestSession.peerId,
+    candidate: { candidate: 'candidate:1 1 udp 2122260223 127.0.0.1 9999 typ host' }
+  });
+  await new Promise((r) => setTimeout(r, 30));
+  assert.equal(hostReceivedVoice.some((p) => p.t === 'voice_state' && p.micActive === true), true);
+  assert.equal(guestReceivedVoice.some((p) => p.t === 'voice_ice' && p._to === guestSession.peerId), true);
+
+  // 3. VoiceManager squad default vs 3D proximity, mute/deafen & getSpeakingNames with mocked RTCPeerConnection
+  const g = globalThis as any;
+  const origRtc = g.RTCPeerConnection;
+  class MockRTCPeerConnection {
+    localDescription: any = null;
+    signalingState = 'stable';
+    connectionState = 'connected';
+    onnegotiationneeded: any = null;
+    onicecandidate: any = null;
+    ontrack: any = null;
+    onconnectionstatechange: any = null;
+    addTransceiver() {
+      return { sender: { replaceTrack: async () => {} } };
+    }
+    addTrack() {
+      return { replaceTrack: async () => {} };
+    }
+    async createOffer() {
+      return { type: 'offer', sdp: 'v=0' };
+    }
+    async createAnswer() {
+      return { type: 'answer', sdp: 'v=0' };
+    }
+    async setLocalDescription(d?: any) {
+      this.localDescription = d || { type: 'offer', sdp: 'v=0' };
+    }
+    async setRemoteDescription() {}
+    async addIceCandidate() {}
+    close() {}
+  }
+  g.RTCPeerConnection = MockRTCPeerConnection;
+
+  const voice = new VoiceManager();
+  try {
+    voice.bindSession(hostSession);
+    voice.micActive = true;
+    voice.localSpeaking = true;
+    voice.handlePacket({
+      v: 1,
+      t: 'voice_state',
+      peerId: guestSession.peerId,
+      micActive: true,
+      deafened: false,
+      speaking: true
+    });
+    assert.equal(voice.channelMode, 'squad', 'Default voice mode must be Global Squad (ALL)');
+    const slot = (voice as any).slots.get(guestSession.peerId);
+    assert.ok(slot, 'MockRTCPeerConnection must create remote peer voice slot');
+
+    const peersList = hostSession.getSortedPeers();
+    assert.deepEqual(
+      voice.getSpeakingNames(peersList, hostSession.peerId).sort(),
+      ['Leader', 'Mate']
+    );
+
+    // Proximity mode attenuates by distance and isolates cross-dimension audio
+    assert.equal(voice.toggleChannelMode(), 'proximity');
+    const remotePoses = new Map<string, { x: number; y: number; z: number; dim: 'overworld' | 'nether' | 'end' }>();
+    remotePoses.set(guestSession.peerId, { x: 4, y: 64, z: 0, dim: 'overworld' });
+    voice.updateSpatial({ x: 0, y: 64, z: 0 }, { x: 0, y: 0, z: -1 }, 'overworld', remotePoses);
+    assert.equal(slot.spatialAtten, 1.0, 'Inside 6 blocks proximity attenuation must be 1.0');
+
+    remotePoses.set(guestSession.peerId, { x: 21, y: 64, z: 0, dim: 'overworld' });
+    voice.updateSpatial({ x: 0, y: 64, z: 0 }, { x: 0, y: 0, z: -1 }, 'overworld', remotePoses);
+    assert.ok(slot.spatialAtten > 0.2 && slot.spatialAtten < 0.3, `At 21 blocks expected ~0.25 attenuation, got ${slot.spatialAtten}`);
+
+    remotePoses.set(guestSession.peerId, { x: 2, y: 64, z: 0, dim: 'nether' });
+    voice.updateSpatial({ x: 0, y: 64, z: 0 }, { x: 0, y: 0, z: -1 }, 'overworld', remotePoses);
+    assert.equal(slot.spatialAtten, 0.0, 'Different dimension peer must be silenced in proximity mode');
+
+    // Back to squad restores full team audio
+    assert.equal(voice.toggleChannelMode(), 'squad');
+    voice.updateSpatial({ x: 0, y: 64, z: 0 }, { x: 0, y: 0, z: -1 }, 'overworld', remotePoses);
+    assert.equal(slot.spatialAtten, 1.0, 'Squad ALL mode must hear teammate at full clarity regardless of distance/dimension');
+
+    // Per-peer mute & global deafen checks
+    assert.equal(voice.togglePeerMute(guestSession.peerId), true);
+    assert.deepEqual(voice.getSpeakingNames(peersList, hostSession.peerId), ['Leader']);
+    assert.equal(voice.togglePeerMute(guestSession.peerId), false);
+    voice.toggleDeafen();
+    assert.deepEqual(voice.getSpeakingNames(peersList, hostSession.peerId), ['Leader']);
+  } finally {
+    voice.dispose();
+    if (origRtc === undefined) delete g.RTCPeerConnection;
+    else g.RTCPeerConnection = origRtc;
+    hostSession.dispose();
+    guestSession.dispose();
+    voiceTestWorld.dispose();
+  }
+
+  // 4. Voice HUD, Tab Mute toggle, Pause Voice Row, and V/M/B keybindings
+  withMockBrowserEnv((stats) => {
+    const sounds = new SoundManager();
+    const winListeners: Record<string, Function[]> = {};
+    const origAddWin = (globalThis as any).window.addEventListener;
+    (globalThis as any).window.addEventListener = (type: string, cb: Function) => {
+      winListeners[type] = winListeners[type] || [];
+      winListeners[type].push(cb);
+      origAddWin?.call((globalThis as any).window, type, cb);
+    };
+
+    const ensureEl = (id: string, tag: string = 'div') => {
+      if (!stats.elementsById.has(id)) {
+        const el = (globalThis as any).document.createElement(tag);
+        el.id = id;
+        stats.elementsById.set(id, el);
+      }
+      return stats.elementsById.get(id);
+    };
+    for (const id of [
+      'voice-hud-bar', 'voice-speaking-badge', 'tab-player-list', 'tab-room-title',
+      'tab-room-transport', 'tab-player-rows', 'pause-menu', 'pause-coop-badge', 'pause-voice-row'
+    ]) {
+      ensureEl(id, 'div');
+    }
+    for (const id of [
+      'voice-mic-btn', 'voice-speaker-btn', 'voice-mode-btn', 'switch-gamemode-btn', 'resume-btn',
+      'pause-options-btn', 'pause-controls-btn', 'pause-host-coop-btn', 'pause-copy-invite-btn',
+      'pause-voice-mic-btn', 'pause-voice-speaker-btn', 'pause-voice-mode-btn', 'save-quit-btn'
+    ]) {
+      ensureEl(id, 'button');
+    }
+
+    const atlas = new TextureAtlas();
+    const scene = new THREE.Scene();
+    const world = new World(scene, atlas, 2026, 'flat');
+    const controls = new Controls(stats.canvas);
+    const cam = new THREE.PerspectiveCamera(75, 1.77, 0.1, 200);
+    const player = new Player(cam, controls, world, sounds, atlas);
+    const inv = new Inventory();
+    const hud = new HUD(player, inv, atlas);
+    const pauseMenu = new PauseMenu(player, sounds);
+
+    try {
+      let micToggled = 0;
+      let spkToggled = 0;
+      let modeToggled = 0;
+      controls.onToggleVoiceMic = () => micToggled++;
+      controls.onToggleVoiceSpeaker = () => spkToggled++;
+      controls.onToggleVoiceMode = () => modeToggled++;
+      controls.isLocked = true;
+
+      for (const cb of winListeners['keydown'] || []) {
+        cb({ code: 'KeyV', preventDefault() {}, repeat: false });
+        cb({ code: 'KeyM', preventDefault() {}, repeat: false });
+        cb({ code: 'KeyB', preventDefault() {}, repeat: false });
+      }
+      assert.equal(micToggled, 1, 'V key must toggle live mic');
+      assert.equal(spkToggled, 1, 'M key must toggle speaker');
+      assert.equal(modeToggled, 1, 'B key must toggle ALL/PROX channel');
+
+      const bar = (globalThis as any).document.getElementById('voice-hud-bar');
+      const micBtn = (globalThis as any).document.getElementById('voice-mic-btn');
+      const modeBtn = (globalThis as any).document.getElementById('voice-mode-btn');
+      const badge = (globalThis as any).document.getElementById('voice-speaking-badge');
+      hud.updateVoiceStatus({
+        active: true,
+        micActive: true,
+        deafened: false,
+        speaking: true,
+        mode: 'squad',
+        speakingNames: ['Mate']
+      });
+      assert.equal(bar.classList.contains('hidden'), false);
+      assert.equal(micBtn.textContent, 'Mic: LIVE (V)');
+      assert.equal(modeBtn.textContent, 'ALL (B)');
+      assert.equal(badge.textContent, 'LIVE: Mate');
+
+      let mutedPeer: string | null = null;
+      hud.setTabListVisible(true, {
+        roomCode: 'ABC123',
+        transport: 'websocket',
+        peers: [
+          { peerId: 'p1', name: 'Leader', colorIndex: 0, isHost: true, pingMs: 0, dimension: 'overworld' },
+          { peerId: 'p2', name: 'Mate', colorIndex: 1, isHost: false, pingMs: 24, dimension: 'overworld' }
+        ],
+        isHost: true,
+        localPeerId: 'p1',
+        paletteColors: ['#38bdf8', '#4ade80'],
+        voiceStates: { p2: { micActive: true, speaking: true, muted: false } },
+        onTogglePeerMute: (id) => { mutedPeer = id; }
+      });
+      const tabRows = (globalThis as any).document.getElementById('tab-player-rows');
+      const muteBtn = tabRows.children[1]?.children?.[1]?.children?.find?.((c: any) => c.className === 'tab-voice-btn');
+      assert.ok(muteBtn, 'Tab list remote peer row must render Mute toggle button');
+      muteBtn.listeners.get('click')?.[0]?.({ stopPropagation() {} });
+      assert.equal(mutedPeer, 'p2');
+
+      const pauseRow = (globalThis as any).document.getElementById('pause-voice-row');
+      pauseMenu.syncCoopState({ active: true, roomCode: 'ABC123', isHost: true, peerCount: 2, transport: 'websocket' });
+      pauseMenu.syncVoiceState({ active: true, micActive: true, deafened: false, mode: 'proximity' });
+      assert.equal(pauseRow.classList.contains('hidden'), false);
+      assert.equal((globalThis as any).document.getElementById('pause-voice-mode-btn').textContent, 'Voice: 3D');
+    } finally {
+      world.dispose();
+    }
+  });
+
+  // 5. Single-pass spawn generation + Hitch-Free Graphics Preset Switching
+  const scene = new THREE.Scene();
+  const atlas = new TextureAtlas();
+  const world = new World(scene, atlas, 2026, 'default');
+  try {
+    world.generateImmediateSpawnArea(0, 0);
+    assert.equal(world.chunks.size, 9, 'generateImmediateSpawnArea must build full 3x3 spawn area');
+    const rebuildsAfterInit = world.rebuildCount;
+    assert.equal(rebuildsAfterInit, 9, 'Cold spawn generation must mesh each of the 9 chunks once');
+    world.generateImmediateSpawnArea(0, 0);
+    assert.equal(world.rebuildCount, rebuildsAfterInit, 'Re-calling spawn on warm mounted chunks must do zero redundant rebuilds');
+
+    // No redundant shader recompiles or texture GPU uploads on PBR tiers & shimmer toggle
+    world.setGraphicsPreset('high');
+    const terrainVerHigh = world.terrainMaterial.version;
+    const cutoutVerHigh = world.cutoutMaterial.version;
+    const waterVerHigh = world.waterMaterial.version;
+    world.setGraphicsPreset('ultra');
+    world.setGraphicsPreset('cinematic');
+    world.setWaterShimmer(false);
+    world.setWaterShimmer(true);
+    assert.equal(world.terrainMaterial.version, terrainVerHigh, 'High -> Ultra -> Cinematic must skip terrain shader recompiles');
+    assert.equal(world.cutoutMaterial.version, cutoutVerHigh, 'High -> Ultra -> Cinematic must skip cutout shader recompiles');
+    assert.equal(world.waterMaterial.version, waterVerHigh, 'Preset & water shimmer switches must skip water shader recompiles');
+
+    const prevTexVersion = atlas.texture.version;
+    atlas.setAnisotropy(8);
+    assert.equal(atlas.texture.anisotropy, 8);
+    assert.equal(atlas.texture.version, prevTexVersion, 'TextureAtlas.setAnisotropy must not trigger full GPU texture re-upload');
+  } finally {
+    world.dispose();
+  }
+
+  // Lazy DayNightCycle voxel clouds & idempotent shadow map + RTXPipeline size cache
+  const dayNight = new DayNightCycle(new THREE.Scene());
+  assert.equal(dayNight.cloudsGroup.visible, false, 'Realistic sky mode must skip building visible voxel clouds at startup');
+  assert.equal(dayNight.volumetricCloudMesh, null, 'Voxel clouds must defer construction while realisticSkyClouds is active');
+  dayNight.setCloudQuality('low');
+  assert.equal(dayNight.flatCloudMesh, null, 'Cloud quality changes stay deferred until realisticSkyClouds is disabled');
+  dayNight.setRealisticClouds(false);
+  assert.ok(dayNight.flatCloudMesh !== null, 'Disabling realisticSkyClouds builds deferred voxel clouds cleanly');
+
+  let shadowDisposeCount = 0;
+  dayNight.setShadowResolution(1024);
+  (dayNight.sunLight.shadow as any).map = {
+    width: 1024,
+    height: 1024,
+    dispose: () => { shadowDisposeCount++; }
+  };
+  dayNight.setShadowResolution(1024);
+  assert.equal(shadowDisposeCount, 0, 'Idempotent setShadowResolution must not dispose unchanged shadow maps');
+  dayNight.setShadowResolution(2048);
+  assert.equal(shadowDisposeCount, 1, 'Changing shadow resolution disposes previous shadow target');
+
+  const fakeRenderer2 = {
+    getSize: (v: THREE.Vector2) => v.set(1280, 720),
+    getDrawingBufferSize: (v: THREE.Vector2) => v.set(1280, 720),
+    getPixelRatio: () => 1,
+    setSize: () => {},
+    getRenderTarget: () => null,
+    setRenderTarget: () => {},
+    clear: () => {},
+    clearDepth: () => {},
+    render: () => {},
+    toneMapping: THREE.ACESFilmicToneMapping,
+    toneMappingExposure: 1.0,
+    outputColorSpace: THREE.SRGBColorSpace,
+    capabilities: { isWebGL2: true, maxSamples: 4, maxTextureSize: 4096, getMaxAnisotropy: () => 8 },
+    extensions: { get: () => null, has: () => true },
+    shadowMap: { enabled: true, autoUpdate: true, type: THREE.PCFSoftShadowMap },
+    domElement: null
+  } as unknown as THREE.WebGLRenderer;
+  const rtx2 = new RTXPipeline(fakeRenderer2, new THREE.Scene(), new THREE.PerspectiveCamera(75, 1.77, 0.1, 200));
+  try {
+    rtx2.setGraphicsPreset('ultra');
+    (rtx2 as any).ensureInitialized();
+    let composerResizes = 0;
+    const origSetSize = rtx2.composer!.setSize.bind(rtx2.composer);
+    rtx2.composer!.setSize = (w: number, h: number) => {
+      composerResizes++;
+      origSetSize(w, h);
+    };
+    rtx2.setSize(1280, 720);
+    assert.equal(composerResizes, 0, 'Same-dimension RTXPipeline.setSize must skip EffectComposer FBO reallocations');
+    rtx2.setSize(960, 540);
+    assert.equal(composerResizes, 1, 'Changed-dimension RTXPipeline.setSize must resize EffectComposer once');
+  } finally {
+    rtx2.dispose();
   }
 });
 

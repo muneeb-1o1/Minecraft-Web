@@ -15,6 +15,10 @@ export class PauseMenu {
   private pauseCoopBadge: HTMLElement | null;
   private pauseHostCoopBtn: HTMLButtonElement | null;
   private pauseCopyInviteBtn: HTMLButtonElement | null;
+  private pauseVoiceRow: HTMLElement | null;
+  private pauseVoiceMicBtn: HTMLButtonElement | null;
+  private pauseVoiceSpeakerBtn: HTMLButtonElement | null;
+  private pauseVoiceModeBtn: HTMLButtonElement | null;
 
   public onResume?: () => void;
   public onSaveWorld?: () => Promise<void> | void;
@@ -24,6 +28,9 @@ export class PauseMenu {
   public onBuildShareUrl?: () => string | null;
   public onHostCoopRoom?: () => Promise<void> | void;
   public onCopyCoopInvite?: () => string | null;
+  public onToggleVoiceMic?: () => void;
+  public onToggleVoiceSpeaker?: () => void;
+  public onToggleVoiceMode?: () => void;
 
   constructor(player: Player, sounds: SoundManager) {
     this.player = player;
@@ -38,6 +45,10 @@ export class PauseMenu {
     this.pauseCoopBadge = document.getElementById('pause-coop-badge');
     this.pauseHostCoopBtn = document.getElementById('pause-host-coop-btn') as HTMLButtonElement | null;
     this.pauseCopyInviteBtn = document.getElementById('pause-copy-invite-btn') as HTMLButtonElement | null;
+    this.pauseVoiceRow = document.getElementById('pause-voice-row');
+    this.pauseVoiceMicBtn = document.getElementById('pause-voice-mic-btn') as HTMLButtonElement | null;
+    this.pauseVoiceSpeakerBtn = document.getElementById('pause-voice-speaker-btn') as HTMLButtonElement | null;
+    this.pauseVoiceModeBtn = document.getElementById('pause-voice-mode-btn') as HTMLButtonElement | null;
 
     this.initButtons();
   }
@@ -166,6 +177,19 @@ export class PauseMenu {
       }
     });
 
+    this.pauseVoiceMicBtn?.addEventListener('click', () => {
+      this.sounds.playClick();
+      this.onToggleVoiceMic?.();
+    });
+    this.pauseVoiceSpeakerBtn?.addEventListener('click', () => {
+      this.sounds.playClick();
+      this.onToggleVoiceSpeaker?.();
+    });
+    this.pauseVoiceModeBtn?.addEventListener('click', () => {
+      this.sounds.playClick();
+      this.onToggleVoiceMode?.();
+    });
+
     this.saveQuitBtn?.addEventListener('click', async () => {
       this.sounds.playClick();
       if (this.saveQuitBtn) this.saveQuitBtn.disabled = true;
@@ -181,6 +205,7 @@ export class PauseMenu {
   public syncCoopState(info: { active: boolean; roomCode?: string; isHost?: boolean; peerCount?: number; transport?: string }) {
     if (!info.active || !info.roomCode) {
       this.pauseCoopBadge?.classList.add('hidden');
+      this.pauseVoiceRow?.classList.add('hidden');
       this.pauseHostCoopBtn?.classList.remove('hidden');
       this.pauseCopyInviteBtn?.classList.add('hidden');
       if (this.saveQuitBtn) {
@@ -195,10 +220,36 @@ export class PauseMenu {
       this.pauseCoopBadge.textContent = `Room: ${info.roomCode} · ${modeTag} · ${info.peerCount ?? 1}/8 Players (${info.isHost ? 'Host' : 'Guest'})`;
       this.pauseCoopBadge.classList.remove('hidden');
     }
+    this.pauseVoiceRow?.classList.remove('hidden');
     this.pauseHostCoopBtn?.classList.add('hidden');
     this.pauseCopyInviteBtn?.classList.remove('hidden');
     if (this.saveQuitBtn) {
       this.saveQuitBtn.textContent = info.isHost ? 'Save & Close Room' : 'Disconnect & Quit';
+    }
+  }
+
+  public syncVoiceState(info: { active: boolean; micActive?: boolean; deafened?: boolean; mode?: 'squad' | 'proximity' }) {
+    if (!this.pauseVoiceRow && typeof document !== 'undefined') {
+      this.pauseVoiceRow = document.getElementById('pause-voice-row');
+      this.pauseVoiceMicBtn = document.getElementById('pause-voice-mic-btn') as HTMLButtonElement | null;
+      this.pauseVoiceSpeakerBtn = document.getElementById('pause-voice-speaker-btn') as HTMLButtonElement | null;
+      this.pauseVoiceModeBtn = document.getElementById('pause-voice-mode-btn') as HTMLButtonElement | null;
+    }
+    if (!info.active) {
+      this.pauseVoiceRow?.classList.add('hidden');
+      return;
+    }
+    this.pauseVoiceRow?.classList.remove('hidden');
+    if (this.pauseVoiceMicBtn) {
+      this.pauseVoiceMicBtn.textContent = info.micActive ? 'Mic: LIVE' : 'Mic: OFF';
+      this.pauseVoiceMicBtn.classList.toggle('active', Boolean(info.micActive));
+    }
+    if (this.pauseVoiceSpeakerBtn) {
+      this.pauseVoiceSpeakerBtn.textContent = info.deafened ? 'Speaker: MUTED' : 'Speaker: ON';
+      this.pauseVoiceSpeakerBtn.classList.toggle('active', !info.deafened);
+    }
+    if (this.pauseVoiceModeBtn) {
+      this.pauseVoiceModeBtn.textContent = info.mode === 'proximity' ? 'Voice: 3D' : 'Voice: ALL';
     }
   }
 

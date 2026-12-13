@@ -3,6 +3,8 @@ import { MainMenu, WorldSaveMetadata } from './ui/MainMenu';
 import { WorldStorage } from './persistence/WorldStorage';
 import { parseLaunchParams } from './config/ShareLink';
 
+const engineModulePromise = typeof document !== 'undefined' ? import('./GameEngine') : null;
+
 function bootShell() {
   const canvas = document.getElementById('webgl-canvas') as HTMLCanvasElement;
   const sounds = new SoundManager();
@@ -39,9 +41,9 @@ function bootShell() {
     }
   };
 
-  // Load full GameEngine immediately after initial loading screen frame paints
+  // Start GameEngine immediately after initial loading screen paint
   const loadEngine = () => {
-    void import('./GameEngine').then(({ Game }) => {
+    void (engineModulePromise ?? import('./GameEngine')).then(({ Game }) => {
       engineLoaded = true;
       new Game(canvas, sounds, mainMenu, pendingLaunch);
     });

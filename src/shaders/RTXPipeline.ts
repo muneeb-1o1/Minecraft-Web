@@ -1112,6 +1112,10 @@ export class RTXPipeline {
 
   private viewportWidth: number = 1280;
   private viewportHeight: number = 720;
+  private sizedSafeW: number = 0;
+  private sizedSafeH: number = 0;
+  private sizedEffW: number = 0;
+  private sizedEffH: number = 0;
 
   // Cached preset * variant parameters so switching stays synchronized before & after init
   private bloomStrength: number = 0.15;
@@ -1265,6 +1269,10 @@ export class RTXPipeline {
     this.composer = new EffectComposer(this.renderer, renderTarget);
     this.composer.setSize(width, height);
     this.syncComposerDepthTextures(effW, effH);
+    this.sizedSafeW = width;
+    this.sizedSafeH = height;
+    this.sizedEffW = effW;
+    this.sizedEffH = effH;
 
     // 1. Split Opaque (Layer 0 -> snapshot) + Translucent (Layer 1) render pass
     this.renderPass = new SplitSceneRenderPass(this.scene, this.camera, this.onOpaqueSnapshot);
@@ -1328,7 +1336,21 @@ export class RTXPipeline {
     this.viewportHeight = safeH;
     const { effW, effH } = this.getEffectiveDimensions(safeW, safeH);
 
+    if (
+      this.composer &&
+      this.sizedSafeW === safeW &&
+      this.sizedSafeH === safeH &&
+      this.sizedEffW === effW &&
+      this.sizedEffH === effH
+    ) {
+      return;
+    }
+
     if (this.composer) {
+      this.sizedSafeW = safeW;
+      this.sizedSafeH = safeH;
+      this.sizedEffW = effW;
+      this.sizedEffH = effH;
       this.composer.setSize(safeW, safeH);
       this.syncComposerDepthTextures(effW, effH);
     }
@@ -1544,5 +1566,9 @@ export class RTXPipeline {
     this.bloomPass = null;
     this.gradingPass = null;
     this.aaPass = null;
+    this.sizedSafeW = 0;
+    this.sizedSafeH = 0;
+    this.sizedEffW = 0;
+    this.sizedEffH = 0;
   }
 }
