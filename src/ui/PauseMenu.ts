@@ -141,6 +141,7 @@ export class PauseMenu {
       this.sounds.playClick();
       const ctrl = this.player.controls as {
         setFlightUiState?: (flying: boolean) => void;
+        setCreativeModeUi?: (creative: boolean) => void;
         clearSneak?: () => void;
       };
       this.player.isFlying = false;
@@ -149,9 +150,11 @@ export class PauseMenu {
       if (this.player.gameMode === 'survival') {
         this.player.gameMode = 'creative';
         this.gamemodeBtn.textContent = 'Mode: Creative';
+        ctrl?.setCreativeModeUi?.(true);
       } else {
         this.player.gameMode = 'survival';
         this.gamemodeBtn.textContent = 'Mode: Survival';
+        ctrl?.setCreativeModeUi?.(false);
       }
     });
 
@@ -197,10 +200,10 @@ export class PauseMenu {
       const url = this.onCopyCoopInvite?.() || this.onBuildShareUrl?.();
       if (!url || !this.pauseCopyInviteBtn) return;
       this.pauseCopyInviteBtn.dataset.lastInviteUrl = url;
-      this.pauseCopyInviteBtn.textContent = 'Invite Copied!';
+      this.pauseCopyInviteBtn.textContent = 'Room Link Copied!';
       setTimeout(() => {
         if (this.pauseCopyInviteBtn) {
-          this.pauseCopyInviteBtn.textContent = 'Copy Co-op Invite';
+          this.pauseCopyInviteBtn.textContent = 'Copy Room Link';
         }
       }, 1800);
       try {
@@ -242,6 +245,7 @@ export class PauseMenu {
       this.pauseVoiceRow?.classList.add('hidden');
       this.pauseHostCoopBtn?.classList.remove('hidden');
       this.pauseCopyInviteBtn?.classList.add('hidden');
+      this.copyShareLinkBtn?.classList.remove('hidden');
       if (this.saveQuitBtn) {
         this.saveQuitBtn.textContent = 'Save & Quit';
       }
@@ -262,6 +266,7 @@ export class PauseMenu {
     this.pauseVoiceRow?.classList.remove('hidden');
     this.pauseHostCoopBtn?.classList.add('hidden');
     this.pauseCopyInviteBtn?.classList.remove('hidden');
+    this.copyShareLinkBtn?.classList.add('hidden');
     if (this.saveQuitBtn) {
       this.saveQuitBtn.textContent = info.isHost ? 'Save & Close Room' : 'Disconnect & Quit';
     }

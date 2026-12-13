@@ -148,10 +148,22 @@ export type NetPacket =
       sneaking: boolean;
       sprinting: boolean;
       swinging: boolean;
+      flying?: boolean;
+      swimming?: boolean;
       held: number;
       armor: [number, number, number, number];
       health: number;
       gm: GameMode;
+    }
+  | {
+      v: 1;
+      t: 'emote';
+      peerId: string;
+      emote: 'wave' | 'celebrate' | 'here';
+      x: number;
+      y: number;
+      z: number;
+      ts: number;
     }
   | {
       v: 1;
@@ -674,7 +686,25 @@ export function parseNetPacket(raw: unknown): NetPacket | null {
           isFiniteNum(armorRaw[3]) ? Math.trunc(armorRaw[3]) : -1
         ],
         health: isFiniteNum(obj.health) ? Math.max(0, Math.min(20, obj.health)) : 20,
-        gm: obj.gm === 'creative' ? 'creative' : 'survival'
+        gm: obj.gm === 'creative' ? 'creative' : 'survival',
+        ...(obj.flying ? { flying: true } : {}),
+        ...(obj.swimming ? { swimming: true } : {})
+      };
+    }
+    case 'emote': {
+      if (typeof obj.peerId !== 'string' || !obj.peerId.trim() || !isFiniteNum(obj.x) || !isFiniteNum(obj.y) || !isFiniteNum(obj.z)) {
+        return null;
+      }
+      const emote = obj.emote === 'celebrate' || obj.emote === 'here' ? obj.emote : 'wave';
+      return {
+        v: 1,
+        t: 'emote',
+        peerId: obj.peerId.trim().slice(0, 48),
+        emote,
+        x: obj.x,
+        y: obj.y,
+        z: obj.z,
+        ts: isFiniteNum(obj.ts) ? obj.ts : Date.now()
       };
     }
     case 'block_set': {

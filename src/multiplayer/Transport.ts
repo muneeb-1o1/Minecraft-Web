@@ -354,6 +354,7 @@ export class WebSocketRoomTransport extends BaseTransport {
   private reconnectAttempt: number = 0;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private pendingQueue: string[] = [];
+  private networkRecoveryHandler: (() => void) | null = null;
 
   constructor() {
     super('websocket', 'websocket');
@@ -369,8 +370,42 @@ export class WebSocketRoomTransport extends BaseTransport {
     this.opts = opts;
     this.manualClose = false;
     this.reconnectAttempt = 0;
+    this.attachNetworkListeners();
 
     return this.openSocket(opts?.connectTimeoutMs ?? 6000, true);
+  }
+
+  private attachNetworkListeners() {
+    this.detachNetworkListeners();
+    const handler = () => {
+      if (this.manualClose || this.status === 'closed') return;
+      if (this.ws && this.ws.readyState === WebSocket.OPEN) return;
+      if (this.reconnectTimer !== null) {
+        clearTimeout(this.reconnectTimer);
+        this.reconnectTimer = null;
+      }
+      this.reconnectAttempt = Math.min(this.reconnectAttempt, 2);
+      this.setStatus('reconnecting', 'Network changed, reconnecting...');
+      void this.openSocket(4500, false).catch(() => {
+        this.scheduleReconnect();
+      });
+    };
+    this.networkRecoveryHandler = handler;
+    if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+      window.addEventListener('online', handler);
+    }
+    const nav = typeof navigator !== 'undefined' ? (navigator as any) : null;
+    nav?.connection?.addEventListener?.('change', handler);
+  }
+
+  private detachNetworkListeners() {
+    if (!this.networkRecoveryHandler) return;
+    if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
+      window.removeEventListener('online', this.networkRecoveryHandler);
+    }
+    const nav = typeof navigator !== 'undefined' ? (navigator as any) : null;
+    nav?.connection?.removeEventListener?.('change', this.networkRecoveryHandler);
+    this.networkRecoveryHandler = null;
   }
 
   private openSocket(timeoutMs: number, rejectOnInitialFailure: boolean): Promise<void> {
@@ -454,17 +489,17 @@ export class WebSocketRoomTransport extends BaseTransport {
   }
 
   private scheduleReconnect() {
-    if (this.manualClose || this.reconnectAttempt >= 5) {
+    if (this.manualClose || this.reconnectAttempt >= 10) {
       this.setStatus('error', 'Lost connection to room');
       return;
     }
-    const delayMs = Math.min(8000, 1000 * Math.pow(2, this.reconnectAttempt));
+    const delayMs = Math.min(8000, 800 * Math.pow(1.5, this.reconnectAttempt));
     this.reconnectAttempt++;
-    this.setStatus('reconnecting', `Reconnecting (${this.reconnectAttempt}/5)...`);
+    this.setStatus('reconnecting', `Reconnecting (${this.reconnectAttempt}/10)...`);
     this.reconnectTimer = setTimeout(() => {
       this.reconnectTimer = null;
       if (this.manualClose) return;
-      void this.openSocket(3500, false).catch(() => {
+      void this.openSocket(4000, false).catch(() => {
         this.scheduleReconnect();
       });
     }, delayMs);
@@ -484,6 +519,7 @@ export class WebSocketRoomTransport extends BaseTransport {
 
   public close(): void {
     this.manualClose = true;
+    this.detachNetworkListeners();
     this.pendingQueue.length = 0;
     if (this.reconnectTimer !== null) {
       clearTimeout(this.reconnectTimer);

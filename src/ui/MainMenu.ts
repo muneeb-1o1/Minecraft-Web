@@ -37,14 +37,14 @@ export class MainMenu {
   private coopHostWorldSelect: HTMLSelectElement | null = null;
   private coopPvpCheckbox: HTMLInputElement | null = null;
   private coopActionBusy: boolean = false;
-  private loadingScreenEl: HTMLElement;
-  private loadingBarFill: HTMLElement;
-  private loadingStatus: HTMLElement;
+  private loadingScreenEl: HTMLElement | null = null;
+  private loadingBarFill: HTMLElement | null = null;
+  private loadingStatus: HTMLElement | null = null;
 
   private selectedWorldId: string | null = null;
   public onStartWorld?: (meta: WorldSaveMetadata) => Promise<void> | void;
   public onPlayV1Local?: () => void;
-  public onHostRoom?: (opts: { playerName: string; worldMeta?: WorldSaveMetadata; pvp: boolean; relayUrl?: string }) => Promise<void> | void;
+  public onHostRoom?: (opts: { playerName: string; worldMeta?: WorldSaveMetadata; pvp: boolean; relayUrl?: string; preferredMode?: 'creative' | 'survival' }) => Promise<void> | void;
   public onJoinRoom?: (opts: { roomCode: string; playerName: string; relayUrl?: string }) => Promise<void> | void;
   public onDeleteWorld?: (id: string) => void;
   public onToggleFullscreen?: () => void;
@@ -57,15 +57,14 @@ export class MainMenu {
   private titleEditionBadge: HTMLElement | null = null;
 
   private splashes = [
-    '100% Pure WebGL!',
+    'Instant Browser Voxels!',
+    'Explore Solo or Hangout!',
+    'Wi-Fi & 4G Ready Co-op!',
+    'Live Squad Voice!',
     'Horizon Edition!',
-    'Don\'t dig straight down!',
-    'Creeper? Aw man!',
-    'Voxel paradise!',
-    'Made with Three.js!',
-    'Procedural worlds!',
+    '100% Pure WebGL!',
     'Smooth 60 FPS!',
-    'Mining and crafting!'
+    'Build Together Anywhere!'
   ];
 
   constructor(sounds: SoundManager) {
@@ -86,21 +85,22 @@ export class MainMenu {
     this.coopRelayInput = document.getElementById('coop-relay-input') as HTMLInputElement | null;
     this.coopHostWorldSelect = document.getElementById('coop-host-world-select') as HTMLSelectElement | null;
     this.coopPvpCheckbox = document.getElementById('coop-pvp-checkbox') as HTMLInputElement | null;
-    this.loadingScreenEl = document.getElementById('loading-screen')!;
-    this.loadingBarFill = document.getElementById('loading-bar-fill')!;
-    this.loadingStatus = document.getElementById('loading-status')!;
+    this.loadingScreenEl = document.getElementById('loading-screen');
+    this.loadingBarFill = document.getElementById('loading-bar-fill');
+    this.loadingStatus = document.getElementById('loading-status');
     this.titleFullscreenBtn = document.getElementById('title-fullscreen-btn') as HTMLButtonElement | null;
     this.titleRotateBtn = document.getElementById('title-rotate-btn') as HTMLButtonElement | null;
     this.quickPlayBtn = document.getElementById('quick-play-btn') as HTMLButtonElement | null;
     this.vistaWarmingPill = document.getElementById('vista-warming-pill');
     this.titleEditionBadge = document.getElementById('title-edition-badge');
+    this.isBootSplashVisible = Boolean(this.loadingScreenEl && !this.loadingScreenEl.classList.contains('hidden'));
 
     this.initSplashText();
     this.initButtons();
     this.syncQuickPlayLabel();
   }
 
-  public isBootSplashVisible: boolean = true;
+  public isBootSplashVisible: boolean = false;
 
   public setEditionBadge(label: string) {
     if (!this.titleEditionBadge && typeof document !== 'undefined') {
@@ -125,11 +125,12 @@ export class MainMenu {
     if (!this.isBootSplashVisible) return;
     this.isBootSplashVisible = false;
     this.setBootProgress(100, 'Horizon Ready');
-    if (!this.loadingScreenEl) return;
-    this.loadingScreenEl.classList.add('fade-out');
+    const loadingEl = this.loadingScreenEl;
+    if (!loadingEl) return;
+    loadingEl.classList.add('fade-out');
     const finishHide = () => {
-      this.loadingScreenEl.classList.add('hidden');
-      this.loadingScreenEl.classList.remove('fade-out', 'boot-active');
+      loadingEl.classList.add('hidden');
+      loadingEl.classList.remove('fade-out', 'boot-active');
       if (this.loadingBarFill) this.loadingBarFill.style.width = '0%';
     };
     if (typeof window !== 'undefined' && typeof setTimeout === 'function') {
@@ -148,6 +149,7 @@ export class MainMenu {
       this.vistaWarmingPill.textContent = label;
     }
     this.vistaWarmingPill.classList.toggle('ready', ready);
+    this.vistaWarmingPill.classList.toggle('hidden', ready);
   }
 
   public syncQuickPlayLabel() {
@@ -160,7 +162,7 @@ export class MainMenu {
       const latest = worlds.slice().sort((a, b) => (b.lastPlayed || 0) - (a.lastPlayed || 0))[0];
       this.quickPlayBtn.textContent = `Continue: ${latest.name}`;
     } else {
-      this.quickPlayBtn.textContent = 'Quick Play (Survival)';
+      this.quickPlayBtn.textContent = 'Explore Solo';
     }
   }
 
@@ -405,13 +407,19 @@ export class MainMenu {
       const playerName = this.readAndPersistPlayerName();
       const selectedId = this.coopHostWorldSelect?.value || '';
       const worlds = this.loadWorldsFromStorage();
-      const worldMeta = worlds.find((w) => w.id === selectedId);
+      const preferredMode =
+        selectedId === '__preset_creative__'
+          ? 'creative'
+          : selectedId === '__preset_survival__'
+            ? 'survival'
+            : undefined;
+      const worldMeta = preferredMode ? undefined : worlds.find((w) => w.id === selectedId);
       const pvp = Boolean(this.coopPvpCheckbox?.checked);
       const relayUrl = this.readAndPersistRelayUrl();
       setCoopBusy(true);
-      this.setMultiplayerStatus('Creating room...', false);
+      this.setMultiplayerStatus('Opening room...', false);
       try {
-        await this.onHostRoom?.({ playerName, worldMeta, pvp, relayUrl });
+        await this.onHostRoom?.({ playerName, worldMeta, pvp, relayUrl, preferredMode });
       } catch (err) {
         this.setMultiplayerStatus(err instanceof Error ? err.message : 'Failed to host room', true);
       } finally {
@@ -708,10 +716,11 @@ export class MainMenu {
   public async launchWorld(meta: WorldSaveMetadata) {
     this.isBootSplashVisible = false;
     this.titleScreenEl.classList.add('hidden');
-    this.loadingScreenEl.classList.remove('hidden', 'fade-out', 'boot-active');
-
-    this.loadingBarFill.style.width = '60%';
-    this.loadingStatus.textContent = 'Generating Terrain...';
+    if (this.loadingScreenEl) {
+      this.loadingScreenEl.classList.remove('hidden', 'fade-out', 'boot-active');
+      if (this.loadingBarFill) this.loadingBarFill.style.width = '60%';
+      if (this.loadingStatus) this.loadingStatus.textContent = 'Generating Terrain...';
+    }
 
     const yieldFrame = typeof requestAnimationFrame === 'function'
       ? (cb: () => void) => requestAnimationFrame(() => cb())
@@ -719,15 +728,19 @@ export class MainMenu {
 
     await new Promise<void>((resolve) => yieldFrame(resolve));
 
-    this.loadingBarFill.style.width = '92%';
-    this.loadingStatus.textContent = 'Entering World...';
+    if (this.loadingScreenEl) {
+      if (this.loadingBarFill) this.loadingBarFill.style.width = '92%';
+      if (this.loadingStatus) this.loadingStatus.textContent = 'Entering World...';
+    }
 
     try {
       await Promise.resolve(this.onStartWorld?.(meta));
     } finally {
-      this.loadingBarFill.style.width = '100%';
-      this.loadingScreenEl.classList.add('hidden');
-      this.loadingBarFill.style.width = '0%';
+      if (this.loadingScreenEl) {
+        if (this.loadingBarFill) this.loadingBarFill.style.width = '100%';
+        this.loadingScreenEl.classList.add('hidden');
+        if (this.loadingBarFill) this.loadingBarFill.style.width = '0%';
+      }
     }
   }
 
@@ -928,24 +941,27 @@ export class MainMenu {
     if (this.coopHostWorldSelect) {
       const worlds = this.loadWorldsFromStorage();
       this.coopHostWorldSelect.textContent = '';
-      if (worlds.length === 0) {
+      const creativePreset = document.createElement('option');
+      creativePreset.value = '__preset_creative__';
+      creativePreset.textContent = 'New Creative Hangout (Build & Fly)';
+      this.coopHostWorldSelect.appendChild(creativePreset);
+
+      const survivalPreset = document.createElement('option');
+      survivalPreset.value = '__preset_survival__';
+      survivalPreset.textContent = 'New Survival Adventure';
+      this.coopHostWorldSelect.appendChild(survivalPreset);
+
+      for (const w of worlds.slice().sort((a, b) => (b.lastPlayed || 0) - (a.lastPlayed || 0))) {
         const opt = document.createElement('option');
-        opt.value = '';
-        opt.textContent = 'New Horizon World (Survival)';
+        opt.value = w.id;
+        opt.textContent = `${w.name} (${w.gameMode}, ${w.worldType})`;
         this.coopHostWorldSelect.appendChild(opt);
-      } else {
-        for (const w of worlds.slice().sort((a, b) => (b.lastPlayed || 0) - (a.lastPlayed || 0))) {
-          const opt = document.createElement('option');
-          opt.value = w.id;
-          opt.textContent = `${w.name} (${w.gameMode}, ${w.worldType})`;
-          this.coopHostWorldSelect.appendChild(opt);
-        }
       }
     }
     if (statusMsg) {
       this.setMultiplayerStatus(statusMsg, false);
     } else {
-      this.setMultiplayerStatus('Enter a 6-character code or host a world.', false);
+      this.setMultiplayerStatus('Works over Wi-Fi, 4G/5G & mobile. Enter a code or open a room.', false);
     }
     this.multiplayerScreenEl?.classList.remove('hidden');
   }

@@ -23,11 +23,10 @@ function bootShell() {
     });
   }
 
-  mainMenu.setBootProgress(24, 'Downloading Game Assets...');
-  mainMenu.setVistaWarmupStatus(false, 'Streaming 3D Vista...');
   mainMenu.onStartWorld = (meta: WorldSaveMetadata) => {
     if (!engineLoaded) {
       pendingLaunch = meta;
+      mainMenu.setVistaWarmupStatus(false, 'Entering World...');
     }
   };
   mainMenu.onDeleteWorld = (worldId: string) => {

@@ -545,7 +545,7 @@ export class HUD {
     this.bossBarFill.style.width = `${clampedPct}%`;
   }
 
-  public updateCoopStatus(info: { active: boolean; roomCode?: string; peerCount?: number; pingMs?: number; transport?: string } | null) {
+  public updateCoopStatus(info: { active: boolean; roomCode?: string; peerCount?: number; pingMs?: number; transport?: string; status?: string } | null) {
     if (!this.coopHudPill && typeof document !== 'undefined') {
       this.coopHudPill = document.getElementById('coop-hud-pill');
     }
@@ -554,13 +554,21 @@ export class HUD {
       if (this.lastCoopPillText !== 'hidden') {
         this.lastCoopPillText = 'hidden';
         this.coopHudPill.classList.add('hidden');
+        this.coopHudPill.classList.remove('reconnecting');
       }
       return;
     }
+    const isReconnecting = info.status === 'reconnecting' || info.status === 'connecting';
     const isOnline =
       info.transport === 'websocket' || info.transport === 'webrtc' || info.transport === 'internet';
     const modeTag = isOnline ? 'ONLINE' : 'LOCAL';
-    const text = `ROOM ${info.roomCode} · ${modeTag} · ${info.peerCount ?? 1}P · ${info.pingMs ?? 0}ms`;
+    const suffix = isReconnecting ? ' · RECONNECTING' : '';
+    const text = `ROOM ${info.roomCode} · ${modeTag} · ${info.peerCount ?? 1}P · ${info.pingMs ?? 0}ms${suffix}`;
+    if (isReconnecting) {
+      this.coopHudPill.classList.add('reconnecting');
+    } else {
+      this.coopHudPill.classList.remove('reconnecting');
+    }
     if (text !== this.lastCoopPillText) {
       this.lastCoopPillText = text;
       this.coopHudPill.textContent = text;
@@ -648,8 +656,13 @@ export class HUD {
       localPeerId: string;
       paletteColors: readonly string[];
       voiceStates?: Record<string, { micActive: boolean; speaking: boolean; muted: boolean }>;
+      peerPositions?: Record<string, { x: number; y: number; z: number; dim: string }>;
+      localPos?: { x: number; y: number; z: number; dim: string };
       onTogglePeerMute?: (peerId: string) => void;
       onKick?: (peerId: string) => void;
+      onTeleportToPeer?: (peerId: string) => void;
+      onCopyRoomCode?: () => void;
+      onSendEmote?: (emote: 'wave' | 'celebrate' | 'here') => void;
     }
   ) {
     if (!this.tabPlayerListEl && typeof document !== 'undefined') {
@@ -664,7 +677,38 @@ export class HUD {
     }
 
     if (this.tabRoomTitleEl) {
-      this.tabRoomTitleEl.textContent = `Co-op Room: ${data.roomCode} (${data.peers.length}/8)`;
+      this.tabRoomTitleEl.textContent = '';
+      const titleText = document.createElement('span');
+      titleText.textContent = `Room ${data.roomCode} (${data.peers.length}/8)`;
+      this.tabRoomTitleEl.appendChild(titleText);
+      if (data.onCopyRoomCode || data.onSendEmote) {
+        const actions = document.createElement('span');
+        actions.className = 'tab-header-actions';
+        if (data.onCopyRoomCode) {
+          const copyBtn = document.createElement('button');
+          copyBtn.type = 'button';
+          copyBtn.className = 'tab-code-btn';
+          copyBtn.textContent = 'Copy Code';
+          copyBtn.addEventListener('click', (e) => {
+            e.stopPropagation();
+            copyBtn.textContent = 'Copied!';
+            data.onCopyRoomCode?.();
+          });
+          actions.appendChild(copyBtn);
+        }
+        if (data.onSendEmote) {
+          const waveBtn = document.createElement('button');
+          waveBtn.type = 'button';
+          waveBtn.className = 'tab-code-btn';
+          waveBtn.textContent = 'Wave';
+          waveBtn.addEventListener('click', (e) => {
+            e.stopPropagation();
+            data.onSendEmote?.('wave');
+          });
+          actions.appendChild(waveBtn);
+        }
+        this.tabRoomTitleEl.appendChild(actions);
+      }
     }
     if (this.tabRoomTransportEl) {
       this.tabRoomTransportEl.textContent =
@@ -718,6 +762,19 @@ export class HUD {
         const right = document.createElement('div');
         right.className = 'tab-player-right';
 
+        if (peer.peerId !== data.localPeerId && data.localPos && data.peerPositions?.[peer.peerId]) {
+          const pPos = data.peerPositions[peer.peerId];
+          if (pPos.dim === data.localPos.dim) {
+            const distM = Math.round(
+              Math.hypot(pPos.x - data.localPos.x, pPos.y - data.localPos.y, pPos.z - data.localPos.z)
+            );
+            const distSpan = document.createElement('span');
+            distSpan.className = 'tab-peer-dist';
+            distSpan.textContent = `${distM}m`;
+            right.appendChild(distSpan);
+          }
+        }
+
         const dimSpan = document.createElement('span');
         dimSpan.textContent = peer.dimension.toUpperCase();
         const pingSpan = document.createElement('span');
@@ -725,6 +782,18 @@ export class HUD {
 
         right.appendChild(dimSpan);
         right.appendChild(pingSpan);
+
+        if (peer.peerId !== data.localPeerId && data.onTeleportToPeer) {
+          const tpBtn = document.createElement('button');
+          tpBtn.type = 'button';
+          tpBtn.className = 'tab-peer-tp';
+          tpBtn.textContent = 'TP';
+          tpBtn.addEventListener('click', (e) => {
+            e.stopPropagation();
+            data.onTeleportToPeer?.(peer.peerId);
+          });
+          right.appendChild(tpBtn);
+        }
 
         if (peer.peerId !== data.localPeerId && data.onTogglePeerMute) {
           const muteBtn = document.createElement('button');

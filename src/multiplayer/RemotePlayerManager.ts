@@ -32,6 +32,8 @@ interface RemoteAvatar {
   lastHeldId: number;
   voiceSpeaking: boolean;
   voiceMicActive: boolean;
+  emoteBanner?: 'wave' | 'celebrate' | 'here';
+  emoteUntilMs: number;
 }
 
 export class RemotePlayerManager {
@@ -63,6 +65,16 @@ export class RemotePlayerManager {
     for (const avatar of this.avatars.values()) {
       avatar.model.patchMaterials(patcher);
     }
+  }
+
+  public triggerEmote(peerId: string, emote: 'wave' | 'celebrate' | 'here') {
+    const avatar = this.avatars.get(peerId);
+    if (!avatar) return;
+    avatar.emoteBanner = emote;
+    avatar.emoteUntilMs = Date.now() + 3200;
+    avatar.swingPhase = 0.25;
+    const color = PLAYER_ACCENT_COLORS[avatar.colorIndex % PLAYER_ACCENT_COLORS.length] || '#38bdf8';
+    this.rebuildAvatarNametag(avatar, avatar.name, color, avatar.voiceSpeaking, avatar.emoteBanner);
   }
 
   public upsertPose(pose: RemotePlayerPose, summary?: PeerSummary) {
@@ -106,7 +118,8 @@ export class RemotePlayerManager {
         lastArmorKey: '',
         lastHeldId: -999,
         voiceSpeaking: false,
-        voiceMicActive: false
+        voiceMicActive: false,
+        emoteUntilMs: 0
       };
       this.avatars.set(pose.peerId, avatar);
     } else {
@@ -128,7 +141,8 @@ export class RemotePlayerManager {
         avatar.colorIndex = colorIdx;
         const color = PLAYER_ACCENT_COLORS[colorIdx % PLAYER_ACCENT_COLORS.length] || '#38bdf8';
         avatar.model.setShirtColor(color);
-        this.rebuildAvatarNametag(avatar, displayName, color, avatar.voiceSpeaking);
+        const activeEmote = avatar.emoteBanner && Date.now() < avatar.emoteUntilMs ? avatar.emoteBanner : undefined;
+        this.rebuildAvatarNametag(avatar, displayName, color, avatar.voiceSpeaking, activeEmote);
       }
 
       avatar.targetPose = { ...pose };
@@ -146,7 +160,8 @@ export class RemotePlayerManager {
     avatar.voiceSpeaking = state.speaking;
     if (prevSpeaking !== state.speaking) {
       const color = PLAYER_ACCENT_COLORS[avatar.colorIndex % PLAYER_ACCENT_COLORS.length] || '#38bdf8';
-      this.rebuildAvatarNametag(avatar, avatar.name, color, avatar.voiceSpeaking);
+      const activeEmote = avatar.emoteBanner && Date.now() < avatar.emoteUntilMs ? avatar.emoteBanner : undefined;
+      this.rebuildAvatarNametag(avatar, avatar.name, color, avatar.voiceSpeaking, activeEmote);
     }
   }
 
@@ -173,6 +188,13 @@ export class RemotePlayerManager {
       const inSameDim = pose.dim === localDimension;
       avatar.model.group.visible = inSameDim;
 
+      if (avatar.emoteBanner && nowMs >= avatar.emoteUntilMs) {
+        avatar.emoteBanner = undefined;
+        avatar.emoteUntilMs = 0;
+        const color = PLAYER_ACCENT_COLORS[avatar.colorIndex % PLAYER_ACCENT_COLORS.length] || '#38bdf8';
+        this.rebuildAvatarNametag(avatar, avatar.name, color, avatar.voiceSpeaking);
+      }
+
       if (avatar.nametag) {
         avatar.nametag.visible = inSameDim && !pose.sneaking;
       }
@@ -188,13 +210,20 @@ export class RemotePlayerManager {
       avatar.currYaw = lerpAngle(avatar.currYaw, pose.yaw, alpha);
       avatar.currPitch = THREE.MathUtils.lerp(avatar.currPitch, pose.pitch, alpha);
 
-      avatar.model.group.position.set(avatar.currX, avatar.currY, avatar.currZ);
+      const flyHover = pose.flying ? Math.sin(nowMs * 0.005) * 0.14 : 0;
+      avatar.model.group.position.set(avatar.currX, avatar.currY + flyHover, avatar.currZ);
       avatar.model.group.rotation.y = avatar.currYaw;
+      avatar.model.group.rotation.x = pose.swimming
+        ? 0.72
+        : pose.flying
+          ? Math.min(0.28, Math.hypot(pose.vx, pose.vz) * 0.03)
+          : 0;
 
       if (!inSameDim) continue;
 
-      if (pose.swinging) {
-        avatar.swingPhase = (avatar.swingPhase + dt * 4.5) % 1.0;
+      const waving = Boolean(avatar.emoteBanner && nowMs < avatar.emoteUntilMs);
+      if (pose.swinging || waving) {
+        avatar.swingPhase = (avatar.swingPhase + dt * (waving ? 6.0 : 4.5)) % 1.0;
       } else {
         avatar.swingPhase = 0;
       }
@@ -210,7 +239,7 @@ export class RemotePlayerManager {
         isMoving,
         pose.sprinting,
         pose.sneaking,
-        pose.swinging,
+        pose.swinging || waving,
         avatar.swingPhase,
         false,
         0
@@ -270,14 +299,20 @@ export class RemotePlayerManager {
     return best;
   }
 
-  private rebuildAvatarNametag(avatar: RemoteAvatar, name: string, accentHex: string, speaking: boolean = false) {
+  private rebuildAvatarNametag(
+    avatar: RemoteAvatar,
+    name: string,
+    accentHex: string,
+    speaking: boolean = false,
+    emoteBanner?: 'wave' | 'celebrate' | 'here'
+  ) {
     if (avatar.nametag) {
       avatar.model.group.remove(avatar.nametag);
     }
     avatar.nametagMat?.dispose();
     avatar.nametagTexture?.dispose();
 
-    const tag = this.createNametagSprite(name, accentHex, speaking);
+    const tag = this.createNametagSprite(name, accentHex, speaking, emoteBanner);
     if (tag) {
       tag.sprite.position.set(0, 2.18, 0);
       avatar.model.group.add(tag.sprite);
@@ -294,7 +329,8 @@ export class RemotePlayerManager {
   private createNametagSprite(
     name: string,
     accentHex: string,
-    speaking: boolean = false
+    speaking: boolean = false,
+    emoteBanner?: 'wave' | 'celebrate' | 'here'
   ): { sprite: THREE.Sprite; texture: THREE.CanvasTexture; material: THREE.SpriteMaterial } | null {
     if (typeof document === 'undefined') return null;
     const canvas = document.createElement('canvas');
@@ -304,17 +340,22 @@ export class RemotePlayerManager {
     if (!ctx) return null;
 
     ctx.clearRect(0, 0, canvas.width, canvas.height);
-    const label = speaking ? `◉ ${name}` : name;
+    const emotePrefix = emoteBanner === 'wave' ? '👋 ' : emoteBanner === 'here' ? '📍 ' : emoteBanner === 'celebrate' ? '★ ' : '';
+    const label = emotePrefix ? `${emotePrefix}${name}` : speaking ? `◉ ${name}` : name;
     ctx.font = 'bold 24px "Courier New", monospace';
     const measured = Math.min(242, Math.max(72, Math.ceil(ctx.measureText(label).width) + 28));
     const boxX = (canvas.width - measured) * 0.5;
 
-    ctx.fillStyle = speaking ? 'rgba(10, 46, 26, 0.84)' : 'rgba(10, 14, 22, 0.68)';
+    ctx.fillStyle = emoteBanner
+      ? 'rgba(30, 58, 108, 0.88)'
+      : speaking
+        ? 'rgba(10, 46, 26, 0.84)'
+        : 'rgba(10, 14, 22, 0.68)';
     ctx.fillRect(boxX, 6, measured, 34);
-    ctx.fillStyle = speaking ? '#4ade80' : accentHex;
+    ctx.fillStyle = emoteBanner ? '#fde047' : speaking ? '#4ade80' : accentHex;
     ctx.fillRect(boxX, 6, 5, 34);
-    if (speaking) {
-      ctx.strokeStyle = '#4ade80';
+    if (speaking || emoteBanner) {
+      ctx.strokeStyle = emoteBanner ? '#fde047' : '#4ade80';
       ctx.lineWidth = 2;
       ctx.strokeRect(boxX + 1, 7, measured - 2, 32);
     }
@@ -323,7 +364,7 @@ export class RemotePlayerManager {
     ctx.textBaseline = 'middle';
     ctx.fillStyle = 'rgba(0, 0, 0, 0.85)';
     ctx.fillText(label, canvas.width * 0.5 + 2, 24 + 1);
-    ctx.fillStyle = speaking ? '#dcfce7' : '#ffffff';
+    ctx.fillStyle = emoteBanner ? '#fef08a' : speaking ? '#dcfce7' : '#ffffff';
     ctx.fillText(label, canvas.width * 0.5, 23);
 
     const texture = new THREE.CanvasTexture(canvas);

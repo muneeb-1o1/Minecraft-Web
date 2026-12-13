@@ -47,6 +47,8 @@ export interface LocalPlayerSnapshot {
   sneaking: boolean;
   sprinting: boolean;
   swinging: boolean;
+  flying?: boolean;
+  swimming?: boolean;
   held: number;
   armor: [number, number, number, number];
   health: number;
@@ -67,6 +69,8 @@ export interface RemotePlayerPose {
   sneaking: boolean;
   sprinting: boolean;
   swinging: boolean;
+  flying?: boolean;
+  swimming?: boolean;
   held: number;
   armor: [number, number, number, number];
   health: number;
@@ -178,12 +182,15 @@ export class SessionManager {
   private joinReject: ((err: Error) => void) | null = null;
   private joinTimeoutTimer: ReturnType<typeof setTimeout> | null = null;
   private helloRetryTimer: ReturnType<typeof setInterval> | null = null;
+  private helloBurstTimer: ReturnType<typeof setInterval> | null = null;
+  private wasConnectedOnce: boolean = false;
   private lastWelcomeSentMs: Map<string, number> = new Map();
 
   // Engine UI & Gameplay Callbacks
   public onChatMessage?: (sender: string, text: string, kind: 'chat' | 'system' | 'death') => void;
   public onPeerListChanged?: (peers: PeerSummary[]) => void;
   public onRemotePose?: (pose: RemotePlayerPose, summary?: PeerSummary) => void;
+  public onRemoteEmote?: (peerId: string, name: string, emote: 'wave' | 'celebrate' | 'here', x: number, y: number, z: number) => void;
   public onPeerRemoved?: (peerId: string, name: string, reason?: string) => void;
   public onRemoteBlockFx?: (dim: WorkerDimension, x: number, y: number, z: number, block: Block, fx?: 'break' | 'place', prevBlock?: Block) => void;
   public onRemoteTntPrime?: (dim: WorkerDimension, x: number, y: number, z: number) => void;
@@ -194,6 +201,7 @@ export class SessionManager {
   public onPlayerDamage?: (dmg: number, attackerId: string, kx: number, ky: number, kz: number) => void;
   public onKicked?: (reason: string) => void;
   public onStatusChanged?: (status: TransportStatus, detail?: string) => void;
+  public onReconnected?: () => void;
   public onBecameHost?: () => void;
   public onWorldSnapshotApplied?: (snapshot: Extract<NetPacket, { t: 'world_snapshot' }>) => void;
   private _onVoicePacket?: (pkt: VoiceNetPacket) => void;
@@ -323,7 +331,7 @@ export class SessionManager {
         });
       };
 
-      const timeoutMs = opts.timeoutMs ?? 12000;
+      const timeoutMs = opts.timeoutMs ?? 15000;
       this.joinTimeoutTimer = setTimeout(() => {
         this.clearJoinTimers();
         if (this.joinReject) {
@@ -336,6 +344,17 @@ export class SessionManager {
       }, timeoutMs);
 
       sendHello();
+      let burstCount = 0;
+      this.helloBurstTimer = setInterval(() => {
+        if (++burstCount > 3 || !this.isActive || !this.joinReject) {
+          if (this.helloBurstTimer !== null) {
+            clearInterval(this.helloBurstTimer);
+            this.helloBurstTimer = null;
+          }
+          return;
+        }
+        sendHello();
+      }, 750);
       this.helloRetryTimer = setInterval(sendHello, 1100);
     });
   }
@@ -344,6 +363,10 @@ export class SessionManager {
     if (this.joinTimeoutTimer !== null) {
       clearTimeout(this.joinTimeoutTimer);
       this.joinTimeoutTimer = null;
+    }
+    if (this.helloBurstTimer !== null) {
+      clearInterval(this.helloBurstTimer);
+      this.helloBurstTimer = null;
     }
     if (this.helloRetryTimer !== null) {
       clearInterval(this.helloRetryTimer);
@@ -413,6 +436,22 @@ export class SessionManager {
     this.unsubTransport.push(
       transport.onPacket((pkt) => this.handleIncomingPacket(pkt)),
       transport.onStatusChange((status, detail) => {
+        if (status === 'connected') {
+          const isReconnect = this.wasConnectedOnce;
+          this.wasConnectedOnce = true;
+          if (isReconnect && this.isActive) {
+            if (!this.isHost) {
+              this.sendPacket({
+                v: 1,
+                t: 'hello',
+                peerId: this.peerId,
+                name: this.playerName,
+                protocol: PROTOCOL_VERSION
+              });
+            }
+            this.onReconnected?.();
+          }
+        }
         this.onStatusChanged?.(status, detail);
       })
     );
@@ -472,7 +511,7 @@ export class SessionManager {
   public sendPlayerState(pose: LocalPlayerSnapshot, force: boolean = false) {
     if (!this.isActive || !this.transport?.isConnected) return;
     const now = Date.now();
-    const sig = `${pose.dim}|${pose.sneaking}|${pose.swinging}|${pose.held}|${pose.gm}|${pose.armor.join(',')}`;
+    const sig = `${pose.dim}|${pose.sneaking}|${pose.swinging}|${Boolean(pose.flying)}|${Boolean(pose.swimming)}|${pose.held}|${pose.gm}|${pose.armor.join(',')}`;
     const elapsed = now - this.lastPoseSentMs;
     if (!force && sig === this.lastPoseSignature && elapsed < 55) {
       return;
@@ -504,10 +543,26 @@ export class SessionManager {
       sneaking: pose.sneaking,
       sprinting: pose.sprinting,
       swinging: pose.swinging,
+      ...(pose.flying ? { flying: true } : {}),
+      ...(pose.swimming ? { swimming: true } : {}),
       held: pose.held,
       armor: pose.armor,
       health: Number(pose.health.toFixed(1)),
       gm: pose.gm
+    });
+  }
+
+  public sendEmote(emote: 'wave' | 'celebrate' | 'here', pos: { x: number; y: number; z: number }) {
+    if (!this.isActive) return;
+    this.sendPacket({
+      v: 1,
+      t: 'emote',
+      peerId: this.peerId,
+      emote,
+      x: Number(pos.x.toFixed(2)),
+      y: Number(pos.y.toFixed(2)),
+      z: Number(pos.z.toFixed(2)),
+      ts: Date.now()
     });
   }
 
@@ -914,14 +969,13 @@ export class SessionManager {
       _to: pkt.peerId
     });
 
-    // Notify everyone else
-    this.sendPacket({
-      v: 1,
-      t: 'peer_join',
-      peer: summary
-    });
-
     if (isNew) {
+      // Notify everyone else only on fresh join so network handoff reconnects stay silent
+      this.sendPacket({
+        v: 1,
+        t: 'peer_join',
+        peer: summary
+      });
       this.onChatMessage?.('Server', `§e${summary.name} joined the game`, 'system');
     }
     this.onPeerListChanged?.(this.getSortedPeers());
@@ -1063,6 +1117,8 @@ export class SessionManager {
           sneaking: pkt.sneaking,
           sprinting: pkt.sprinting,
           swinging: pkt.swinging,
+          ...(pkt.flying ? { flying: true } : {}),
+          ...(pkt.swimming ? { swimming: true } : {}),
           held: pkt.held,
           armor: pkt.armor,
           health: pkt.health,
@@ -1078,6 +1134,12 @@ export class SessionManager {
           summary.gameMode = pkt.gm;
         }
         this.onRemotePose?.(pose, summary);
+        return;
+      }
+      case 'emote': {
+        if (pkt.peerId === this.peerId) return;
+        const senderName = this.peers.get(pkt.peerId)?.name || 'Friend';
+        this.onRemoteEmote?.(pkt.peerId, senderName, pkt.emote, pkt.x, pkt.y, pkt.z);
         return;
       }
       case 'block_set': {
@@ -1181,6 +1243,7 @@ export class SessionManager {
     this.peers.clear();
     this.remotePoses.clear();
     this.lastWelcomeSentMs.clear();
+    this.wasConnectedOnce = false;
     this.isActive = false;
     this.isHost = false;
     this.isWorldReady = false;
