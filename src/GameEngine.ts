@@ -32,16 +32,16 @@ import { Block, BLOCK_DEFS, ItemId } from './world/BlockTypes';
 import { RedstoneManager } from './gameplay/RedstoneManager';
 import { RenderBackend } from './render/RenderBackend';
 import { buildShareUrl, parseLaunchParams } from './config/ShareLink';
-import { normalizeRoomCode } from './multiplayer/Protocol';
-import type { RTXPipeline } from './shaders/RTXPipeline';
-import type { TradingGUI } from './ui/TradingGUI';
-import type { FurnaceGUI } from './ui/FurnaceGUI';
-import type { ChestGUI } from './ui/ChestGUI';
-import type { EnchantingGUI } from './ui/EnchantingGUI';
-import type { BrewingGUI } from './ui/BrewingGUI';
-import type { SessionManager, WorldSyncAdapter } from './multiplayer/SessionManager';
-import type { RemotePlayerManager } from './multiplayer/RemotePlayerManager';
-import type { VoiceManager } from './multiplayer/VoiceManager';
+import { normalizeRoomCode, generateRoomCode } from './multiplayer/Protocol';
+import { RTXPipeline } from './shaders/RTXPipeline';
+import { TradingGUI } from './ui/TradingGUI';
+import { FurnaceGUI } from './ui/FurnaceGUI';
+import { ChestGUI } from './ui/ChestGUI';
+import { EnchantingGUI } from './ui/EnchantingGUI';
+import { BrewingGUI } from './ui/BrewingGUI';
+import { SessionManager, WorldSyncAdapter } from './multiplayer/SessionManager';
+import { RemotePlayerManager } from './multiplayer/RemotePlayerManager';
+import { VoiceManager } from './multiplayer/VoiceManager';
 import type { WorkerDimension } from './world/ChunkWorker';
 import {
   AdaptiveFpsGuardian,
@@ -75,7 +75,6 @@ export class Game {
   public scene: THREE.Scene;
   public camera: THREE.PerspectiveCamera;
   public rtxPipeline: RTXPipeline | null = null;
-  private rtxPipelinePromise: Promise<RTXPipeline> | null = null;
   private activeGraphicsPreset: GraphicsPreset = 'medium';
   private activeGraphicsVariant: GraphicsVariant = 'photoreal';
   private launchPresetOverride: GraphicsPreset | null = null;
@@ -106,7 +105,7 @@ export class Game {
   public bedManager!: BedManager;
   public redstoneManager!: RedstoneManager;
 
-  // UI (secondary container GUIs load lazily without blocking initial boot)
+  // UI
   public dragDrop!: DragDropManager;
   public hud!: HUD;
   public inventoryGui!: InventoryGUI;
@@ -115,7 +114,6 @@ export class Game {
   public chestGui: ChestGUI | null = null;
   public enchantingGui: EnchantingGUI | null = null;
   public brewingGui: BrewingGUI | null = null;
-  private secondaryGuisPromise: Promise<void> | null = null;
 
   public debugScreen!: DebugScreen;
   public pauseMenu!: PauseMenu;
@@ -334,10 +332,9 @@ export class Game {
     }
     this.applyResolution(this.currentResolutionPreset, this.currentRenderScale);
 
-    // Do not block initial boot splash on secondary container GUIs or lazy shaders; warm them in background
     const activeCfg = GRAPHICS_PRESET_CONFIGS[this.activeGraphicsPreset];
     if (activeCfg?.pipelineEnabled && !this.rtxPipeline) {
-      void this.ensureRtxPipeline().catch(() => {});
+      this.ensureRtxPipeline();
     }
 
     const hasAutoLaunch = Boolean(this.pendingJoinRoom || this.pendingLaunchMeta);
@@ -348,12 +345,6 @@ export class Game {
       this.mainMenu.setBootProgress(88, this.pendingJoinRoom ? 'Connecting to Co-op Room...' : 'Launching World...');
     }
     this.isBootReady = true;
-
-    if (typeof setTimeout === 'function') {
-      setTimeout(() => {
-        void this.ensureSecondaryGuis().catch(() => {});
-      }, 300);
-    }
 
     if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator && typeof performance !== 'undefined') {
       const urls = Array.from(
@@ -405,99 +396,77 @@ export class Game {
     this.startLoop();
   }
 
-  private async ensureRtxPipeline(): Promise<RTXPipeline> {
+  private ensureRtxPipeline(): RTXPipeline {
     if (this.rtxPipeline) return this.rtxPipeline;
-    if (!this.rtxPipelinePromise) {
-      this.rtxPipelinePromise = import('./shaders/RTXPipeline').then(({ RTXPipeline }) => {
-        const pipe = new RTXPipeline(this.renderer, this.scene, this.camera);
-        pipe.onOpaqueSnapshot = (snap) => {
-          this.world?.updateOpaqueSnapshot?.(snap);
-        };
-        this.rtxPipeline = pipe;
-        const preset = this.activeGraphicsPreset || this.options?.currentGraphicsPreset || 'medium';
-        pipe.setGraphicsPreset(preset);
-        pipe.setGraphicsVariant(this.activeGraphicsVariant);
-        if (pipe.isEnabled) {
-          this.renderer.toneMapping = THREE.NoToneMapping;
-          this.renderer.toneMappingExposure = 1.0;
-        }
-        if (this.desiredBloomOverride !== null && pipe.bloomEnabled !== this.desiredBloomOverride) {
-          pipe.toggleBloom();
-        }
-        if (this.desiredGodRaysOverride !== null && pipe.godRaysEnabled !== this.desiredGodRaysOverride) {
-          pipe.toggleGodRays();
-        }
-        if (this.desiredExposure !== null && pipe.gradingPass?.uniforms?.exposure) {
-          pipe.gradingPass.uniforms.exposure.value = this.desiredExposure;
-        }
-        const dims = calculateRenderDimensions(
-          this.currentResolutionPreset,
-          this.currentRenderScale,
-          window.innerWidth,
-          window.innerHeight,
-          window.devicePixelRatio || 1,
-          isEligibleMobileDevice() ? 1.0 : (GRAPHICS_PRESET_CONFIGS[preset]?.maxDpr ?? 1.25)
-        );
-        pipe.setSize(dims.width, dims.height);
-        return pipe;
-      }).catch((err) => {
-        this.rtxPipelinePromise = null;
-        throw err;
-      });
+    const pipe = new RTXPipeline(this.renderer, this.scene, this.camera);
+    pipe.onOpaqueSnapshot = (snap) => {
+      this.world?.updateOpaqueSnapshot?.(snap);
+    };
+    this.rtxPipeline = pipe;
+    const preset = this.activeGraphicsPreset || this.options?.currentGraphicsPreset || 'medium';
+    pipe.setGraphicsPreset(preset);
+    pipe.setGraphicsVariant(this.activeGraphicsVariant);
+    if (pipe.isEnabled) {
+      this.renderer.toneMapping = THREE.NoToneMapping;
+      this.renderer.toneMappingExposure = 1.0;
     }
-    return this.rtxPipelinePromise;
+    if (this.desiredBloomOverride !== null && pipe.bloomEnabled !== this.desiredBloomOverride) {
+      pipe.toggleBloom();
+    }
+    if (this.desiredGodRaysOverride !== null && pipe.godRaysEnabled !== this.desiredGodRaysOverride) {
+      pipe.toggleGodRays();
+    }
+    if (this.desiredExposure !== null && pipe.gradingPass?.uniforms?.exposure) {
+      pipe.gradingPass.uniforms.exposure.value = this.desiredExposure;
+    }
+    const dims = calculateRenderDimensions(
+      this.currentResolutionPreset,
+      this.currentRenderScale,
+      window.innerWidth,
+      window.innerHeight,
+      window.devicePixelRatio || 1,
+      isEligibleMobileDevice() ? 1.0 : (GRAPHICS_PRESET_CONFIGS[preset]?.maxDpr ?? 1.25)
+    );
+    pipe.setSize(dims.width, dims.height);
+    return pipe;
   }
 
-  private async ensureSecondaryGuis(): Promise<void> {
+  private ensureSecondaryGuis(): void {
     if (this.tradingGui && this.furnaceGui && this.chestGui && this.enchantingGui && this.brewingGui) return;
-    if (!this.secondaryGuisPromise) {
-      this.secondaryGuisPromise = Promise.all([
-        import('./ui/TradingGUI'),
-        import('./ui/FurnaceGUI'),
-        import('./ui/ChestGUI'),
-        import('./ui/EnchantingGUI'),
-        import('./ui/BrewingGUI')
-      ]).then(([{ TradingGUI }, { FurnaceGUI }, { ChestGUI }, { EnchantingGUI }, { BrewingGUI }]) => {
-        this.tradingGui = new TradingGUI(this.player, this.inventory, this.atlas, this.sounds);
-        this.furnaceGui = new FurnaceGUI(
-          this.player,
-          this.inventory,
-          this.furnaceManager,
-          this.atlas,
-          this.sounds,
-          this.dragDrop
-        );
-        this.chestGui = new ChestGUI(
-          this.player,
-          this.inventory,
-          this.chestManager,
-          this.atlas,
-          this.sounds,
-          this.dragDrop
-        );
-        this.enchantingGui = new EnchantingGUI(
-          this.player,
-          this.inventory,
-          this.atlas,
-          this.interaction.enchantingManager,
-          this.dragDrop
-        );
-        this.brewingGui = new BrewingGUI(
-          this.player,
-          this.inventory,
-          this.brewingManager,
-          this.atlas,
-          this.sounds,
-          this.dragDrop
-        );
-        this.tradingGui.advancements = this.advancements;
-        this.furnaceGui.advancements = this.advancements;
-      }).catch((err) => {
-        this.secondaryGuisPromise = null;
-        throw err;
-      });
-    }
-    return this.secondaryGuisPromise;
+    this.tradingGui = new TradingGUI(this.player, this.inventory, this.atlas, this.sounds);
+    this.furnaceGui = new FurnaceGUI(
+      this.player,
+      this.inventory,
+      this.furnaceManager,
+      this.atlas,
+      this.sounds,
+      this.dragDrop
+    );
+    this.chestGui = new ChestGUI(
+      this.player,
+      this.inventory,
+      this.chestManager,
+      this.atlas,
+      this.sounds,
+      this.dragDrop
+    );
+    this.enchantingGui = new EnchantingGUI(
+      this.player,
+      this.inventory,
+      this.atlas,
+      this.interaction.enchantingManager,
+      this.dragDrop
+    );
+    this.brewingGui = new BrewingGUI(
+      this.player,
+      this.inventory,
+      this.brewingManager,
+      this.atlas,
+      this.sounds,
+      this.dragDrop
+    );
+    this.tradingGui.advancements = this.advancements;
+    this.furnaceGui.advancements = this.advancements;
   }
 
   private lastAppliedRenderWidth: number = 0;
@@ -579,16 +548,11 @@ export class Game {
     if (cfg.pipelineEnabled) {
       this.desiredBloomOverride = null;
       this.desiredGodRaysOverride = null;
-      if (this.rtxPipeline) {
-        this.rtxPipeline.setGraphicsPreset(normalized);
-        this.rtxPipeline.setGraphicsVariant(this.activeGraphicsVariant);
-        this.renderer.toneMapping = THREE.NoToneMapping;
-        this.renderer.toneMappingExposure = 1.0;
-      } else {
-        this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-        this.renderer.toneMappingExposure = cfg.exposure * vCfg.exposureMult;
-        void this.ensureRtxPipeline();
-      }
+      const pipe = this.ensureRtxPipeline();
+      pipe.setGraphicsPreset(normalized);
+      pipe.setGraphicsVariant(this.activeGraphicsVariant);
+      this.renderer.toneMapping = THREE.NoToneMapping;
+      this.renderer.toneMappingExposure = 1.0;
     } else {
       this.rtxPipeline?.setGraphicsPreset(normalized);
       this.rtxPipeline?.setGraphicsVariant(this.activeGraphicsVariant);
@@ -887,22 +851,12 @@ export class Game {
         toggleOrientation: () => { void this.handleOrientationToggle(); },
         setTouchHaptics: (enabled) => this.controls.setTouchHaptics(enabled),
         toggleGodRays: () => {
-          if (this.rtxPipeline) {
-            return this.rtxPipeline.toggleGodRays();
-          }
-          const next = !(this.desiredGodRaysOverride ?? this.options.godRaysEnabled);
-          this.desiredGodRaysOverride = next;
-          if (next) void this.ensureRtxPipeline();
-          return next;
+          const pipe = this.rtxPipeline ?? this.ensureRtxPipeline();
+          return pipe.toggleGodRays();
         },
         toggleBloom: () => {
-          if (this.rtxPipeline) {
-            return this.rtxPipeline.toggleBloom();
-          }
-          const next = !(this.desiredBloomOverride ?? this.options.bloomEnabled);
-          this.desiredBloomOverride = next;
-          if (next) void this.ensureRtxPipeline();
-          return next;
+          const pipe = this.rtxPipeline ?? this.ensureRtxPipeline();
+          return pipe.toggleBloom();
         },
         setFogEnabled: (enabled) => this.setFogEnabled(enabled),
         setAutoStep: (enabled) => this.setAutoStep(enabled)
@@ -921,21 +875,26 @@ export class Game {
       WorldStorage.saveOptions(this.options.getSettingsState());
     };
 
-    // Lazy Container Interactions
+    // Container Interactions
     this.interaction.onOpenTrading = () => {
-      void this.ensureSecondaryGuis().then(() => this.tradingGui?.open());
+      this.ensureSecondaryGuis();
+      this.tradingGui?.open();
     };
     this.interaction.onOpenFurnace = (pos) => {
-      void this.ensureSecondaryGuis().then(() => this.furnaceGui?.open(pos));
+      this.ensureSecondaryGuis();
+      this.furnaceGui?.open(pos);
     };
     this.interaction.onOpenChest = (pos) => {
-      void this.ensureSecondaryGuis().then(() => this.chestGui?.open(pos));
+      this.ensureSecondaryGuis();
+      this.chestGui?.open(pos);
     };
     this.interaction.onOpenEnchanting = (pos) => {
-      void this.ensureSecondaryGuis().then(() => this.enchantingGui?.open(pos));
+      this.ensureSecondaryGuis();
+      this.enchantingGui?.open(pos);
     };
     this.interaction.onOpenBrewing = (pos) => {
-      void this.ensureSecondaryGuis().then(() => this.brewingGui?.open(pos));
+      this.ensureSecondaryGuis();
+      this.brewingGui?.open(pos);
     };
 
     // Bed & Sleep
@@ -954,7 +913,8 @@ export class Game {
 
     // Mobs
     this.mobManager.onVillagerInteract = () => {
-      void this.ensureSecondaryGuis().then(() => this.tradingGui?.open());
+      this.ensureSecondaryGuis();
+      this.tradingGui?.open();
     };
     this.mobManager.onPlayerDamage = (dmg) => this.player.takeDamage(dmg);
     this.mobManager.onSpawnDropItem = (id, count, pos) => {
@@ -1526,7 +1486,7 @@ export class Game {
     if (!this.isBootReady) {
       await this.bootPromise;
     }
-    void this.ensureSecondaryGuis().catch(() => {});
+    this.ensureSecondaryGuis();
     this.mainMenu.hideTitleScreen();
     this.isInGame = true;
     this.currentWorldMeta = meta;
@@ -1608,7 +1568,8 @@ export class Game {
     };
     this.interaction.mobManager = this.mobManager;
     this.mobManager.onVillagerInteract = () => {
-      void this.ensureSecondaryGuis().then(() => this.tradingGui?.open());
+      this.ensureSecondaryGuis();
+      this.tradingGui?.open();
     };
     this.mobManager.onPlayerDamage = (dmg) => this.player.takeDamage(dmg);
     this.mobManager.onSpawnDropItem = (id, count, pos) => {
@@ -2313,21 +2274,6 @@ export class Game {
     }
   }
 
-  private async loadMultiplayerRuntime() {
-    const [sessionMod, remoteMod, protoMod, voiceMod] = await Promise.all([
-      import('./multiplayer/SessionManager'),
-      import('./multiplayer/RemotePlayerManager'),
-      import('./multiplayer/Protocol'),
-      import('./multiplayer/VoiceManager')
-    ]);
-    return {
-      SessionManager: sessionMod.SessionManager,
-      RemotePlayerManager: remoteMod.RemotePlayerManager,
-      generateRoomCode: protoMod.generateRoomCode,
-      VoiceManager: voiceMod.VoiceManager
-    };
-  }
-
   private bindVoiceSession(
     session: SessionManager,
     remoteMgr: RemotePlayerManager,
@@ -2521,7 +2467,6 @@ export class Game {
   private async hostCoopFromMenu(opts: { playerName: string; worldMeta?: WorldSaveMetadata; pvp: boolean; relayUrl?: string; preferredMode?: 'creative' | 'survival' }) {
     if (!this.isBootReady) await this.bootPromise;
     this.teardownMultiplayer();
-    const { SessionManager, RemotePlayerManager, generateRoomCode, VoiceManager } = await this.loadMultiplayerRuntime();
     const relayUrl = opts.relayUrl?.trim() || undefined;
 
     let targetMeta = opts.worldMeta;
@@ -2582,7 +2527,6 @@ export class Game {
       this.player.showToast(`Room active: ${this.multiplayer.roomCode}`);
       return;
     }
-    const { SessionManager, RemotePlayerManager, generateRoomCode, VoiceManager } = await this.loadMultiplayerRuntime();
     const relayUrl = this.activeCoopRelayUrl || this.mainMenu.getPreferredRelayUrl();
     const roomCode = generateRoomCode();
     const playerName = this.mainMenu.getPreferredPlayerName();
@@ -2631,7 +2575,6 @@ export class Game {
       throw new Error('Invalid room code. Use 6 uppercase letters/numbers (A-Z, 2-9).');
     }
     this.teardownMultiplayer();
-    const { SessionManager, RemotePlayerManager, VoiceManager } = await this.loadMultiplayerRuntime();
     const relayUrl = opts.relayUrl?.trim() || undefined;
 
     const session = new SessionManager();

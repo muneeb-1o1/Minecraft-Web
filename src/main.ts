@@ -3,8 +3,6 @@ import { MainMenu, WorldSaveMetadata } from './ui/MainMenu';
 import { WorldStorage } from './persistence/WorldStorage';
 import { parseLaunchParams } from './config/ShareLink';
 
-const engineModulePromise = typeof document !== 'undefined' ? import('./GameEngine') : null;
-
 function bootShell() {
   const canvas = document.getElementById('webgl-canvas') as HTMLCanvasElement;
   const sounds = new SoundManager();
@@ -40,11 +38,22 @@ function bootShell() {
     }
   };
 
-  // Start GameEngine immediately without waiting an extra animation frame
-  void (engineModulePromise ?? import('./GameEngine')).then(({ Game }) => {
-    engineLoaded = true;
-    new Game(canvas, sounds, mainMenu, pendingLaunch);
-  });
+  const startEngineLoad = () => {
+    void import('./GameEngine').then(({ Game }) => {
+      engineLoaded = true;
+      new Game(canvas, sounds, mainMenu, pendingLaunch);
+    });
+  };
+
+  if (pendingLaunch || launchParams.room || launchParams.bench || launchParams.edition === 'v1.0') {
+    startEngineLoad();
+  } else if (typeof requestAnimationFrame === 'function') {
+    requestAnimationFrame(() => {
+      setTimeout(startEngineLoad, 0);
+    });
+  } else {
+    setTimeout(startEngineLoad, 0);
+  }
 }
 
 export function warmServiceWorkerAssetCache() {
