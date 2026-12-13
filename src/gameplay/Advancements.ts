@@ -169,7 +169,7 @@ export class AdvancementManager {
     if (!this.container) return;
 
     // Clear any existing toast
-    this.container.innerHTML = '';
+    this.container.textContent = '';
     if (this.toastTimer !== null) {
       clearTimeout(this.toastTimer);
       this.toastTimer = null;
@@ -177,14 +177,32 @@ export class AdvancementManager {
 
     const toast = document.createElement('div');
     toast.className = 'advancement-toast';
-    toast.innerHTML = `
-      <div class="adv-icon" style="background: ${def.iconBg};">${def.iconChar}</div>
-      <div class="adv-content">
-        <div class="adv-header">Advancement Made!</div>
-        <div class="adv-title">${def.title}</div>
-        <div class="adv-desc">${def.description}</div>
-      </div>
-    `;
+
+    const iconEl = document.createElement('div');
+    iconEl.className = 'adv-icon';
+    iconEl.style.background = def.iconBg;
+    iconEl.textContent = def.iconChar;
+
+    const contentEl = document.createElement('div');
+    contentEl.className = 'adv-content';
+
+    const headerEl = document.createElement('div');
+    headerEl.className = 'adv-header';
+    headerEl.textContent = 'Advancement Made!';
+
+    const titleEl = document.createElement('div');
+    titleEl.className = 'adv-title';
+    titleEl.textContent = def.title;
+
+    const descEl = document.createElement('div');
+    descEl.className = 'adv-desc';
+    descEl.textContent = def.description;
+
+    contentEl.appendChild(headerEl);
+    contentEl.appendChild(titleEl);
+    contentEl.appendChild(descEl);
+    toast.appendChild(iconEl);
+    toast.appendChild(contentEl);
 
     this.container.appendChild(toast);
 

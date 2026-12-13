@@ -1,4 +1,5 @@
 import { defineConfig, type Plugin } from 'vite';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import zlib from 'node:zlib';
@@ -84,8 +85,34 @@ function injectCriticalPreloadsPlugin(): Plugin {
   };
 }
 
+function stampServiceWorkerPlugin(): Plugin {
+  return {
+    name: 'stamp-service-worker',
+    apply: 'build',
+    closeBundle() {
+      const outDir = path.resolve(process.cwd(), 'dist');
+      const swPath = path.join(outDir, 'sw.js');
+      const assetsDir = path.join(outDir, 'assets');
+      if (!fs.existsSync(swPath) || !fs.existsSync(assetsDir)) return;
+      const files = fs
+        .readdirSync(assetsDir)
+        .filter((f) => !f.endsWith('.gz') && !f.endsWith('.br'))
+        .sort();
+      const hash = crypto.createHash('sha256').update(files.join('|')).digest('hex').slice(0, 8);
+      const sw = fs.readFileSync(swPath, 'utf8');
+      if (sw.includes('__MC_WEB_CACHE_VERSION__')) {
+        fs.writeFileSync(
+          swPath,
+          sw.replace(/__MC_WEB_CACHE_VERSION__/g, `mc-web-horizon-${hash}`),
+          'utf8'
+        );
+      }
+    }
+  };
+}
+
 export default defineConfig({
-  plugins: [wsRoomRelayPlugin(), injectCriticalPreloadsPlugin(), precompressAssetsPlugin()],
+  plugins: [wsRoomRelayPlugin(), injectCriticalPreloadsPlugin(), stampServiceWorkerPlugin(), precompressAssetsPlugin()],
   server: {
     port: 5173,
     host: true

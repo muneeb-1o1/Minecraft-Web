@@ -292,6 +292,7 @@ export type NetPacket =
       t: 'kick';
       targetPeerId: string;
       reason: string;
+      byPeerId?: string;
       _to?: string;
     }
   | {
@@ -876,7 +877,7 @@ export function parseNetPacket(raw: unknown): NetPacket | null {
         peerId: obj.peerId.slice(0, 48),
         itemUid: obj.itemUid.slice(0, 48)
       };
-    case 'player_damage':
+    case 'player_damage': {
       if (
         typeof obj.targetPeerId !== 'string' ||
         typeof obj.attackerId !== 'string' ||
@@ -884,17 +885,19 @@ export function parseNetPacket(raw: unknown): NetPacket | null {
       ) {
         return null;
       }
+      const clampKb = (val: unknown) => (isFiniteNum(val) ? Math.max(-12, Math.min(12, val)) : 0);
       return {
         v: 1,
         t: 'player_damage',
         targetPeerId: obj.targetPeerId.slice(0, 48),
         attackerId: obj.attackerId.slice(0, 48),
         damage: Math.max(0, Math.min(40, obj.damage)),
-        kx: isFiniteNum(obj.kx) ? obj.kx : 0,
-        ky: isFiniteNum(obj.ky) ? obj.ky : 0,
-        kz: isFiniteNum(obj.kz) ? obj.kz : 0,
+        kx: clampKb(obj.kx),
+        ky: clampKb(obj.ky),
+        kz: clampKb(obj.kz),
         _to: typeof obj._to === 'string' ? obj._to.slice(0, 48) : undefined
       };
+    }
     case 'tnt_prime':
       if (typeof obj.peerId !== 'string' || !isFiniteNum(obj.x) || !isFiniteNum(obj.y) || !isFiniteNum(obj.z)) {
         return null;
@@ -928,15 +931,18 @@ export function parseNetPacket(raw: unknown): NetPacket | null {
         pingMs: isFiniteNum(obj.pingMs) ? Math.max(0, Math.round(obj.pingMs)) : undefined,
         _to: typeof obj._to === 'string' ? obj._to.slice(0, 48) : undefined
       };
-    case 'kick':
+    case 'kick': {
       if (typeof obj.targetPeerId !== 'string') return null;
+      const byRaw = typeof obj.byPeerId === 'string' ? obj.byPeerId.trim().slice(0, 48) : '';
       return {
         v: 1,
         t: 'kick',
         targetPeerId: obj.targetPeerId.slice(0, 48),
         reason: typeof obj.reason === 'string' ? obj.reason.slice(0, 120) : 'Kicked from room',
+        byPeerId: byRaw || undefined,
         _to: typeof obj._to === 'string' ? obj._to.slice(0, 48) : undefined
       };
+    }
     case 'voice_offer':
     case 'voice_answer': {
       if (

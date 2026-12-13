@@ -126,7 +126,8 @@ export class MemoryRelayHub {
         v: 1,
         t: 'kick',
         targetPeerId: peerId,
-        reason: `Room is full (max ${MAX_ROOM_PLAYERS} players)`
+        reason: `Room is full (max ${MAX_ROOM_PLAYERS} players)`,
+        byPeerId: '_relay'
       });
       transport.forceDisconnect('Room is full');
       return;
