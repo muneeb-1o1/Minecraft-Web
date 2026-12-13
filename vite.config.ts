@@ -52,8 +52,40 @@ function precompressAssetsPlugin(): Plugin {
   };
 }
 
+function injectCriticalPreloadsPlugin(): Plugin {
+  return {
+    name: 'inject-critical-preloads',
+    apply: 'build',
+    closeBundle() {
+      const outDir = path.resolve(process.cwd(), 'dist');
+      const htmlPath = path.join(outDir, 'index.html');
+      const assetsDir = path.join(outDir, 'assets');
+      if (!fs.existsSync(htmlPath) || !fs.existsSync(assetsDir)) return;
+      const files = fs.readdirSync(assetsDir);
+      const priorityPatterns = [
+        /^three-core-.*\.js$/,
+        /^GameEngine-.*\.js$/,
+        /^ChunkWorker-.*\.js$/
+      ];
+      let html = fs.readFileSync(htmlPath, 'utf8');
+      const links: string[] = [];
+      for (const pattern of priorityPatterns) {
+        const match = files.find((f) => pattern.test(f));
+        if (!match) continue;
+        const href = `/assets/${match}`;
+        if (html.includes(href)) continue;
+        links.push(`  <link rel="modulepreload" crossorigin href="${href}">`);
+      }
+      if (links.length > 0 && html.includes('</head>')) {
+        html = html.replace('</head>', `${links.join('\n')}\n</head>`);
+        fs.writeFileSync(htmlPath, html, 'utf8');
+      }
+    }
+  };
+}
+
 export default defineConfig({
-  plugins: [wsRoomRelayPlugin(), precompressAssetsPlugin()],
+  plugins: [wsRoomRelayPlugin(), injectCriticalPreloadsPlugin(), precompressAssetsPlugin()],
   server: {
     port: 5173,
     host: true

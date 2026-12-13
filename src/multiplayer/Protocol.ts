@@ -343,9 +343,35 @@ export function generateRoomCode(): string {
   return code;
 }
 
+export function extractRoomCodeCandidate(raw: string): string {
+  const trimmed = raw.trim();
+  const match = trimmed.match(/(?:[?&]|^)room=([^&#\s]+)/i);
+  if (match && match[1]) {
+    try {
+      return decodeURIComponent(match[1]);
+    } catch {
+      return match[1];
+    }
+  }
+  return trimmed;
+}
+
+export function sanitizeRoomCodeInput(raw: string | null | undefined): string {
+  if (typeof raw !== 'string') return '';
+  return extractRoomCodeCandidate(raw)
+    .toUpperCase()
+    .replace(/[^A-Z0-9]/g, '')
+    .slice(0, ROOM_CODE_LENGTH);
+}
+
+export function hasAmbiguousRoomCodeChars(raw: string | null | undefined): boolean {
+  if (typeof raw !== 'string') return false;
+  return /[01OI]/i.test(extractRoomCodeCandidate(raw));
+}
+
 export function normalizeRoomCode(raw: string | null | undefined): string | null {
   if (typeof raw !== 'string') return null;
-  const cleaned = raw.trim().toUpperCase().replace(/[\s-]+/g, '');
+  const cleaned = extractRoomCodeCandidate(raw).trim().toUpperCase().replace(/[\s-]+/g, '');
   if (cleaned.length !== ROOM_CODE_LENGTH) return null;
   for (let i = 0; i < cleaned.length; i++) {
     if (!ROOM_CHAR_SET.has(cleaned[i])) return null;

@@ -1,6 +1,12 @@
 import { SoundManager } from '../audio/SoundManager';
-import { MILESTONE_V1_LIVE_URL } from '../config/ShareLink';
+import { MILESTONE_V1_LIVE_URL, parseLaunchParams } from '../config/ShareLink';
 import { migrateWorldState, SerializedWorldState, WorldStorage } from '../persistence/WorldStorage';
+import {
+  hasAmbiguousRoomCodeChars,
+  normalizeRoomCode,
+  ROOM_CODE_LENGTH,
+  sanitizeRoomCodeInput
+} from '../multiplayer/Protocol';
 
 export interface WorldSaveMetadata {
   id: string;
@@ -30,12 +36,13 @@ export class MainMenu {
   private coopRelayInput: HTMLInputElement | null = null;
   private coopHostWorldSelect: HTMLSelectElement | null = null;
   private coopPvpCheckbox: HTMLInputElement | null = null;
+  private coopActionBusy: boolean = false;
   private loadingScreenEl: HTMLElement;
   private loadingBarFill: HTMLElement;
   private loadingStatus: HTMLElement;
 
   private selectedWorldId: string | null = null;
-  public onStartWorld?: (meta: WorldSaveMetadata) => void;
+  public onStartWorld?: (meta: WorldSaveMetadata) => Promise<void> | void;
   public onPlayV1Local?: () => void;
   public onHostRoom?: (opts: { playerName: string; worldMeta?: WorldSaveMetadata; pvp: boolean; relayUrl?: string }) => Promise<void> | void;
   public onJoinRoom?: (opts: { roomCode: string; playerName: string; relayUrl?: string }) => Promise<void> | void;
@@ -126,7 +133,7 @@ export class MainMenu {
       if (this.loadingBarFill) this.loadingBarFill.style.width = '0%';
     };
     if (typeof window !== 'undefined' && typeof setTimeout === 'function') {
-      window.setTimeout(finishHide, 120);
+      window.setTimeout(finishHide, 85);
     } else {
       finishHide();
     }
@@ -291,33 +298,109 @@ export class MainMenu {
       this.closeMultiplayerModal();
     });
 
+    const applyRoomCodeSanitization = (rawOverride?: string) => {
+      if (!this.coopRoomCodeInput) return;
+      const input = this.coopRoomCodeInput;
+      const raw = rawOverride !== undefined ? rawOverride : input.value;
+      const selStart = input.selectionStart ?? raw.length;
+      const sanitized = sanitizeRoomCodeInput(raw);
+
+      // Compute caret position aligned to kept alphanumeric characters
+      let targetCaret = sanitized.length;
+      if (rawOverride === undefined) {
+        let keptBeforeCaret = 0;
+        const limit = Math.min(selStart, raw.length);
+        for (let i = 0; i < limit; i++) {
+          if (/[A-Za-z0-9]/.test(raw[i])) {
+            keptBeforeCaret++;
+          }
+        }
+        targetCaret = Math.min(sanitized.length, keptBeforeCaret);
+      }
+
+      if (input.value !== sanitized) {
+        input.value = sanitized;
+        if (typeof document !== 'undefined' && document.activeElement === input && typeof input.setSelectionRange === 'function') {
+          try {
+            input.setSelectionRange(targetCaret, targetCaret);
+          } catch {
+            // ignore unsupported input selection environments
+          }
+        }
+      }
+
+      if (hasAmbiguousRoomCodeChars(raw)) {
+        this.setMultiplayerStatus('Room codes use uppercase A-Z and 2-9 (no 0, 1, O, or I).', true);
+      }
+    };
+
     this.coopRoomCodeInput?.addEventListener('input', () => {
-      if (this.coopRoomCodeInput) {
-        this.coopRoomCodeInput.value = this.coopRoomCodeInput.value
-          .toUpperCase()
-          .replace(/[^A-Z0-9]/g, '')
-          .slice(0, 6);
+      applyRoomCodeSanitization();
+    });
+    this.coopRoomCodeInput?.addEventListener('change', () => {
+      applyRoomCodeSanitization();
+    });
+    this.coopRoomCodeInput?.addEventListener('compositionend', () => {
+      applyRoomCodeSanitization();
+    });
+    this.coopRoomCodeInput?.addEventListener('paste', (e) => {
+      const pasted = e.clipboardData?.getData('text');
+      if (!pasted) return;
+      e.preventDefault();
+      if (pasted.includes('relay=')) {
+        const parsedPaste = parseLaunchParams(pasted.includes('?') ? pasted.slice(pasted.indexOf('?')) : pasted);
+        if (parsedPaste.relay && this.coopRelayInput && !this.coopRelayInput.value.trim()) {
+          this.coopRelayInput.value = parsedPaste.relay;
+        }
+      }
+      applyRoomCodeSanitization(pasted);
+    });
+    this.coopRoomCodeInput?.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        document.getElementById('coop-join-btn')?.click();
       }
     });
 
+    const setCoopBusy = (busy: boolean) => {
+      this.coopActionBusy = busy;
+      const joinBtn = document.getElementById('coop-join-btn') as HTMLButtonElement | null;
+      const hostBtn = document.getElementById('coop-host-start-btn') as HTMLButtonElement | null;
+      if (joinBtn) joinBtn.disabled = busy;
+      if (hostBtn) hostBtn.disabled = busy;
+    };
+
     document.getElementById('coop-join-btn')?.addEventListener('click', async () => {
+      if (this.coopActionBusy) return;
       this.sounds.playClick();
       const playerName = this.readAndPersistPlayerName();
-      const code = (this.coopRoomCodeInput?.value || '').trim().toUpperCase();
+      if (this.coopRoomCodeInput) {
+        this.coopRoomCodeInput.value = sanitizeRoomCodeInput(this.coopRoomCodeInput.value);
+      }
+      const rawCode = this.coopRoomCodeInput?.value || '';
       const relayUrl = this.readAndPersistRelayUrl();
-      if (code.length !== 6) {
-        this.setMultiplayerStatus('Enter a valid 6-character room code.', true);
+      if (rawCode.length !== ROOM_CODE_LENGTH) {
+        this.setMultiplayerStatus('Enter a valid 6-character uppercase room code.', true);
         return;
       }
+      const code = normalizeRoomCode(rawCode);
+      if (!code) {
+        this.setMultiplayerStatus('Room codes use uppercase A-Z and 2-9 (no 0, 1, O, or I).', true);
+        return;
+      }
+      setCoopBusy(true);
       this.setMultiplayerStatus(`Connecting to room ${code}...`, false);
       try {
         await this.onJoinRoom?.({ roomCode: code, playerName, relayUrl });
       } catch (err) {
         this.setMultiplayerStatus(err instanceof Error ? err.message : 'Failed to join room', true);
+      } finally {
+        setCoopBusy(false);
       }
     });
 
     document.getElementById('coop-host-start-btn')?.addEventListener('click', async () => {
+      if (this.coopActionBusy) return;
       this.sounds.playClick();
       const playerName = this.readAndPersistPlayerName();
       const selectedId = this.coopHostWorldSelect?.value || '';
@@ -325,11 +408,14 @@ export class MainMenu {
       const worldMeta = worlds.find((w) => w.id === selectedId);
       const pvp = Boolean(this.coopPvpCheckbox?.checked);
       const relayUrl = this.readAndPersistRelayUrl();
+      setCoopBusy(true);
       this.setMultiplayerStatus('Creating room...', false);
       try {
         await this.onHostRoom?.({ playerName, worldMeta, pvp, relayUrl });
       } catch (err) {
         this.setMultiplayerStatus(err instanceof Error ? err.message : 'Failed to host room', true);
+      } finally {
+        setCoopBusy(false);
       }
     });
 
@@ -431,6 +517,22 @@ export class MainMenu {
       this.worldSelectScreenEl.classList.remove('hidden');
     });
 
+    const submitCreateWorld = () => {
+      document.getElementById('confirm-create-world-btn')?.click();
+    };
+    document.getElementById('new-world-name')?.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        submitCreateWorld();
+      }
+    });
+    document.getElementById('new-world-seed')?.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        submitCreateWorld();
+      }
+    });
+
     document.getElementById('confirm-create-world-btn')?.addEventListener('click', () => {
       this.sounds.playClick();
       const nameInput = document.getElementById('new-world-name') as HTMLInputElement;
@@ -464,6 +566,29 @@ export class MainMenu {
       this.createWorldScreenEl.classList.add('hidden');
       this.launchWorld(meta);
     });
+
+    if (typeof window !== 'undefined') {
+      window.addEventListener('keydown', (e) => {
+        if (e.key !== 'Escape') return;
+        if (this.multiplayerScreenEl && !this.multiplayerScreenEl.classList.contains('hidden')) {
+          this.closeMultiplayerModal();
+        } else if (this.v1MilestoneScreenEl && !this.v1MilestoneScreenEl.classList.contains('hidden')) {
+          this.v1MilestoneScreenEl.classList.add('hidden');
+        } else if (!this.createWorldScreenEl.classList.contains('hidden')) {
+          this.createWorldScreenEl.classList.add('hidden');
+          this.worldSelectScreenEl.classList.remove('hidden');
+        } else if (!this.worldSelectScreenEl.classList.contains('hidden')) {
+          this.worldSelectScreenEl.classList.add('hidden');
+          this.titleScreenEl.classList.remove('hidden');
+        } else if (!this.titleScreenEl.classList.contains('hidden')) {
+          if (!this.optionsScreenEl.classList.contains('hidden')) {
+            this.optionsScreenEl.classList.add('hidden');
+          } else if (!this.controlsScreenEl.classList.contains('hidden')) {
+            this.controlsScreenEl.classList.add('hidden');
+          }
+        }
+      });
+    }
   }
 
   public openWorldSelect() {
@@ -580,29 +705,30 @@ export class MainMenu {
     this.syncQuickPlayLabel();
   }
 
-  public launchWorld(meta: WorldSaveMetadata) {
+  public async launchWorld(meta: WorldSaveMetadata) {
     this.isBootSplashVisible = false;
     this.titleScreenEl.classList.add('hidden');
     this.loadingScreenEl.classList.remove('hidden', 'fade-out', 'boot-active');
 
-    this.loadingBarFill.style.width = '45%';
+    this.loadingBarFill.style.width = '60%';
     this.loadingStatus.textContent = 'Generating Terrain...';
 
     const yieldFrame = typeof requestAnimationFrame === 'function'
-      ? requestAnimationFrame
+      ? (cb: () => void) => requestAnimationFrame(() => cb())
       : (cb: () => void) => setTimeout(cb, 0);
 
-    yieldFrame(() => {
-      this.loadingBarFill.style.width = '90%';
-      this.loadingStatus.textContent = 'Entering World...';
+    await new Promise<void>((resolve) => yieldFrame(resolve));
 
-      yieldFrame(() => {
-        this.loadingBarFill.style.width = '100%';
-        this.loadingScreenEl.classList.add('hidden');
-        this.loadingBarFill.style.width = '0%';
-        this.onStartWorld?.(meta);
-      });
-    });
+    this.loadingBarFill.style.width = '92%';
+    this.loadingStatus.textContent = 'Entering World...';
+
+    try {
+      await Promise.resolve(this.onStartWorld?.(meta));
+    } finally {
+      this.loadingBarFill.style.width = '100%';
+      this.loadingScreenEl.classList.add('hidden');
+      this.loadingBarFill.style.width = '0%';
+    }
   }
 
   public ensureSharedWorldMeta(opts: {
@@ -784,7 +910,7 @@ export class MainMenu {
       this.coopPlayerNameInput.value = this.getPreferredPlayerName();
     }
     if (this.coopRoomCodeInput && prefillRoom) {
-      this.coopRoomCodeInput.value = prefillRoom.toUpperCase().slice(0, 6);
+      this.coopRoomCodeInput.value = sanitizeRoomCodeInput(prefillRoom);
     }
     if (this.coopRelayInput) {
       if (prefillRelay) {

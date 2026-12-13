@@ -32,6 +32,7 @@ import { Block, BLOCK_DEFS, ItemId } from './world/BlockTypes';
 import { RedstoneManager } from './gameplay/RedstoneManager';
 import { RenderBackend } from './render/RenderBackend';
 import { buildShareUrl, parseLaunchParams } from './config/ShareLink';
+import { normalizeRoomCode } from './multiplayer/Protocol';
 import type { RTXPipeline } from './shaders/RTXPipeline';
 import type { TradingGUI } from './ui/TradingGUI';
 import type { FurnaceGUI } from './ui/FurnaceGUI';
@@ -239,7 +240,7 @@ export class Game {
         this.pendingLaunchMeta = meta;
         return;
       }
-      void this.startWorld(meta);
+      return this.startWorld(meta);
     };
     this.mainMenu.onPlayV1Local = () => {
       const v1Meta: WorldSaveMetadata = {
@@ -270,14 +271,7 @@ export class Game {
       void this.handleOrientationToggle();
     };
 
-    this.bootPromise = new Promise<void>((resolve) => {
-      const nextFrame = typeof requestAnimationFrame === 'function'
-        ? requestAnimationFrame
-        : (cb: () => void) => setTimeout(cb, 0);
-      nextFrame(() => {
-        this.bootstrapAsync().then(resolve, resolve);
-      });
-    });
+    this.bootPromise = Promise.resolve().then(() => this.bootstrapAsync());
   }
 
   private async bootstrapAsync(): Promise<void> {
@@ -1016,10 +1010,12 @@ export class Game {
       ) {
         return;
       }
+      this.controls.resetTransientInputs();
       this.inventoryGui.toggle(false);
     };
 
     this.interaction.onOpenCraftingTable = () => {
+      this.controls.resetTransientInputs();
       this.inventoryGui.open(true);
     };
 
@@ -1045,6 +1041,9 @@ export class Game {
       } else if (controlsEl && !controlsEl.classList.contains('hidden')) {
         controlsEl.classList.add('hidden');
       } else {
+        if (!this.pauseMenu.isPaused) {
+          this.controls.resetTransientInputs();
+        }
         this.pauseMenu.toggle();
       }
     };
@@ -1075,6 +1074,7 @@ export class Game {
         !this.chat.isOpen &&
         !this.deathScreen.isOpen
       ) {
+        this.controls.resetTransientInputs();
         this.pauseMenu.open();
       }
     };
@@ -1087,10 +1087,21 @@ export class Game {
       }
     };
 
-    this.controls.onToggleFly = () => {
-      if (!this.isInGame) return;
+    this.controls.onToggleFly = (source?: 'key' | 'double_space') => {
+      if (!this.isInGame || this.pauseMenu.isPaused) return;
       if (this.player.gameMode === 'creative') {
         this.player.isFlying = !this.player.isFlying;
+        if (this.player.isFlying) {
+          this.player.velocity.y = Math.max(this.player.velocity.y, 1.8);
+          this.player.onGround = false;
+          this.controls.setFlightUiState(true);
+          this.player.showToast('Flight ON');
+        } else {
+          this.controls.setFlightUiState(false);
+          this.player.showToast('Flight OFF');
+        }
+      } else if (source === 'key') {
+        this.player.showToast('Flight is available in Creative Mode');
       }
     };
 
@@ -1720,7 +1731,7 @@ export class Game {
     } else {
       this.potionManager.clearEffects();
       this.player.gameMode = meta.gameMode;
-      this.player.isFlying = meta.gameMode === 'creative';
+      this.player.isFlying = false;
       this.player.health = 20;
       this.player.hunger = 20;
       this.player.saturation = 5.0;
@@ -1743,6 +1754,7 @@ export class Game {
       }
     }
 
+    this.controls.setFlightUiState(this.player.isFlying);
     this.player.setHeldItem(this.inventory.getSelectedItem()?.id || 0);
     this.player.handContainer.visible = true;
     this.dayNight.update(0, this.player.position, this.weatherSystem.getSunAttenuation(), this.world.currentDimension);
@@ -1760,6 +1772,9 @@ export class Game {
     this.isInGame = false;
     this.currentWorldMeta = null;
     this.setLegacyEditionMode(false);
+    this.player.isFlying = false;
+    this.controls.setFlightUiState(false);
+    this.controls.resetTransientInputs();
     this.controls.unlockPointer();
     this.deathScreen.hide();
     this.hud.hide();
@@ -2047,7 +2062,7 @@ export class Game {
           if (!this.isVistaRevealed) {
             this.mainMenu.setBootProgress(96, 'Rendering 3D Title Vista...');
           }
-          if (this.titleWarmupFrames >= 2 || (this.titleWarmupFrames >= 1 && this.world.chunks.size >= 5)) {
+          if (this.titleWarmupFrames >= 1) {
             this.titleWarmupFrames = -1;
             this.isVistaRevealed = true;
             this.mainMenu.dismissBootSplash();
@@ -2559,6 +2574,10 @@ export class Game {
 
   public async joinCoopRoom(opts: { roomCode: string; playerName: string; relayUrl?: string }) {
     if (!this.isBootReady) await this.bootPromise;
+    const normalizedCode = normalizeRoomCode(opts.roomCode);
+    if (!normalizedCode) {
+      throw new Error('Invalid room code. Use 6 uppercase letters/numbers (A-Z, 2-9).');
+    }
     this.teardownMultiplayer();
     const { SessionManager, RemotePlayerManager, VoiceManager } = await this.loadMultiplayerRuntime();
     const relayUrl = opts.relayUrl?.trim() || undefined;
@@ -2568,7 +2587,7 @@ export class Game {
     this.chat.localPlayerName = opts.playerName;
 
     const welcome = await session.joinRoom({
-      roomCode: opts.roomCode,
+      roomCode: normalizedCode,
       playerName: opts.playerName,
       connectOptions: { relayUrl }
     });

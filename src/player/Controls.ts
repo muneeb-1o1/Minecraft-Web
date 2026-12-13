@@ -28,7 +28,7 @@ export class Controls {
   public onZoom?: (delta: number) => boolean | void;
   public onToggleInventory?: () => void;
   public onTogglePause?: () => void;
-  public onToggleFly?: () => void;
+  public onToggleFly?: (source?: 'key' | 'double_space') => void;
   public onToggleDebug?: () => void;
   public onTogglePerspective?: () => void;
   public onToggleHud?: () => void;
@@ -67,6 +67,7 @@ export class Controls {
   public virtualSprint: boolean = false;
   public virtualSprintLock: boolean = false;
   public virtualSneak: boolean = false;
+  private flightUiActive: boolean = false;
 
   // Persistent result object to avoid per-frame allocations in consumeMouseLook()
   private readonly lookDeltaResult: { dx: number; dy: number } = { dx: 0, dy: 0 };
@@ -165,12 +166,9 @@ export class Controls {
 
     // Reset keys when window loses focus to prevent key jamming / stuck keys
     window.addEventListener('blur', () => {
-      this.keys.clear();
-      this.mouseLeftDown = false;
-      this.mouseRightDown = false;
+      this.resetTransientInputs();
       this.mouseLook.dx = 0;
       this.mouseLook.dy = 0;
-      this.resetAllTouchStates();
     });
 
     // Mouse movement with Chromium pointer-lock warp spike rejection
@@ -227,11 +225,35 @@ export class Controls {
     window.addEventListener('keydown', (e) => {
       // Ignore hotkeys whenever user is typing or interacting with INPUT, TEXTAREA, or SELECT
       if (this.isTypingInField()) {
+        const activeEl = document.activeElement as HTMLElement | null;
         const chatInput = document.getElementById('chat-input') as HTMLInputElement | null;
-        if (chatInput && document.activeElement === chatInput && e.code === 'Escape') {
-          chatInput.blur();
-          chatInput.value = '';
-          document.getElementById('chat-container')?.classList.add('hidden');
+        if (e.code === 'Escape') {
+          if (chatInput && activeEl === chatInput) {
+            chatInput.blur();
+            chatInput.value = '';
+            document.getElementById('chat-container')?.classList.add('hidden');
+          } else {
+            activeEl?.blur();
+          }
+        }
+        return;
+      }
+
+      // Skip tracking raw movement keys while menu modals cover the viewport
+      const titleBlocking =
+        this.titleScreenEl && !this.titleScreenEl.classList.contains('hidden');
+      const modalBlocking =
+        titleBlocking ||
+        !(document.getElementById('multiplayer-screen')?.classList.contains('hidden') ?? true) ||
+        !(document.getElementById('world-select-screen')?.classList.contains('hidden') ?? true) ||
+        !(document.getElementById('create-world-screen')?.classList.contains('hidden') ?? true) ||
+        !(document.getElementById('options-screen')?.classList.contains('hidden') ?? true) ||
+        !(document.getElementById('controls-screen')?.classList.contains('hidden') ?? true) ||
+        !(document.getElementById('v1-milestone-screen')?.classList.contains('hidden') ?? true);
+
+      if (modalBlocking) {
+        if (e.code === 'Escape' && !e.repeat) {
+          this.onTogglePause?.();
         }
         return;
       }
@@ -246,34 +268,36 @@ export class Controls {
         }
       }
 
-      // Space double-tap for creative flight toggle
-      if (e.code === 'Space') {
+      // Space double-tap for creative flight toggle (guard against OS key-repeat!)
+      if (e.code === 'Space' && !e.repeat) {
         const now = performance.now();
         if (now - this.lastSpaceTime < 300) {
-          this.onToggleFly?.();
+          this.onToggleFly?.('double_space');
+          this.lastSpaceTime = 0;
+        } else {
+          this.lastSpaceTime = now;
         }
-        this.lastSpaceTime = now;
       }
 
       // Hotkeys
       if (e.code === 'KeyE') {
-        this.onToggleInventory?.();
+        if (!e.repeat) this.onToggleInventory?.();
       } else if (e.code === 'KeyF') {
-        this.onToggleFly?.();
+        if (!e.repeat) this.onToggleFly?.('key');
       } else if (e.code === 'KeyQ') {
         this.onDropItem?.();
       } else if (e.code === 'F1') {
         e.preventDefault();
-        this.onToggleHud?.();
+        if (!e.repeat) this.onToggleHud?.();
       } else if (e.code === 'F2') {
         e.preventDefault();
-        this.onTakeScreenshot?.();
+        if (!e.repeat) this.onTakeScreenshot?.();
       } else if (e.code === 'F3') {
         e.preventDefault();
-        this.onToggleDebug?.();
+        if (!e.repeat) this.onToggleDebug?.();
       } else if (e.code === 'F5' || e.code === 'KeyC') {
         e.preventDefault();
-        this.onTogglePerspective?.();
+        if (!e.repeat) this.onTogglePerspective?.();
       } else if (e.code === 'Minus' || e.code === 'NumpadSubtract' || e.code === 'BracketLeft') {
         this.onZoom?.(1); // Zoom out
       } else if (e.code === 'Equal' || e.code === 'NumpadAdd' || e.code === 'BracketRight') {
@@ -295,7 +319,7 @@ export class Controls {
           this.onTabList?.(true);
         }
       } else if (e.code === 'Escape') {
-        this.onTogglePause?.();
+        if (!e.repeat) this.onTogglePause?.();
       }
     });
 
@@ -466,6 +490,57 @@ export class Controls {
     this.isPinching = false;
     this.lastPinchDist = 0;
     this.resetJoystickState();
+  }
+
+  public clearSneak() {
+    this.virtualSneak = false;
+    if (typeof document !== 'undefined') {
+      document.getElementById('touch-btn-sneak')?.classList.remove('pressed');
+    }
+  }
+
+  public setFlightUiState(flying: boolean) {
+    const changed = this.flightUiActive !== flying;
+    this.flightUiActive = flying;
+    if (!flying && changed) {
+      this.clearSneak();
+    }
+    if (typeof document === 'undefined') return;
+    const jumpBtn = document.getElementById('touch-btn-jump');
+    if (jumpBtn) {
+      const targetText = flying ? 'UP' : 'JUMP';
+      if (jumpBtn.textContent !== targetText) jumpBtn.textContent = targetText;
+      jumpBtn.classList.toggle('flight-mode', flying);
+    }
+    const sneakBtn = document.getElementById('touch-btn-sneak');
+    if (sneakBtn) {
+      const targetText = flying ? 'DOWN' : 'SNEAK';
+      if (sneakBtn.textContent !== targetText) sneakBtn.textContent = targetText;
+      sneakBtn.classList.toggle('flight-mode', flying);
+    }
+  }
+
+  public resetTransientInputs() {
+    this.keys.clear();
+    this.mouseLeftDown = false;
+    this.mouseRightDown = false;
+    this.virtualSneak = false;
+    this.resetAllTouchStates();
+    if (typeof document !== 'undefined') {
+      for (const id of [
+        'touch-btn-jump',
+        'touch-btn-sneak',
+        'touch-btn-mine',
+        'touch-btn-place',
+        'touch-drop-btn',
+        'touch-btn-up',
+        'touch-btn-down',
+        'touch-btn-left',
+        'touch-btn-right'
+      ]) {
+        document.getElementById(id)?.classList.remove('pressed');
+      }
+    }
   }
 
   public syncTouchActiveClass(): boolean {
@@ -832,9 +907,11 @@ export class Controls {
         if (code === 'Space') {
           const now = performance.now();
           if (now - this.lastSpaceTime < 350) {
-            this.onToggleFly?.();
+            this.onToggleFly?.('double_space');
+            this.lastSpaceTime = 0;
+          } else {
+            this.lastSpaceTime = now;
           }
-          this.lastSpaceTime = now;
         }
       }, { passive: false });
 
@@ -905,17 +982,28 @@ export class Controls {
       sneakBtn.addEventListener('touchstart', (e) => {
         e.preventDefault();
         e.stopPropagation();
-        this.virtualSneak = !this.virtualSneak;
-        sneakBtn.classList.toggle('pressed', this.virtualSneak);
+        if (this.flightUiActive) {
+          // Hold-to-descend while flying so player doesn't get stuck plummeting
+          this.virtualSneak = true;
+          sneakBtn.classList.add('pressed');
+        } else {
+          // Tap-to-toggle sneak while walking/climbing
+          this.virtualSneak = !this.virtualSneak;
+          sneakBtn.classList.toggle('pressed', this.virtualSneak);
+        }
         this.triggerHaptic(10);
       }, { passive: false });
 
-      const ignoreEnd = (e: Event) => {
+      const releaseSneak = (e: Event) => {
         e.preventDefault();
         e.stopPropagation();
+        if (this.flightUiActive) {
+          this.virtualSneak = false;
+          sneakBtn.classList.remove('pressed');
+        }
       };
-      sneakBtn.addEventListener('touchend', ignoreEnd, { passive: false });
-      sneakBtn.addEventListener('touchcancel', ignoreEnd, { passive: false });
+      sneakBtn.addEventListener('touchend', releaseSneak, { passive: false });
+      sneakBtn.addEventListener('touchcancel', releaseSneak, { passive: false });
     }
 
     // Touch Sprint Lock button

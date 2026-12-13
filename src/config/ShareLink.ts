@@ -5,6 +5,7 @@ import {
   normalizeGraphicsPreset,
   normalizeGraphicsVariant
 } from './GraphicsSettings';
+import { normalizeRoomCode } from '../multiplayer/Protocol';
 
 export const MILESTONE_V1_LIVE_URL = 'https://a28f8a04.minecraft-web-2nn.pages.dev/';
 export const MILESTONE_V1_RELEASE_URL = 'https://github.com/muneeb-1o1/Minecraft-Web/releases/tag/v1.0.0-horizon-wildlife';
@@ -115,9 +116,9 @@ export function parseLaunchParams(search: string): ParsedLaunchParams {
     out.name = nameRaw.slice(0, 40);
   }
 
-  const roomRaw = params.get('room')?.trim().toUpperCase().replace(/[\s-]+/g, '');
-  if (roomRaw && /^[ABCDEFGHJKLMNPQRSTUVWXYZ23456789]{6}$/.test(roomRaw)) {
-    out.room = roomRaw;
+  const normalizedRoom = normalizeRoomCode(params.get('room'));
+  if (normalizedRoom) {
+    out.room = normalizedRoom;
   }
 
   const relayRaw = params.get('relay')?.trim();
@@ -164,8 +165,9 @@ export function buildShareUrl(
   } else {
     url.searchParams.delete('name');
   }
-  if (coOp?.room && /^[ABCDEFGHJKLMNPQRSTUVWXYZ23456789]{6}$/.test(coOp.room.trim().toUpperCase())) {
-    url.searchParams.set('room', coOp.room.trim().toUpperCase());
+  const normalizedRoom = normalizeRoomCode(coOp?.room);
+  if (normalizedRoom) {
+    url.searchParams.set('room', normalizedRoom);
   } else {
     url.searchParams.delete('room');
   }

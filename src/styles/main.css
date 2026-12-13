@@ -1641,7 +1641,7 @@ body.touch-device .touch-action-mode-bar {
   background: radial-gradient(circle at 50% 42%, #1d2633 0%, #0d1118 72%, #07090d 100%);
   z-index: 200;
   opacity: 1;
-  transition: opacity 0.12s ease;
+  transition: opacity 0.08s ease;
 }
 
 #loading-screen.fade-out {
@@ -2408,6 +2408,13 @@ body.has-touch #hud:not(.hidden):not(.hud-hidden) .touch-movement-overlay {
   border-color: rgba(255, 220, 120, 0.5);
 }
 
+.touch-pad-btn.flight-mode {
+  background: rgba(14, 38, 62, 0.72);
+  border-color: rgba(96, 205, 255, 0.85);
+  color: #dff6ff;
+  box-shadow: 0 0 12px rgba(56, 189, 248, 0.32), 0 4px 14px rgba(0, 0, 0, 0.45);
+}
+
 .touch-pad-btn:active,
 .touch-pad-btn.pressed {
   background: rgba(255, 255, 255, 0.35);
@@ -3045,6 +3052,14 @@ select.coop-input {
   font-family: 'Courier New', monospace;
   font-size: 12px;
   text-align: center;
+  cursor: pointer;
+  user-select: none;
+  transition: background 0.12s, border-color 0.12s;
+}
+
+.pause-coop-badge:hover {
+  background: rgba(26, 60, 44, 0.92);
+  border-color: #86efac;
 }
 
 /* --- Live Squad / Proximity Voice Chat HUD --- */

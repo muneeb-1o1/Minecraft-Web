@@ -149,6 +149,8 @@ export class Player {
   public mountedVehicle: MountedVehicle | null = null;
 
   private lavaTimer: number = 0;
+  private voidDamageTimer: number = 0;
+  private lastSyncedFlightUi: boolean = false;
 
   // Audio footsteps
   private stepDistance: number = 0;
@@ -470,6 +472,12 @@ export class Player {
 
     // 6. Update active sprint dust cloud particles
     this.updateSprintParticles(rawDt);
+
+    // 7. Keep touch flight buttons synchronized when flight state changes via physics/commands
+    if (this.isFlying !== this.lastSyncedFlightUi) {
+      this.lastSyncedFlightUi = this.isFlying;
+      this.controls.setFlightUiState?.(this.isFlying);
+    }
   }
 
   private physicsStep(dt: number): THREE.Vector3 {
@@ -638,25 +646,86 @@ export class Player {
       this.modelFacingYaw = this.yaw;
     }
 
-    // 3. Handle Flying vs Standard Gravity
+    // 3. Handle Collision-Safe Flying vs Standard Gravity
     if (this.isFlying) {
-      this.velocity.x = moveDir.x * baseSpeed;
-      this.velocity.z = moveDir.z * baseSpeed;
-      this.velocity.y = 0;
+      const flySpeed = (this.isSprinting ? 14.5 : 10.5) * this.potionSpeedMultiplier;
+      const horizBlend = Math.min(1.0, 9.5 * dt);
+      this.velocity.x = THREE.MathUtils.lerp(this.velocity.x, moveDir.x * flySpeed, horizBlend);
+      this.velocity.z = THREE.MathUtils.lerp(this.velocity.z, moveDir.z * flySpeed, horizBlend);
 
-      if (this.controls.isKeyDown('Space')) this.velocity.y = baseSpeed * 0.8;
-      if (this.isSneaking) this.velocity.y = -baseSpeed * 0.8;
+      let targetVy = 0;
+      if (this.controls.isKeyDown('Space')) targetVy += 7.4;
+      if (this.isSneaking) targetVy -= 7.4;
+      const vertBlend = Math.min(1.0, 11.0 * dt);
+      this.velocity.y = THREE.MathUtils.lerp(this.velocity.y, targetVy, vertBlend);
+      if (targetVy === 0 && Math.abs(this.velocity.y) < 0.05) {
+        this.velocity.y = 0;
+      }
 
-      this.position.x += this.velocity.x * dt;
-      this.position.y = Math.max(-2, Math.min(WORLD_CHUNK_HEIGHT + 32, this.position.y + this.velocity.y * dt));
-      this.position.z += this.velocity.z * dt;
       this.updateAABB();
+      this._proposedMove.set(
+        this.velocity.x * dt,
+        this.velocity.y * dt,
+        this.velocity.z * dt
+      );
+
+      const minFlyY = this.world.currentDimension === 'end' ? 0.0 : 1.0;
+      const maxFlyY = WORLD_CHUNK_HEIGHT + 32;
+      let hitFloorClamp = false;
+      if (this.aabb.min.y + this._proposedMove.y <= minFlyY) {
+        this._proposedMove.y = minFlyY - this.aabb.min.y;
+        hitFloorClamp = targetVy < 0 || this.aabb.min.y < minFlyY;
+      } else if (this.aabb.min.y + this._proposedMove.y > maxFlyY) {
+        this._proposedMove.y = maxFlyY - this.aabb.min.y;
+      }
+
+      const col = AABB.moveAndCollide(this.aabb, this._proposedMove, this.world, false, false, 0);
+      this.position.set(
+        (this.aabb.min.x + this.aabb.max.x) / 2,
+        this.aabb.min.y,
+        (this.aabb.min.z + this.aabb.max.z) / 2
+      );
+
+      if (Math.abs(col.resolvedVel.x - this._proposedMove.x) > 1e-4) this.velocity.x = 0;
+      if (Math.abs(col.resolvedVel.z - this._proposedMove.z) > 1e-4) this.velocity.z = 0;
+      if (col.hitCeiling && this.velocity.y > 0) this.velocity.y = 0;
+
+      // Hard bedrock/world-floor safety clamp: never cross bedrock layer (y=0 top at y=1.0)
+      if (this.position.y < minFlyY) {
+        this.position.y = minFlyY;
+        this.velocity.y = Math.max(0, this.velocity.y);
+        hitFloorClamp = true;
+      } else if (this.position.y > maxFlyY) {
+        this.position.y = maxFlyY;
+        this.velocity.y = Math.min(0, this.velocity.y);
+      }
+      this.updateAABB();
+
+      // Natural touchdown: descending onto solid blocks or Overworld/Nether bedrock floor exits flight cleanly
+      const landedOnSolid = col.onGround || (hitFloorClamp && this.world.currentDimension !== 'end');
+      if (landedOnSolid && (this.isSneaking || targetVy < 0)) {
+        this.isFlying = false;
+        this.onGround = true;
+        this.velocity.y = 0;
+        this.controls.clearSneak?.();
+        this.controls.setFlightUiState?.(false);
+      } else {
+        this.onGround = col.onGround;
+        if (col.onGround && this.velocity.y < 0) {
+          this.velocity.y = 0;
+        }
+      }
       this.highestFallY = this.position.y;
       this.fallDistance = 0;
+      this.voidDamageTimer = 0;
     } else {
       const accel = this.onGround ? 12.0 : 3.0;
       this.velocity.x = THREE.MathUtils.lerp(this.velocity.x, moveDir.x * baseSpeed, accel * dt);
       this.velocity.z = THREE.MathUtils.lerp(this.velocity.z, moveDir.z * baseSpeed, accel * dt);
+
+      const playerCX = Math.floor(this.position.x) >> 4;
+      const playerCZ = Math.floor(this.position.z) >> 4;
+      const chunkLoaded = !this.world.chunks || Boolean(this.world.getChunk(playerCX, playerCZ));
 
       if (this.isInWater) {
         this.highestFallY = this.position.y;
@@ -718,6 +787,9 @@ export class Player {
 
         this.velocity.x = THREE.MathUtils.lerp(this.velocity.x, moveDir.x * baseSpeed * 0.4, 8.0 * dt);
         this.velocity.z = THREE.MathUtils.lerp(this.velocity.z, moveDir.z * baseSpeed * 0.4, 8.0 * dt);
+      } else if (!chunkLoaded) {
+        // Suspend downward falling until the standing chunk has streamed in
+        this.velocity.y = Math.max(0, this.velocity.y);
       } else {
         this.velocity.y -= 28.0 * dt;
 
@@ -727,7 +799,7 @@ export class Player {
         }
       }
 
-      if (this.velocity.y < 0 && !this.isInWater && !inLava) {
+      if (this.velocity.y < 0 && !this.isInWater && !inLava && chunkLoaded) {
         if (this.position.y > this.highestFallY) {
           this.highestFallY = this.position.y;
         }
@@ -769,8 +841,42 @@ export class Player {
         this.velocity.y = 0;
       }
 
+      let resolvedOnGround = col.onGround;
+
+      // Bedrock floor protection in Overworld/Nether & void safety
+      if (this.world.currentDimension !== 'end' && this.position.y < 1.0) {
+        const b0 = this.world.getBlock(Math.floor(this.position.x), 0, Math.floor(this.position.z));
+        if ((BLOCK_DEFS[b0]?.solid && this.position.y >= -0.6) || this.gameMode === 'creative') {
+          this.position.y = 1.0;
+          this.velocity.y = Math.max(0, this.velocity.y);
+          this.highestFallY = 1.0;
+          this.fallDistance = 0;
+          resolvedOnGround = true;
+          this.updateAABB();
+        }
+      } else if (this.gameMode === 'creative' && this.world.currentDimension === 'end' && this.position.y < -4) {
+        this.isFlying = true;
+        this.position.y = 0;
+        this.velocity.y = 0;
+        this.highestFallY = 0;
+        this.fallDistance = 0;
+        resolvedOnGround = false;
+        this.updateAABB();
+      }
+
+      // Survival void damage below y < -12
+      if (this.gameMode === 'survival' && this.position.y < -12) {
+        this.voidDamageTimer += dt;
+        if (this.voidDamageTimer >= 0.5) {
+          this.voidDamageTimer = 0;
+          this.takeDamage(4, true);
+        }
+      } else {
+        this.voidDamageTimer = 0;
+      }
+
       // Landing and Fall damage
-      if (col.onGround) {
+      if (resolvedOnGround) {
         if (!this.onGround && this.gameMode === 'survival') {
           const fallDist = this.highestFallY - this.position.y;
           if (fallDist > 3.5) {
@@ -783,7 +889,7 @@ export class Player {
         this.velocity.y = 0;
       }
 
-      this.onGround = col.onGround;
+      this.onGround = resolvedOnGround;
 
       // Emit white dust cloud particles at Steve's feet when sprinting on solid ground
       if (this.isSprinting && this.onGround && moveDir.lengthSq() > 0.01 && !this.isInWater && !this.isFlying) {
@@ -1099,19 +1205,24 @@ export class Player {
   }
 
   // Damage handling & visual hurt flash with armor + Protection enchantment reduction
-  public takeDamage(amount: number) {
+  public takeDamage(amount: number, bypassArmor: boolean = false) {
     if (this.gameMode === 'creative') return;
 
-    const defense = this.inventory?.getArmorDefense() || 0;
-    const armorReduction = Math.min(20, defense) * 0.04;
-    const protLevel = this.getArmorProtectionLevel();
-    const protReduction = Math.min(0.64, protLevel * 0.04);
+    let finalDamage = amount;
+    if (!bypassArmor) {
+      const defense = this.inventory?.getArmorDefense() || 0;
+      const armorReduction = Math.min(20, defense) * 0.04;
+      const protLevel = this.getArmorProtectionLevel();
+      const protReduction = Math.min(0.64, protLevel * 0.04);
 
-    let finalDamage = amount * (1 - armorReduction) * (1 - protReduction);
-    finalDamage = Math.max(0.5, finalDamage);
+      finalDamage = amount * (1 - armorReduction) * (1 - protReduction);
+      finalDamage = Math.max(0.5, finalDamage);
+      this.damageArmorWithUnbreaking();
+    } else {
+      finalDamage = Math.max(0.5, amount);
+    }
 
     this.health = Math.max(0, this.health - finalDamage);
-    this.damageArmorWithUnbreaking();
     this.sounds.playHurt();
 
     if (typeof document !== 'undefined') {
