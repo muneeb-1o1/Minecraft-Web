@@ -513,7 +513,7 @@ export class HUD {
     this.bossBarFill.style.width = `${clampedPct}%`;
   }
 
-  public updateCoopStatus(info: { active: boolean; roomCode?: string; peerCount?: number; pingMs?: number } | null) {
+  public updateCoopStatus(info: { active: boolean; roomCode?: string; peerCount?: number; pingMs?: number; transport?: string } | null) {
     if (!this.coopHudPill && typeof document !== 'undefined') {
       this.coopHudPill = document.getElementById('coop-hud-pill');
     }
@@ -525,7 +525,8 @@ export class HUD {
       }
       return;
     }
-    const text = `ROOM ${info.roomCode} · ${info.peerCount ?? 1}P · ${info.pingMs ?? 0}ms`;
+    const modeTag = info.transport === 'websocket' ? 'ONLINE' : 'LOCAL';
+    const text = `ROOM ${info.roomCode} · ${modeTag} · ${info.peerCount ?? 1}P · ${info.pingMs ?? 0}ms`;
     if (text !== this.lastCoopPillText) {
       this.lastCoopPillText = text;
       this.coopHudPill.textContent = text;
@@ -567,7 +568,8 @@ export class HUD {
       this.tabRoomTitleEl.textContent = `Co-op Room: ${data.roomCode} (${data.peers.length}/8)`;
     }
     if (this.tabRoomTransportEl) {
-      this.tabRoomTransportEl.textContent = data.transport === 'websocket' ? 'WebSocket Relay' : 'Tab Co-op';
+      this.tabRoomTransportEl.textContent =
+        data.transport === 'websocket' ? 'ONLINE (WebSocket Relay)' : 'LOCAL (Same-Browser Tab)';
     }
     if (this.tabPlayerRowsEl) {
       this.tabPlayerRowsEl.textContent = '';

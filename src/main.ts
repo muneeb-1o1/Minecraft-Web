@@ -12,7 +12,7 @@ function bootShell() {
 
   const search = typeof window !== 'undefined' ? window.location?.search || '' : '';
   const launchParams = parseLaunchParams(search);
-  if (!launchParams.bench && launchParams.seed !== undefined) {
+  if (!launchParams.bench && launchParams.seed !== undefined && !launchParams.room) {
     pendingLaunch = mainMenu.ensureSharedWorldMeta({
       seed: launchParams.seed,
       name: launchParams.name,
