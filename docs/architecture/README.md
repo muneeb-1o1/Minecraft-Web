@@ -1,0 +1,21 @@
+# Minecraft Web (Horizon Edition) — Architecture Overview
+
+## 1. Boot & Runtime Shell
+- [`index.html`](../../index.html) + [`src/main.ts`](../../src/main.ts): Renders the title menu immediately with inline critical CSS (`critical-boot-css`), installs the global crash diagnostics overlay ([`src/ui/ErrorOverlay.ts`](../../src/ui/ErrorOverlay.ts)), initializes `SoundManager` and `MainMenu`, and loads [`src/GameEngine.ts`](../../src/GameEngine.ts) in a single background chunk (`requestAnimationFrame` -> `setTimeout(..., 0)`, or immediately for `?seed=`, `?room=`, `?bench=1`, or `?edition=v1.0` links).
+- [`public/sw.js`](../../public/sw.js) + [`vite.config.ts`](../../vite.config.ts): `stampServiceWorkerPlugin()` stamps a deterministic 8-char SHA-256 build hash (`mc-web-horizon-<hash>`) into `dist/sw.js` before `precompressAssetsPlugin()` generates `.br` and `.gz` assets. HTML uses Network-First; hashed `/assets/*` and `/fonts/*` use Cache-First; static `/icon.svg` and `/manifest.webmanifest` use Stale-While-Revalidate; updates prompt via a Reload toast (`SKIP_WAITING`).
+
+## 2. World, Meshing & Rendering Pipeline
+- **Dimensions & Chunk Geometry:** `overworld`, `nether`, and `end`, stored as `16 × 128 × 16` (`TerrainGenerator.CHUNK_HEIGHT = 128`) voxel columns (`src/world/Chunk.ts`, `src/world/TerrainGenerator.ts`) with vertical `16 × 16 × 16` sub-chunk meshing (`src/world/ChunkMesher.ts`).
+- **Off-Thread Worker Pool:** `World.ts` spawns up to 3 `ChunkWorker.ts` modules, transferring typed geometry/lighting buffers (`Transferable[]`) back to the main thread and discarding stale `meshVersion` results.
+- **Distant Horizons & Shaders:** `DistantLodManager.ts` / `LodBuilder.ts` render an outer LOD ring. `World.ts`, `SkyDome.ts`, and `RTXPipeline.ts` support 6 quality tiers (`potato` through `cinematic`) and 4 visual styles (`photoreal`, `vibrant`, `vanilla-plus`, `filmic`), with `AdaptiveFpsGuardian` (`src/config/GraphicsSettings.ts`) adjusting render scale dynamically.
+
+## 3. Gameplay, Entities & Persistence
+- **Core Loop & Gameplay:** `GameEngine.ts` coordinates `Player.ts`, `Controls.ts` (desktop + mobile touch + `FLY`), `BlockInteraction.ts`, `MobManager.ts` / `Mob.ts`, `FluidSimulator.ts` (36 cells/tick budget), `RedstoneManager.ts`, `DayNightCycle.ts`, `WeatherSystem.ts`, `Chat.ts`, and container managers (`ChestManager`, `FurnaceManager`, `BrewingManager`, `EnchantingManager`).
+- **Procedural Assets:** All PBR block/item textures (`src/textures/TextureAtlas.ts`) and Web Audio SFX/music/cave filters (`src/audio/SoundManager.ts`) are synthesized in code.
+- **Saves & Archives:** [`src/persistence/WorldStorage.ts`](../../src/persistence/WorldStorage.ts) stores `v2` RLE-compressed chunk deltas and world state in IndexedDB (with in-memory fallback for headless Node tests), maintaining 2 rolling backup slots (`__bak1`, `__bak2`) per world, storage persistence/quota checks, and streaming size/schema validation on `.mcweb` archive import.
+
+## 4. Multiplayer & Live Voice Stack
+- **Protocol:** [`src/multiplayer/Protocol.ts`](../../src/multiplayer/Protocol.ts) validates all `v: 1` packets (`parseNetPacket`) with coordinate, edit-batch (`<= 512`), and damage/knockback bounds.
+- **Transports:** [`src/multiplayer/Transport.ts`](../../src/multiplayer/Transport.ts) + [`src/multiplayer/InternetTransport.ts`](../../src/multiplayer/InternetTransport.ts) bridge WebSocket room relays ([`worker.js`](../../worker.js) Cloudflare Durable Object / [`scripts/wsRoomRelay.ts`](../../scripts/wsRoomRelay.ts) Vite plugin), multi-broker MQTT over WebSockets, WebRTC DataChannels, and `BroadcastChannel` / `MemoryRelayHub`.
+- **Authority & Link Safety:** Relays strip forged `_relay_*` packets, enforce host-only packet authority, and verify sender `peerId`/`attackerId`; `SessionManager.ts` verifies `byPeerId` on `kick` and rejects unsolicited `host_migrate` / `world_snapshot` / `time_weather`. External `?relay=` share links ([`src/config/ShareLink.ts`](../../src/config/ShareLink.ts)) require explicit user confirmation in the Multiplayer modal.
+- **Voice:** [`src/multiplayer/VoiceManager.ts`](../../src/multiplayer/VoiceManager.ts) manages 8-peer 48 kbps Opus WebRTC mesh voice with squad/proximity spatial attenuation and automatic IMA-ADPCM relay fallback.

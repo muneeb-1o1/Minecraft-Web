@@ -694,6 +694,7 @@ export class SessionManager {
       t: 'kick',
       targetPeerId,
       reason,
+      byPeerId: this.peerId,
       _to: targetPeerId
     });
     this.removePeerInternal(targetPeerId, reason);
@@ -757,12 +758,19 @@ export class SessionManager {
       case 'kick': {
         if (pkt.targetPeerId === this.peerId) {
           if (this.joinReject) {
+            const trustedPreJoin =
+              pkt.byPeerId === '_relay' || !this.hostId || pkt.byPeerId === this.hostId;
+            if (!trustedPreJoin) return;
             const rej = this.joinReject;
             this.joinResolve = null;
             this.joinReject = null;
             this.clearJoinTimers();
             this.dispose();
             rej(new Error(pkt.reason || 'Kicked from room'));
+            return;
+          }
+          if (this.isHost) return;
+          if (this.hostId && pkt.byPeerId !== this.hostId) {
             return;
           }
           const reason = pkt.reason || 'Kicked from room';
@@ -786,6 +794,12 @@ export class SessionManager {
         return;
       }
       case 'host_migrate': {
+        if (this.isHost && pkt.newHostId !== this.peerId) {
+          return;
+        }
+        if (this.hostId && this.hostId !== pkt.newHostId && this.peers.has(this.hostId)) {
+          return;
+        }
         this.hostId = pkt.newHostId;
         this.isHost = pkt.newHostId === this.peerId;
         for (const summary of pkt.peers) {
@@ -890,6 +904,7 @@ export class SessionManager {
         t: 'kick',
         targetPeerId: pkt.peerId,
         reason: `Protocol version mismatch (${pkt.protocol} vs ${PROTOCOL_VERSION})`,
+        byPeerId: this.peerId,
         _to: pkt.peerId
       });
       return;
@@ -901,6 +916,7 @@ export class SessionManager {
         t: 'kick',
         targetPeerId: pkt.peerId,
         reason: `Room is full (${MAX_ROOM_PLAYERS}/${MAX_ROOM_PLAYERS})`,
+        byPeerId: this.peerId,
         _to: pkt.peerId
       });
       return;
@@ -1088,6 +1104,7 @@ export class SessionManager {
 
     switch (pkt.t) {
       case 'world_snapshot': {
+        if (this.isHost || (this.hostId && pkt.hostId !== this.hostId)) return;
         adapter.world.applyDeltaPairs(pkt.dimensionDeltas);
         adapter.setTime(pkt.time, pkt.dayCount);
         adapter.setWeather(pkt.weather);
@@ -1155,7 +1172,7 @@ export class SessionManager {
         return;
       }
       case 'time_weather': {
-        if (this.isHost) return;
+        if (this.isHost || (this.hostId && pkt.peerId && pkt.peerId !== this.hostId)) return;
         adapter.setTime(pkt.time, pkt.dayCount);
         adapter.setWeather(pkt.weather);
         if (pkt.pvp !== undefined) {

@@ -6,6 +6,15 @@ const WS_MAGIC_GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11';
 const MAX_ROOM_PLAYERS = 8;
 const MAX_FRAME_BYTES = 1024 * 1024; // 1 MB max control/snapshot message
 const ROOM_CODE_ALPHABET = new Set('ABCDEFGHJKLMNPQRSTUVWXYZ23456789'.split(''));
+const HOST_ONLY_PACKET_TYPES = new Set([
+  'kick',
+  'welcome',
+  'world_snapshot',
+  'host_migrate',
+  'time_weather',
+  'mob_snapshot',
+  'peer_join'
+]);
 
 function normalizeRoomCode(raw: string): string | null {
   const cleaned = raw.trim().toUpperCase().replace(/[\s-]+/g, '');
@@ -126,7 +135,8 @@ export class WsRoomRelayHub {
         v: 1,
         t: 'kick',
         targetPeerId: peerId,
-        reason: `Room is full (max ${MAX_ROOM_PLAYERS} players)`
+        reason: `Room is full (max ${MAX_ROOM_PLAYERS} players)`,
+        byPeerId: '_relay'
       });
       this.closeClient(client, 4008, 'Room full');
       return true;
@@ -284,9 +294,33 @@ export class WsRoomRelayHub {
     if (!parsed || typeof parsed !== 'object' || parsed.v !== 1 || typeof parsed.t !== 'string') {
       return;
     }
+    if (parsed.t.startsWith('_relay_')) {
+      return;
+    }
 
     const roster = this.rooms.get(sender.roomCode);
     if (!roster) return;
+    const hostId = roster[0]?.peerId || '';
+
+    if (HOST_ONLY_PACKET_TYPES.has(parsed.t) && sender.peerId !== hostId) {
+      return;
+    }
+    if (parsed.t === 'welcome' && parsed.hostId !== sender.peerId) {
+      return;
+    }
+    if (parsed.t === 'world_snapshot' && parsed.hostId !== sender.peerId) {
+      return;
+    }
+    if (parsed.t === 'kick' && typeof parsed.byPeerId === 'string' && parsed.byPeerId !== sender.peerId) {
+      return;
+    }
+    if (parsed.t === 'peer_leave') {
+      if (sender.peerId !== hostId && parsed.peerId !== sender.peerId) return;
+    } else if (parsed.t === 'player_damage') {
+      if (parsed.attackerId !== sender.peerId) return;
+    } else if (parsed.t !== 'welcome' && 'peerId' in parsed && parsed.peerId !== sender.peerId) {
+      return;
+    }
 
     const to = typeof parsed._to === 'string' ? parsed._to : null;
     const outFrame = encodeWsFrame(0x1, Buffer.from(text, 'utf8'));

@@ -61,6 +61,53 @@ export function hashSeedString(raw: string): number {
   return Math.abs(h | 0) % 2147483647;
 }
 
+export function sanitizeRelayUrl(raw: string | null | undefined): string | undefined {
+  const trimmed = raw?.trim();
+  if (!trimmed || trimmed.length > 180 || /[\s\u0000-\u001f]/.test(trimmed)) {
+    return undefined;
+  }
+  try {
+    const url = new URL(trimmed);
+    if (url.username || url.password) {
+      return undefined;
+    }
+    const protocol = url.protocol.toLowerCase();
+    if (protocol === 'wss:' || protocol === 'https:') {
+      return url.hostname ? trimmed : undefined;
+    }
+    if (protocol === 'ws:' || protocol === 'http:') {
+      const host = url.hostname.toLowerCase();
+      if (host === 'localhost' || host === '127.0.0.1' || host === '[::1]') {
+        return trimmed;
+      }
+    }
+  } catch {
+    return undefined;
+  }
+  return undefined;
+}
+
+export function isExternalRelayUrl(relayUrl: string, currentOrigin?: string): boolean {
+  const clean = sanitizeRelayUrl(relayUrl);
+  if (!clean) return false;
+  try {
+    const relay = new URL(clean);
+    const host = relay.hostname.toLowerCase();
+    if (host === 'localhost' || host === '127.0.0.1' || host === '[::1]') {
+      return false;
+    }
+    if (currentOrigin) {
+      const current = new URL(currentOrigin);
+      if (relay.host.toLowerCase() === current.host.toLowerCase()) {
+        return false;
+      }
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export function parseLaunchParams(search: string): ParsedLaunchParams {
   const out: ParsedLaunchParams = {};
   if (!search) return out;
@@ -121,9 +168,9 @@ export function parseLaunchParams(search: string): ParsedLaunchParams {
     out.room = normalizedRoom;
   }
 
-  const relayRaw = params.get('relay')?.trim();
-  if (relayRaw && /^(wss?|https?):\/\//i.test(relayRaw)) {
-    out.relay = relayRaw.slice(0, 180);
+  const cleanRelay = sanitizeRelayUrl(params.get('relay'));
+  if (cleanRelay) {
+    out.relay = cleanRelay;
   }
 
   return out;
@@ -171,8 +218,9 @@ export function buildShareUrl(
   } else {
     url.searchParams.delete('room');
   }
-  if (coOp?.relay && /^(wss?|https?):\/\//i.test(coOp.relay.trim())) {
-    url.searchParams.set('relay', coOp.relay.trim().slice(0, 180));
+  const cleanRelay = sanitizeRelayUrl(coOp?.relay);
+  if (cleanRelay) {
+    url.searchParams.set('relay', cleanRelay);
   } else {
     url.searchParams.delete('relay');
   }

@@ -1,9 +1,9 @@
-const CACHE_NAME = 'mc-web-horizon-v1';
+const CACHE_PLACEHOLDER = '__MC_WEB_CACHE_VERSION__';
+const CACHE_NAME = CACHE_PLACEHOLDER.startsWith('__') ? 'mc-web-horizon-dev' : CACHE_PLACEHOLDER;
 const SHELL_URLS = ['/', '/index.html', '/manifest.webmanifest', '/icon.svg',
   '/fonts/press-start-2p-latin.woff2', '/fonts/silkscreen-400-latin.woff2', '/fonts/silkscreen-700-latin.woff2'];
 
 self.addEventListener('install', (event) => {
-  self.skipWaiting();
   event.waitUntil(
     caches.open(CACHE_NAME).then((cache) => cache.addAll(SHELL_URLS).catch(() => undefined))
   );
@@ -18,7 +18,12 @@ self.addEventListener('activate', (event) => {
 });
 
 self.addEventListener('message', (event) => {
-  if (!event.data || event.data.type !== 'CACHE_URLS' || !Array.isArray(event.data.urls)) return;
+  if (!event.data) return;
+  if (event.data.type === 'SKIP_WAITING') {
+    self.skipWaiting();
+    return;
+  }
+  if (event.data.type !== 'CACHE_URLS' || !Array.isArray(event.data.urls)) return;
   const sameOriginUrls = event.data.urls.filter((u) => {
     try {
       return new URL(u, self.location.origin).origin === self.location.origin;
@@ -43,13 +48,8 @@ self.addEventListener('fetch', (event) => {
   const url = new URL(req.url);
   if (url.origin !== self.location.origin) return;
 
-  // Immutable hashed assets, fonts, and static icons -> Cache-First
-  if (
-    url.pathname.startsWith('/assets/') ||
-    url.pathname.startsWith('/fonts/') ||
-    url.pathname === '/icon.svg' ||
-    url.pathname === '/manifest.webmanifest'
-  ) {
+  // Immutable hashed assets and fonts -> Cache-First
+  if (url.pathname.startsWith('/assets/') || url.pathname.startsWith('/fonts/')) {
     event.respondWith(
       caches.match(req).then((cached) => {
         if (cached) return cached;
@@ -61,6 +61,26 @@ self.addEventListener('fetch', (event) => {
           return res;
         });
       })
+    );
+    return;
+  }
+
+  // Static icon and manifest -> Stale-While-Revalidate
+  if (url.pathname === '/icon.svg' || url.pathname === '/manifest.webmanifest') {
+    event.respondWith(
+      caches.open(CACHE_NAME).then((cache) =>
+        cache.match(req).then((cached) => {
+          const networkPromise = fetch(req)
+            .then((res) => {
+              if (res && res.ok) {
+                void cache.put(req, res.clone());
+              }
+              return res;
+            })
+            .catch(() => cached);
+          return cached || networkPromise;
+        })
+      )
     );
     return;
   }

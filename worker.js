@@ -1,5 +1,14 @@
 const MAX_ROOM_PLAYERS = 8;
 const ROOM_CODE_REGEX = /^[ABCDEFGHJKLMNPQRSTUVWXYZ23456789]{6}$/;
+const HOST_ONLY_PACKET_TYPES = new Set([
+  'kick',
+  'welcome',
+  'world_snapshot',
+  'host_migrate',
+  'time_weather',
+  'mob_snapshot',
+  'peer_join'
+]);
 
 export class GameRoom {
   constructor(state, env) {
@@ -34,7 +43,8 @@ export class GameRoom {
           v: 1,
           t: 'kick',
           targetPeerId: peerId,
-          reason: `Room is full (max ${MAX_ROOM_PLAYERS} players)`
+          reason: `Room is full (max ${MAX_ROOM_PLAYERS} players)`,
+          byPeerId: '_relay'
         })
       );
       server.close(4008, 'Room is full');
@@ -98,6 +108,27 @@ export class GameRoom {
       return;
     }
     if (!parsed || typeof parsed !== 'object' || parsed.v !== 1 || typeof parsed.t !== 'string') return;
+    if (parsed.t.startsWith('_relay_')) return;
+
+    const senderPeerId = meta.peerId;
+    const roster = this.ctx
+      .getWebSockets()
+      .map((s) => s.deserializeAttachment() || { peerId: '', joinedAt: 0 })
+      .filter((a) => Boolean(a.peerId))
+      .sort((a, b) => (a.joinedAt || 0) - (b.joinedAt || 0));
+    const hostId = roster[0]?.peerId || '';
+
+    if (HOST_ONLY_PACKET_TYPES.has(parsed.t) && senderPeerId !== hostId) return;
+    if (parsed.t === 'welcome' && parsed.hostId !== senderPeerId) return;
+    if (parsed.t === 'world_snapshot' && parsed.hostId !== senderPeerId) return;
+    if (parsed.t === 'kick' && typeof parsed.byPeerId === 'string' && parsed.byPeerId !== senderPeerId) return;
+    if (parsed.t === 'peer_leave') {
+      if (senderPeerId !== hostId && parsed.peerId !== senderPeerId) return;
+    } else if (parsed.t === 'player_damage') {
+      if (parsed.attackerId !== senderPeerId) return;
+    } else if (parsed.t !== 'welcome' && 'peerId' in parsed && parsed.peerId !== senderPeerId) {
+      return;
+    }
 
     const to = typeof parsed._to === 'string' ? parsed._to : null;
     for (const peerWs of this.ctx.getWebSockets()) {
@@ -196,6 +227,8 @@ export default {
     }
 
     headers.set('X-Content-Type-Options', 'nosniff');
+    headers.set('Referrer-Policy', 'strict-origin-when-cross-origin');
+    headers.set('Permissions-Policy', 'microphone=(self), camera=(), geolocation=()');
     return new Response(response.body, {
       status: response.status,
       statusText: response.statusText,

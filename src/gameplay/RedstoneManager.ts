@@ -6,6 +6,7 @@ import { Player } from '../player/Player';
 import { MobManager } from '../entities/MobManager';
 import type { ParticleEmitterSystem } from './ParticleEmitter';
 import type { WorkerDimension } from '../world/ChunkWorker';
+import { TerrainGenerator } from '../world/TerrainGenerator';
 
 const _sharedTntGeo = new THREE.BoxGeometry(0.98, 0.98, 0.98);
 const _sharedExplosionGeo = new THREE.BoxGeometry(0.2, 0.2, 0.2);
@@ -191,7 +192,7 @@ export class RedstoneManager {
     const minX = Math.floor(centerX - radius);
     const maxX = Math.floor(centerX + radius);
     const minY = Math.max(0, Math.floor(centerY - 4));
-    const maxY = Math.min(127, Math.floor(centerY + 4));
+    const maxY = Math.min(TerrainGenerator.CHUNK_HEIGHT - 1, Math.floor(centerY + 4));
     const minZ = Math.floor(centerZ - radius);
     const maxZ = Math.floor(centerZ + radius);
 

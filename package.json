@@ -7,7 +7,7 @@
     "dev": "vite",
     "build": "tsc && vite build",
     "preview": "vite preview",
-    "test": "tsx --test test/minecraft.test.ts"
+    "test": "tsx --test test/*.test.ts"
   },
   "dependencies": {
     "three": "^0.160.0"

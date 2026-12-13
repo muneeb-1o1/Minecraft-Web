@@ -93,7 +93,7 @@ export class TradingGUI {
     const emeralds = this.inventory.countItem(ItemId.EMERALD);
     const wheat = this.inventory.countItem(ItemId.WHEAT);
     if (this.emeraldCountEl) {
-      this.emeraldCountEl.innerHTML = '';
+      this.emeraldCountEl.textContent = '';
 
       const makeStatusBadge = (itemId: number, label: string, count: number) => {
         const wrap = document.createElement('span');
@@ -107,7 +107,10 @@ export class TradingGUI {
         icon.src = this.atlas.getItemIconDataUrl(itemId);
         icon.alt = label;
         const text = document.createElement('span');
-        text.innerHTML = `${label}: <strong>${count}</strong>`;
+        text.appendChild(document.createTextNode(`${label}: `));
+        const strong = document.createElement('strong');
+        strong.textContent = String(count);
+        text.appendChild(strong);
         wrap.appendChild(icon);
         wrap.appendChild(text);
         return wrap;
@@ -122,7 +125,7 @@ export class TradingGUI {
       this.emeraldCountEl.appendChild(makeStatusBadge(ItemId.WHEAT, 'Wheat', wheat));
     }
 
-    this.tradeListEl.innerHTML = '';
+    this.tradeListEl.textContent = '';
 
     for (const trade of this.trades) {
       const canAfford = this.inventory.countItem(trade.inputId) >= trade.inputCount;
@@ -149,7 +152,7 @@ export class TradingGUI {
       // Arrow
       const arrow = document.createElement('div');
       arrow.className = 'trade-arrow';
-      arrow.innerHTML = '&rarr;';
+      arrow.textContent = '\u2192';
 
       // Output item box
       const outputSlot = document.createElement('div');

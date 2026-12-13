@@ -55,6 +55,8 @@ export class MainMenu {
   private quickPlayBtn: HTMLButtonElement | null = null;
   private vistaWarmingPill: HTMLElement | null = null;
   private titleEditionBadge: HTMLElement | null = null;
+  private worldImportStatusEl: HTMLElement | null = null;
+  public lastImportError: string | null = null;
 
   private splashes = [
     'Instant Browser Voxels!',
@@ -823,7 +825,32 @@ export class MainMenu {
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
 
+  private setWorldImportStatus(msg: string, isError: boolean) {
+    if (typeof document === 'undefined' || !this.worldSelectScreenEl) return;
+    if (!this.worldImportStatusEl && typeof document.getElementById === 'function') {
+      this.worldImportStatusEl = document.getElementById('world-import-status');
+    }
+    if (!this.worldImportStatusEl && typeof document.createElement === 'function' && typeof this.worldSelectScreenEl.querySelector === 'function') {
+      const dialog = this.worldSelectScreenEl.querySelector('.world-select-dialog') ?? this.worldSelectScreenEl;
+      if (typeof dialog.appendChild === 'function') {
+        const el = document.createElement('div');
+        el.id = 'world-import-status';
+        el.style.marginTop = '8px';
+        el.style.fontSize = '12px';
+        el.style.textAlign = 'center';
+        dialog.appendChild(el);
+        this.worldImportStatusEl = el;
+      }
+    }
+    if (!this.worldImportStatusEl) return;
+    this.worldImportStatusEl.textContent = msg;
+    if (this.worldImportStatusEl.style) {
+      this.worldImportStatusEl.style.color = isError ? '#f87171' : '#4ade80';
+    }
+  }
+
   public async importWorldArchiveFile(file: File): Promise<WorldSaveMetadata | null> {
+    this.lastImportError = null;
     try {
       const buf = await file.arrayBuffer();
       const { meta, state } = await WorldStorage.unpackWorldArchive(new Uint8Array(buf));
@@ -838,8 +865,12 @@ export class MainMenu {
       await WorldStorage.saveWorld(finalId, state);
       this.saveWorldToStorage(finalMeta);
       this.renderWorldList();
+      this.setWorldImportStatus(`Imported "${finalMeta.name}"`, false);
       return finalMeta;
-    } catch {
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Invalid .mcweb world file';
+      this.lastImportError = msg;
+      this.setWorldImportStatus(`Import failed: ${msg}`, true);
       return null;
     }
   }
@@ -928,11 +959,6 @@ export class MainMenu {
     if (this.coopRelayInput) {
       if (prefillRelay) {
         this.coopRelayInput.value = prefillRelay;
-        try {
-          localStorage?.setItem('mc_coop_relay', prefillRelay);
-        } catch {
-          // ignore
-        }
       } else if (!this.coopRelayInput.value.trim()) {
         const savedRelay = this.getPreferredRelayUrl();
         if (savedRelay) this.coopRelayInput.value = savedRelay;

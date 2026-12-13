@@ -207,38 +207,70 @@ export class DebugScreen {
     const screenPhysW = Math.round(scrW * dprNum);
     const screenPhysH = Math.round(scrH * dprNum);
 
+    const renderLines = (target: HTMLElement, lines: string[], header?: string) => {
+      target.textContent = '';
+      if (header) {
+        const strong = document.createElement('strong');
+        strong.textContent = header;
+        target.appendChild(strong);
+        target.appendChild(document.createElement('br'));
+      }
+      for (let i = 0; i < lines.length; i++) {
+        if (lines[i].length > 0) {
+          target.appendChild(document.createTextNode(lines[i]));
+        }
+        if (i < lines.length - 1) {
+          target.appendChild(document.createElement('br'));
+        }
+      }
+    };
+
     // Left info panel
-    this.leftEl.innerHTML = `
-      <strong>Minecraft Web &bull; Horizon Engine v2</strong><br>
-      ${snap.fps} fps (1% low: ${snap.low1PctFps} fps &bull; ${snap.avgFrameMs.toFixed(1)} ms avg / ${snap.maxFrameMs.toFixed(1)} ms max)<br>
-      <br>
-      XYZ: ${pos.x.toFixed(3)} / ${pos.y.toFixed(5)} / ${pos.z.toFixed(3)}<br>
-      Block: ${bx} ${by} ${bz}<br>
-      Chunk: ${lx} ${by & 15} ${lz} in ${cx} ${Math.floor(by / 16)} ${cz}<br>
-      Facing: ${facing}<br>
-      Biome: ${biome}<br>
-      Light: ${combinedLight} (${light.sky} sky, ${light.block} block)
-    `;
+    renderLines(
+      this.leftEl,
+      [
+        `${snap.fps} fps (1% low: ${snap.low1PctFps} fps \u2022 ${snap.avgFrameMs.toFixed(1)} ms avg / ${snap.maxFrameMs.toFixed(1)} ms max)`,
+        '',
+        `XYZ: ${pos.x.toFixed(3)} / ${pos.y.toFixed(5)} / ${pos.z.toFixed(3)}`,
+        `Block: ${bx} ${by} ${bz}`,
+        `Chunk: ${lx} ${by & 15} ${lz} in ${cx} ${Math.floor(by / 16)} ${cz}`,
+        `Facing: ${facing}`,
+        `Biome: ${biome}`,
+        `Light: ${combinedLight} (${light.sky} sky, ${light.block} block)`
+      ],
+      'Minecraft Web \u2022 Horizon Engine v2'
+    );
 
     // Right info panel (Display + Performance Lab telemetry)
-    this.rightEl.innerHTML = `
-      Display: ${screenPhysW}x${screenPhysH} (${scrW}x${scrH} @ ${dpr}x DPR)<br>
-      Window: ${winW}x${winH} (${physW}x${physH} Px)<br>
-      Render Resolution: ${this.bufferWidth}x${this.bufferHeight} (${this.preset.toUpperCase()} @ ${Math.round(this.renderScale * 100)}%)<br>
-      Backend: ${this.renderBackendLabel} &bull; Style: ${this.variantLabel}<br>
-      Dimension: ${this.world.currentDimension.toUpperCase()}<br>
-      Camera: ${this.player.perspective === 0 ? 'FIRST_PERSON' : (this.player.perspective === 1 ? 'THIRD_PERSON_BACK' : (this.player.perspective === 2 ? 'THIRD_PERSON_FRONT' : 'THIRD_PERSON_ISOMETRIC'))}<br>
-      Chunks: ${snap.loadedChunks} (Sections: ${snap.activeSections}, LOD Tiles: ${snap.lodTiles})<br>
-      Render Distance: ${this.world.renderDistance} chunks<br>
-      Draw Calls: ${snap.drawCalls} &bull; Tris: ${(snap.triangles / 1000).toFixed(1)}k<br>
-      GPU Memory: ${snap.geometries} geos &bull; ${snap.textures} texs<br>
-      Queues: prio ${snap.priorityQueue} | gen ${snap.genQueue} | mesh ${snap.meshQueue} | workers ${snap.pendingWorkers}<br>
-      Gamemode: ${this.player.gameMode.toUpperCase()}${(() => {
-        const net = this.networkTelemetryProvider?.();
-        if (!net) return '';
-        return `<br>Net: ${net.roomCode} (${net.role} &bull; ${net.transportKind.toUpperCase()}) &bull; ${net.peerCount}p &bull; ${net.pingMs}ms &bull; TX ${Math.round(net.txPerSec / 1024)}k / RX ${Math.round(net.rxPerSec / 1024)}k B/s &bull; PvP ${net.pvp ? 'ON' : 'OFF'}`;
-      })()}
-    `;
+    const camMode =
+      this.player.perspective === 0
+        ? 'FIRST_PERSON'
+        : this.player.perspective === 1
+          ? 'THIRD_PERSON_BACK'
+          : this.player.perspective === 2
+            ? 'THIRD_PERSON_FRONT'
+            : 'THIRD_PERSON_ISOMETRIC';
+    const rightLines = [
+      `Display: ${screenPhysW}x${screenPhysH} (${scrW}x${scrH} @ ${dpr}x DPR)`,
+      `Window: ${winW}x${winH} (${physW}x${physH} Px)`,
+      `Render Resolution: ${this.bufferWidth}x${this.bufferHeight} (${this.preset.toUpperCase()} @ ${Math.round(this.renderScale * 100)}%)`,
+      `Backend: ${this.renderBackendLabel} \u2022 Style: ${this.variantLabel}`,
+      `Dimension: ${this.world.currentDimension.toUpperCase()}`,
+      `Camera: ${camMode}`,
+      `Chunks: ${snap.loadedChunks} (Sections: ${snap.activeSections}, LOD Tiles: ${snap.lodTiles})`,
+      `Render Distance: ${this.world.renderDistance} chunks`,
+      `Draw Calls: ${snap.drawCalls} \u2022 Tris: ${(snap.triangles / 1000).toFixed(1)}k`,
+      `GPU Memory: ${snap.geometries} geos \u2022 ${snap.textures} texs`,
+      `Queues: prio ${snap.priorityQueue} | gen ${snap.genQueue} | mesh ${snap.meshQueue} | workers ${snap.pendingWorkers}`,
+      `Gamemode: ${this.player.gameMode.toUpperCase()}`
+    ];
+    const net = this.networkTelemetryProvider?.();
+    if (net) {
+      rightLines.push(
+        `Net: ${net.roomCode} (${net.role} \u2022 ${net.transportKind.toUpperCase()}) \u2022 ${net.peerCount}p \u2022 ${net.pingMs}ms \u2022 TX ${Math.round(net.txPerSec / 1024)}k / RX ${Math.round(net.rxPerSec / 1024)}k B/s \u2022 PvP ${net.pvp ? 'ON' : 'OFF'}`
+      );
+    }
+    renderLines(this.rightEl, rightLines);
   }
 
   private updateFpsPill() {

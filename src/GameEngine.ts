@@ -31,7 +31,7 @@ import { DeathScreen } from './ui/DeathScreen';
 import { Block, BLOCK_DEFS, ItemId } from './world/BlockTypes';
 import { RedstoneManager } from './gameplay/RedstoneManager';
 import { RenderBackend } from './render/RenderBackend';
-import { buildShareUrl, parseLaunchParams } from './config/ShareLink';
+import { buildShareUrl, isExternalRelayUrl, parseLaunchParams } from './config/ShareLink';
 import { normalizeRoomCode, generateRoomCode } from './multiplayer/Protocol';
 import { RTXPipeline } from './shaders/RTXPipeline';
 import { TradingGUI } from './ui/TradingGUI';
@@ -39,6 +39,7 @@ import { FurnaceGUI } from './ui/FurnaceGUI';
 import { ChestGUI } from './ui/ChestGUI';
 import { EnchantingGUI } from './ui/EnchantingGUI';
 import { BrewingGUI } from './ui/BrewingGUI';
+import { recordDiagnosticEvent } from './ui/ErrorOverlay';
 import { SessionManager, WorldSyncAdapter } from './multiplayer/SessionManager';
 import { RemotePlayerManager } from './multiplayer/RemotePlayerManager';
 import { VoiceManager } from './multiplayer/VoiceManager';
@@ -148,6 +149,8 @@ export class Game {
   private isBootReady: boolean = false;
   public isVistaRevealed: boolean = false;
   private isSavingWorld: boolean = false;
+  private lastSaveErrorToastMs: number = 0;
+  private storageCheckedOnce: boolean = false;
   private readonly fpsGuardian: AdaptiveFpsGuardian = new AdaptiveFpsGuardian();
   private isBenchmarkMode: boolean = false;
   private benchPresetOverride: string | null = null;
@@ -366,14 +369,8 @@ export class Game {
       const { room, relay } = this.pendingJoinRoom;
       this.pendingJoinRoom = null;
       this.isVistaRevealed = true;
-      try {
-        await this.joinCoopRoom({
-          roomCode: room,
-          playerName: this.mainMenu.getPreferredPlayerName(),
-          relayUrl: relay
-        });
-        this.mainMenu.dismissBootSplash();
-      } catch (err) {
+      const origin = typeof window !== 'undefined' ? window.location?.origin : undefined;
+      if (relay && isExternalRelayUrl(relay, origin)) {
         this.setupTitleVista();
         this.revealCanvasVista();
         this.mainMenu.dismissBootSplash();
@@ -381,8 +378,27 @@ export class Game {
         this.mainMenu.openMultiplayerModal(
           room,
           relay,
-          err instanceof Error ? err.message : `Could not reach room ${room}`
+          'Custom relay link — verify you trust this relay server before joining.'
         );
+      } else {
+        try {
+          await this.joinCoopRoom({
+            roomCode: room,
+            playerName: this.mainMenu.getPreferredPlayerName(),
+            relayUrl: relay
+          });
+          this.mainMenu.dismissBootSplash();
+        } catch (err) {
+          this.setupTitleVista();
+          this.revealCanvasVista();
+          this.mainMenu.dismissBootSplash();
+          this.mainMenu.showTitleScreen();
+          this.mainMenu.openMultiplayerModal(
+            room,
+            relay,
+            err instanceof Error ? err.message : `Could not reach room ${room}`
+          );
+        }
       }
     } else if (this.pendingLaunchMeta) {
       const launch = this.pendingLaunchMeta;
@@ -433,7 +449,7 @@ export class Game {
 
   private ensureSecondaryGuis(): void {
     if (this.tradingGui && this.furnaceGui && this.chestGui && this.enchantingGui && this.brewingGui) return;
-    this.tradingGui = new TradingGUI(this.player, this.inventory, this.atlas, this.sounds);
+    this.tradingGui = new TradingGUI(this.player, this.inventory, this.atlas, this.sounds, this.dragDrop);
     this.furnaceGui = new FurnaceGUI(
       this.player,
       this.inventory,
@@ -1477,6 +1493,14 @@ export class Game {
       };
 
       await WorldStorage.saveWorld(this.currentWorldMeta.id, state);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      recordDiagnosticEvent('saveCurrentWorld', msg, err instanceof Error ? err.stack : undefined);
+      const nowMs = Date.now();
+      if (nowMs - this.lastSaveErrorToastMs > 45_000) {
+        this.lastSaveErrorToastMs = nowMs;
+        this.player?.showToast('Save failed! Storage may be full — export .mcweb');
+      }
     } finally {
       this.isSavingWorld = false;
     }
@@ -1494,6 +1518,16 @@ export class Game {
     this.hudVisible = true;
     this.hud.setHudVisible(true);
     this.fpsGuardian.notifySpawnOrTransition(2.5);
+
+    if (!this.storageCheckedOnce && meta.id !== '__bench__' && meta.id !== '__coop_guest__') {
+      this.storageCheckedOnce = true;
+      void WorldStorage.requestPersistentStorage();
+      void WorldStorage.checkStorageQuota().then((q) => {
+        if (q?.nearFull) {
+          this.player?.showToast('Browser storage nearly full — export .mcweb backup');
+        }
+      });
+    }
 
     const saved =
       meta.id === '__bench__' || meta.id === '__coop_guest__'
