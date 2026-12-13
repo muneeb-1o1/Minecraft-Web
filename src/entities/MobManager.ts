@@ -9,6 +9,7 @@ import { GhastFireball } from './GhastFireball';
 import { ArrowEntity } from './ArrowEntity';
 import type { WorkerDimension } from '../world/ChunkWorker';
 import type { SerializedMobSnapshotEntry } from '../multiplayer/Protocol';
+import type { PathfindBudget } from './MobPathfinder';
 
 export class MobManager {
   public mobs: Mob[] = [];
@@ -351,27 +352,23 @@ export class MobManager {
 
   public update(dt: number, playerPos: THREE.Vector3, dayNight: DayNightCycle, playerHeldItemId: number = 0) {
     if (this.remoteGuestMode) {
-      const alpha = 1 - Math.exp(-12.0 * dt);
-      for (const mob of this.mobs) {
-        if (!mob.isAlive) continue;
-        const t = this.guestTargets.get(mob.id);
-        if (t) {
-          mob.position.x = THREE.MathUtils.lerp(mob.position.x, t.x, alpha);
-          mob.position.y = THREE.MathUtils.lerp(mob.position.y, t.y, alpha);
-          mob.position.z = THREE.MathUtils.lerp(mob.position.z, t.z, alpha);
-          let diff = t.yaw - mob.rotationY;
-          while (diff > Math.PI) diff -= Math.PI * 2;
-          while (diff < -Math.PI) diff += Math.PI * 2;
-          mob.rotationY += diff * alpha;
-        }
-        if (mob.hurtTimer > 0) {
-          mob.hurtTimer = Math.max(0, mob.hurtTimer - dt);
-        }
-        mob.group.position.copy(mob.position);
-        mob.group.rotation.y = mob.rotationY;
-      }
+      this.syncVisuals(1, dt);
       return;
     }
+    this.stepSimulation(dt, playerPos, dayNight, playerHeldItemId, true);
+    this.updateParticles(dt);
+  }
+
+  public stepSimulation(
+    dt: number,
+    playerPos: THREE.Vector3,
+    dayNight: DayNightCycle,
+    playerHeldItemId: number = 0,
+    runAnimations: boolean = false
+  ) {
+    if (this.remoteGuestMode) return;
+
+    const pathBudget: PathfindBudget = { remainingNodes: 256 };
 
     // Immediately manifest the Ender Dragon when entering The End
     if (
@@ -408,13 +405,21 @@ export class MobManager {
         mob.isHostile = !isDay || mob.isAngry || !this.isExposedToSky(mob.position.x, mob.position.y, mob.position.z);
       }
 
-      // Daylight burning for zombies & skeletons
+      // Daylight burning for zombies & skeletons (1 damage per second, independent of framerate)
       if ((mob.type === MobType.ZOMBIE || mob.type === MobType.SKELETON) && isDay && mob.isAlive) {
         const exposedToSky = this.isExposedToSky(mob.position.x, mob.position.y, mob.position.z);
         if (exposedToSky) {
-          this.spawnBurnParticles(mob.position);
-          mob.takeDamage(1, this.zeroKnockback);
+          mob.daylightBurnTimer += dt;
+          if (mob.daylightBurnTimer >= 1.0) {
+            mob.daylightBurnTimer -= 1.0;
+            this.spawnBurnParticles(mob.position);
+            mob.takeDamage(1, this.zeroKnockback);
+          }
+        } else {
+          mob.daylightBurnTimer = 0;
         }
+      } else if (mob.daylightBurnTimer > 0) {
+        mob.daylightBurnTimer = 0;
       }
 
       mob.update(
@@ -424,7 +429,9 @@ export class MobManager {
         (amt) => this.onPlayerDamage?.(amt),
         (pos, radius) => this.createExplosionEffect(pos, radius),
         this.mobs,
-        playerHeldItemId
+        playerHeldItemId,
+        pathBudget,
+        runAnimations
       );
 
       // If mob died, spawn death poof particles and valid item drops (count > 0)
@@ -495,6 +502,37 @@ export class MobManager {
           this.enemyArrows.splice(i, 1);
         }
       }
+    }
+  }
+
+  public syncVisuals(alpha: number, dt: number) {
+    if (this.remoteGuestMode) {
+      const blend = 1 - Math.exp(-12.0 * dt);
+      for (const mob of this.mobs) {
+        if (!mob.isAlive) continue;
+        const t = this.guestTargets.get(mob.id);
+        if (t) {
+          mob.position.x = THREE.MathUtils.lerp(mob.position.x, t.x, blend);
+          mob.position.y = THREE.MathUtils.lerp(mob.position.y, t.y, blend);
+          mob.position.z = THREE.MathUtils.lerp(mob.position.z, t.z, blend);
+          let diff = t.yaw - mob.rotationY;
+          while (diff > Math.PI) diff -= Math.PI * 2;
+          while (diff < -Math.PI) diff += Math.PI * 2;
+          mob.rotationY += diff * blend;
+        }
+        if (mob.hurtTimer > 0) {
+          mob.hurtTimer = Math.max(0, mob.hurtTimer - dt);
+        }
+        mob.group.position.copy(mob.position);
+        mob.group.rotation.y = mob.rotationY;
+      }
+      this.updateParticles(dt);
+      return;
+    }
+
+    for (const mob of this.mobs) {
+      if (!mob.isAlive) continue;
+      mob.syncVisuals(alpha, dt);
     }
 
     // 4. Update particle effects (death poof, explosions, fire)
