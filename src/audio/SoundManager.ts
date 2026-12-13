@@ -8,6 +8,7 @@ export class SoundManager {
   private ambienceGain: GainNode | null = null;
   private underwaterFilter: BiquadFilterNode | null = null;
   private isUnderwater: boolean = false;
+  private caveDepth: number = 0;
   private volume: number = 0.8;
   private musicVolume: number = 0.4;
   private sfxVolume: number = 1.0;
@@ -102,7 +103,7 @@ export class SoundManager {
 
       this.underwaterFilter = this.ctx.createBiquadFilter();
       this.underwaterFilter.type = 'lowpass';
-      this.underwaterFilter.frequency.setValueAtTime(this.isUnderwater ? 380 : 20000, this.ctx.currentTime);
+      this.underwaterFilter.frequency.setValueAtTime(this.computeMasterFilterFreq(), this.ctx.currentTime);
       this.underwaterFilter.Q.setValueAtTime(1.0, this.ctx.currentTime);
 
       this.masterGain.connect(this.underwaterFilter);
@@ -300,13 +301,35 @@ export class SoundManager {
     }
   }
 
+  private computeMasterFilterFreq(): number {
+    if (this.isUnderwater) return 380;
+    return 20000 - this.caveDepth * 15800;
+  }
+
+  private updateMasterFilterFrequency() {
+    if (this.ctx && this.underwaterFilter) {
+      const targetFreq = this.computeMasterFilterFreq();
+      this.underwaterFilter.frequency.setTargetAtTime(targetFreq, this.ctx.currentTime, 0.08);
+    }
+  }
+
   public setUnderwater(underwater: boolean) {
     if (this.isUnderwater === underwater) return;
     this.isUnderwater = underwater;
-    if (this.ctx && this.underwaterFilter) {
-      const targetFreq = underwater ? 380 : 20000;
-      this.underwaterFilter.frequency.setTargetAtTime(targetFreq, this.ctx.currentTime, 0.08);
+    this.updateMasterFilterFrequency();
+  }
+
+  public setCaveDepth(factor: number) {
+    const clamped = Math.max(0, Math.min(1, factor));
+    if (
+      Math.abs(this.caveDepth - clamped) < 0.02 &&
+      !(clamped === 0 && this.caveDepth > 0) &&
+      !(clamped === 1 && this.caveDepth < 1)
+    ) {
+      return;
     }
+    this.caveDepth = clamped;
+    this.updateMasterFilterFrequency();
   }
 
   // Play footstep sound

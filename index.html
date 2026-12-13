@@ -11,7 +11,7 @@
   <link rel="icon" type="image/svg+xml" href="/icon.svg">
   <link rel="apple-touch-icon" href="/icon.svg">
   <link rel="manifest" href="/manifest.webmanifest">
-  <style id="critical-boot-css">html,body{margin:0;padding:0;width:100%;height:100%;overflow:hidden;background:#0d1118;color:#fff;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif}.hidden{display:none!important}#loading-screen{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;background:radial-gradient(circle at 50% 42%,#1d2633 0%,#0d1118 72%,#07090d 100%);z-index:200;opacity:1;transition:opacity 0.08s ease}#loading-screen.fade-out{opacity:0;pointer-events:none}.loading-content{display:flex;flex-direction:column;align-items:center;gap:22px;padding:24px;max-width:92dvw}.loading-logo-group{display:flex;flex-direction:column;align-items:center}.loading-logo{font-size:clamp(24px,7vw,44px);font-weight:700;letter-spacing:clamp(2px,.8vw,4px);color:#e6ebf2;text-shadow:0 4px #49525e,0 8px #181e26;text-align:center}.horizon-edition-badge{margin-top:6px;padding:3px 10px;font-size:10px;letter-spacing:2px;font-weight:700;color:#ffe69b;background:rgba(20,26,36,.85);border:1px solid rgba(255,214,110,.55);border-radius:3px}.loading-bar-border{width:min(340px,84dvw);height:18px;background:rgba(10,14,20,.92);border:2px solid #59677b;box-shadow:inset 1px 1px 0 #070a0f,0 4px 16px rgba(0,0,0,.5);padding:2px}#loading-bar-fill{width:0%;height:100%;background:linear-gradient(90deg,#38c958 0%,#6aff7b 100%);box-shadow:0 0 10px rgba(85,255,102,.45);transition:width .16s ease-out}#loading-status{font-size:11px;color:#b7c8dd;text-shadow:1px 1px #000;text-align:center;letter-spacing:.4px}</style>
+  <style id="critical-boot-css">html,body{margin:0;padding:0;width:100%;height:100%;overflow:hidden;background:#0d1424;color:#fff;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif}.hidden{display:none!important}#game-container{position:fixed;inset:0;background:linear-gradient(180deg,#5b9bd5 0%,#8dc3ed 52%,#f4d79e 88%,#4c7a38 100%)}#webgl-canvas{opacity:0;transition:opacity 0.28s ease}#webgl-canvas.vista-ready{opacity:1}#title-screen{position:fixed;inset:0;z-index:100;display:flex;align-items:center;justify-content:center}</style>
   <link rel="stylesheet" href="/src/styles/main.css">
 </head>
 <body>
@@ -135,7 +135,10 @@
         </div>
       </div>
       <div class="touch-right-cluster">
-        <button type="button" class="touch-pill-btn touch-drop-btn" id="touch-drop-btn" aria-label="Drop Held Item">DROP</button>
+        <div class="touch-right-pills">
+          <button type="button" class="touch-pill-btn touch-fly-btn hidden" id="touch-fly-btn" aria-label="Toggle Creative Flight">FLY</button>
+          <button type="button" class="touch-pill-btn touch-drop-btn" id="touch-drop-btn" aria-label="Drop Held Item">DROP</button>
+        </div>
         <div id="touch-action-pad" class="touch-action-pad">
           <button type="button" class="touch-pad-btn touch-pad-mine" id="touch-btn-mine">MINE</button>
           <button type="button" class="touch-pad-btn touch-pad-place" id="touch-btn-place">USE</button>
@@ -531,8 +534,8 @@
           <button type="button" class="mc-btn" id="pause-voice-mode-btn">Voice: ALL</button>
         </div>
         <div class="pause-utility-row">
-          <button type="button" class="mc-btn title-btn-coop" id="pause-host-coop-btn">Host Co-op Room</button>
-          <button type="button" class="mc-btn hidden" id="pause-copy-invite-btn">Copy Co-op Invite</button>
+          <button type="button" class="mc-btn title-btn-coop" id="pause-host-coop-btn">Open Room to Friends</button>
+          <button type="button" class="mc-btn hidden" id="pause-copy-invite-btn">Copy Room Link</button>
         </div>
         <button class="mc-btn" id="save-quit-btn">Save &amp; Quit</button>
       </div>
@@ -643,21 +646,21 @@
         <div class="splash-text" id="splash-text">100% Pure WebGL!</div>
       </div>
 
-      <!-- Main Menu Buttons (Streamlined 4 Rows) -->
+      <!-- Main Menu Buttons (Two-Pillar Core Experience) -->
       <div class="title-buttons">
-        <button class="mc-btn mc-btn-primary title-btn" id="quick-play-btn">Quick Play</button>
+        <button class="mc-btn mc-btn-primary title-btn title-btn-hero" id="quick-play-btn">Explore Solo</button>
         <div class="title-btn-row">
-          <button class="mc-btn title-btn" id="singleplayer-btn">Singleplayer</button>
-          <button class="mc-btn title-btn title-btn-coop" id="multiplayer-btn">Multiplayer Co-op</button>
+          <button class="mc-btn title-btn title-btn-hero title-btn-coop" id="multiplayer-btn">Play With Friends</button>
+          <button class="mc-btn title-btn" id="singleplayer-btn">My Worlds</button>
         </div>
         <div class="title-btn-row">
-          <button class="mc-btn title-btn" id="title-options-btn">Options...</button>
+          <button class="mc-btn title-btn" id="title-options-btn">Graphics &amp; Options</button>
           <button class="mc-btn title-btn" id="title-controls-btn">Controls</button>
         </div>
-        <button class="mc-btn title-btn title-btn-milestone" id="play-v1-btn">Play v1.0.0</button>
+        <button class="mc-btn title-btn title-btn-milestone" id="play-v1-btn">v1.0.0 Archive</button>
       </div>
 
-      <div id="vista-warming-pill" class="vista-warming-pill">Preparing 3D World...</div>
+      <div id="vista-warming-pill" class="vista-warming-pill ready hidden">Streaming 3D Vista...</div>
 
       <div class="title-footer">
         <span>Minecraft Web &bull; Horizon Edition</span>
@@ -728,28 +731,32 @@
     </div>
   </div>
 
-  <!-- Multiplayer Co-op Room Modal -->
+  <!-- Play With Friends (Among Us-style Private Hangout Modal) -->
   <div id="multiplayer-screen" class="screen-modal hidden">
     <div class="menu-dialog coop-dialog">
-      <h2 class="menu-title">Multiplayer Co-op</h2>
+      <h2 class="menu-title">Play With Friends</h2>
+      <p class="coop-subtitle">Private rooms over Wi-Fi, 4G/5G &amp; mobile &mdash; no install needed.</p>
       <div class="coop-section-card">
-        <div class="coop-section-title">Player Name &amp; Custom Relay (Optional)</div>
+        <div class="coop-section-title">Your Name</div>
         <div class="coop-field-row">
           <input type="text" id="coop-player-name-input" class="coop-input" maxlength="16" placeholder="Builder name" />
         </div>
-        <div class="coop-field-row">
-          <input type="text" id="coop-relay-input" class="coop-input" placeholder="Custom Relay WS URL (leave blank for automatic Internet Co-op)" />
-        </div>
+        <details class="coop-advanced-details">
+          <summary>Custom Relay (Optional)</summary>
+          <div class="coop-field-row">
+            <input type="text" id="coop-relay-input" class="coop-input" placeholder="Custom Relay WS URL (leave blank for automatic Wi-Fi & 4G)" />
+          </div>
+        </details>
       </div>
       <div class="coop-section-card">
-        <div class="coop-section-title">Join Friend by Room Code</div>
+        <div class="coop-section-title">Join Friend by Code</div>
         <div class="coop-field-row">
           <input type="text" id="coop-room-code-input" class="coop-input coop-code-input" maxlength="6" placeholder="K7M9P2" autocapitalize="characters" autocomplete="off" autocorrect="off" spellcheck="false" enterkeyhint="go" inputmode="text" />
           <button type="button" class="mc-btn mc-btn-primary" id="coop-join-btn">Join Room</button>
         </div>
       </div>
       <div class="coop-section-card">
-        <div class="coop-section-title">Host a Co-op Room</div>
+        <div class="coop-section-title">Open Private Room</div>
         <div class="coop-field-row">
           <select id="coop-host-world-select" class="coop-input"></select>
         </div>
@@ -757,27 +764,13 @@
           <label style="display:flex;align-items:center;gap:6px;font-size:13px;cursor:pointer;">
             <input type="checkbox" id="coop-pvp-checkbox" /> Enable PvP
           </label>
-          <button type="button" class="mc-btn title-btn-coop" id="coop-host-start-btn">Create &amp; Host</button>
+          <button type="button" class="mc-btn title-btn-coop" id="coop-host-start-btn">Open Room</button>
         </div>
       </div>
-      <div id="coop-status-msg" class="coop-status-msg">Enter a 6-character code or host a world.</div>
+      <div id="coop-status-msg" class="coop-status-msg">Works over Wi-Fi, 4G/5G &amp; mobile. Enter a code or open a room.</div>
       <div class="menu-button-group">
         <button type="button" class="mc-btn" id="close-multiplayer-btn">Back</button>
       </div>
-    </div>
-  </div>
-
-  <!-- Loading Screen (Active at t=0ms until assets + 3D title vista are ready, and on world entry) -->
-  <div id="loading-screen" class="screen-modal boot-active">
-    <div class="loading-content">
-      <div class="loading-logo-group">
-        <div class="loading-logo">MINECRAFT</div>
-        <div class="horizon-edition-badge">HORIZON EDITION</div>
-      </div>
-      <div class="loading-bar-border">
-        <div id="loading-bar-fill" style="width: 14%;"></div>
-      </div>
-      <div id="loading-status">Downloading Game Assets...</div>
     </div>
   </div>
 

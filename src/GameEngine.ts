@@ -234,7 +234,6 @@ export class Game {
     this.sounds = sounds || new SoundManager();
     this.mainMenu = mainMenu || new MainMenu(this.sounds);
     this.pendingLaunchMeta = initialPendingLaunch ?? null;
-    this.mainMenu.setVistaWarmupStatus(false, 'Preparing 3D World...');
     this.mainMenu.onStartWorld = (meta: WorldSaveMetadata) => {
       if (!this.isBootReady) {
         this.pendingLaunchMeta = meta;
@@ -385,6 +384,7 @@ export class Game {
         this.mainMenu.dismissBootSplash();
       } catch (err) {
         this.setupTitleVista();
+        this.revealCanvasVista();
         this.mainMenu.dismissBootSplash();
         this.mainMenu.showTitleScreen();
         this.mainMenu.openMultiplayerModal(
@@ -1177,6 +1177,7 @@ export class Game {
     this.controls.onToggleVoiceMic = toggleMic;
     this.controls.onToggleVoiceSpeaker = toggleSpeaker;
     this.controls.onToggleVoiceMode = toggleVoiceMode;
+    this.controls.onEmote = (emote) => this.triggerLocalEmote(emote);
     this.hud.onToggleVoiceMic = toggleMic;
     this.hud.onToggleVoiceSpeaker = toggleSpeaker;
     this.hud.onToggleVoiceMode = toggleVoiceMode;
@@ -1754,12 +1755,14 @@ export class Game {
       }
     }
 
+    this.controls.setCreativeModeUi(this.player.gameMode === 'creative');
     this.controls.setFlightUiState(this.player.isFlying);
     this.player.setHeldItem(this.inventory.getSelectedItem()?.id || 0);
     this.player.handContainer.visible = true;
     this.dayNight.update(0, this.player.position, this.weatherSystem.getSunAttenuation(), this.world.currentDimension);
 
     this.deathScreen.hide();
+    this.revealCanvasVista();
     this.hud.show();
     this.hud.setFpsPillVisible(this.options.showFps);
     this.syncCoopMenusAndHud();
@@ -1773,7 +1776,9 @@ export class Game {
     this.currentWorldMeta = null;
     this.setLegacyEditionMode(false);
     this.player.isFlying = false;
+    this.controls.setCreativeModeUi(false);
     this.controls.setFlightUiState(false);
+    this.sounds.setCaveDepth(0);
     this.controls.resetTransientInputs();
     this.controls.unlockPointer();
     this.deathScreen.hide();
@@ -2041,12 +2046,14 @@ export class Game {
           isDuskOrNight
         );
 
-        // Dynamic Atmospheric Fog
+        // Dynamic Atmospheric Fog & Cave Warmth
         this.updateAtmosphereAndFog();
+        this.sounds.setCaveDepth(this.currentUndergroundFactor);
         this.debugScreen.update(now);
       } else {
         // Golden-hour 3D vista orbit on title screen with background chunk streaming
         this.currentUndergroundFactor = 0;
+        this.sounds.setCaveDepth(0);
         this.titlePanoramaAngle += dt * 0.065;
         const radius = 26;
         const camX = this.titleCenter.x + Math.sin(this.titlePanoramaAngle) * radius;
@@ -2059,20 +2066,16 @@ export class Game {
         this.world.updateAroundPlayer(this.titleCenter.x, this.titleCenter.z, dt);
         if (this.titleWarmupFrames >= 0) {
           this.titleWarmupFrames++;
-          if (!this.isVistaRevealed) {
-            this.mainMenu.setBootProgress(96, 'Rendering 3D Title Vista...');
-          }
           if (this.titleWarmupFrames >= 1) {
             this.titleWarmupFrames = -1;
             this.isVistaRevealed = true;
+            this.revealCanvasVista();
             this.mainMenu.dismissBootSplash();
+            this.mainMenu.setVistaWarmupStatus(true, 'World Ready');
           }
         }
         if (this.isVistaRevealed) {
-          this.mainMenu.setVistaWarmupStatus(
-            this.world.chunks.size >= 9,
-            this.world.chunks.size >= 9 ? 'World Ready' : 'Streaming 3D Vista...'
-          );
+          this.mainMenu.setVistaWarmupStatus(true, 'World Ready');
         }
 
         this.dayNight.update(dt, this.titleCenter, 1.0, 'overworld', 0.68);
@@ -2467,7 +2470,55 @@ export class Game {
     };
   }
 
-  private async hostCoopFromMenu(opts: { playerName: string; worldMeta?: WorldSaveMetadata; pvp: boolean; relayUrl?: string }) {
+  private revealCanvasVista() {
+    this.renderer?.domElement?.classList?.add('vista-ready');
+  }
+
+  private triggerLocalEmote(emote: 'wave' | 'celebrate' | 'here') {
+    if (!this.isInGame || this.pauseMenu.isPaused) return;
+    if (this.player) {
+      this.player.swingProgress = 0;
+      this.player.isSwinging = true;
+    }
+    this.sounds.playClick();
+    if (this.multiplayer?.isActive) {
+      this.multiplayer.sendEmote(emote, this.player.position);
+      const msg = emote === 'here' ? 'Pinged location!' : emote === 'celebrate' ? 'Cheered!' : 'Waved to friends!';
+      this.player?.showToast(msg);
+    }
+  }
+
+  private teleportToCoopPeer(peerId: string): boolean {
+    if (!this.multiplayer?.isActive) return false;
+    const pose = this.multiplayer.remotePoses.get(peerId);
+    if (!pose) {
+      this.player?.showToast('Friend position not synced yet');
+      return false;
+    }
+    const peer = this.multiplayer.peers.get(peerId);
+    if (pose.dim !== this.world.currentDimension) {
+      this.world.switchDimension(pose.dim);
+      this.syncManagersDimension(this.world.currentDimension);
+    }
+    const tx = pose.x + 1.2;
+    const tz = pose.z;
+    this.world.generateImmediateSpawnArea(Math.floor(tx) >> 4, Math.floor(tz) >> 4);
+    this.world.updateAroundPlayer(tx, tz, 0.016);
+    const feet = this.world.getBlock(Math.floor(tx), Math.floor(pose.y), Math.floor(tz));
+    const head = this.world.getBlock(Math.floor(tx), Math.floor(pose.y) + 1, Math.floor(tz));
+    if (!BLOCK_DEFS[feet]?.solid && !BLOCK_DEFS[head]?.solid) {
+      this.player.setPosition(tx, pose.y + 0.15, tz);
+    } else {
+      const safe = this.world.getSafeSpawnLocation(Math.floor(pose.x), Math.floor(pose.z));
+      this.player.setPosition(safe.x + 0.5, safe.y + 0.25, safe.z + 0.5);
+    }
+    this.player.velocity.set(0, 0, 0);
+    this.sounds.playClick();
+    this.player.showToast(`Teleported to ${peer?.name || 'Friend'}`);
+    return true;
+  }
+
+  private async hostCoopFromMenu(opts: { playerName: string; worldMeta?: WorldSaveMetadata; pvp: boolean; relayUrl?: string; preferredMode?: 'creative' | 'survival' }) {
     if (!this.isBootReady) await this.bootPromise;
     this.teardownMultiplayer();
     const { SessionManager, RemotePlayerManager, generateRoomCode, VoiceManager } = await this.loadMultiplayerRuntime();
@@ -2475,11 +2526,12 @@ export class Game {
 
     let targetMeta = opts.worldMeta;
     if (!targetMeta) {
+      const mode = opts.preferredMode || 'creative';
       targetMeta = {
         id: `world_${Date.now()}`,
-        name: `${opts.playerName}'s Co-op`,
+        name: mode === 'survival' ? `${opts.playerName}'s Survival` : `${opts.playerName}'s Hangout`,
         seed: Math.floor(Math.random() * 2147483647),
-        gameMode: 'survival',
+        gameMode: mode,
         worldType: 'default',
         lastPlayed: Date.now()
       };
@@ -2642,6 +2694,11 @@ export class Game {
     session.onRemotePose = (pose, summary) => {
       remoteMgr.upsertPose(pose, summary);
     };
+    session.onRemoteEmote = (peerId, name, emote) => {
+      remoteMgr.triggerEmote(peerId, emote);
+      const action = emote === 'here' ? 'pinged location!' : emote === 'celebrate' ? 'cheered!' : 'waved!';
+      this.chat.addMessage(`§b${name} ${action}`, true);
+    };
     session.onPeerRemoved = (peerId) => {
       remoteMgr.removePeer(peerId);
       this.voice?.removePeer(peerId);
@@ -2782,6 +2839,14 @@ export class Game {
       this.quitToTitle();
       this.mainMenu.openMultiplayerModal(undefined, undefined, reason);
     };
+    session.onStatusChanged = () => {
+      this.syncCoopMenusAndHud();
+    };
+    session.onReconnected = () => {
+      this.voice?.handleNetworkChange();
+      this.syncCoopMenusAndHud();
+      this.player?.showToast('Reconnected to Room!');
+    };
   }
 
   private tickMultiplayer(dt: number) {
@@ -2809,6 +2874,8 @@ export class Game {
       sneaking: this.player.isSneaking,
       sprinting: this.player.isSprinting,
       swinging: this.player.isSwinging,
+      flying: this.player.isFlying,
+      swimming: this.player.isInWater,
       held: heldId,
       armor,
       health: this.player.health,
@@ -2856,7 +2923,8 @@ export class Game {
       roomCode: session.roomCode,
       peerCount: session.peers.size,
       pingMs: session.pingMs,
-      transport
+      transport,
+      status: session.transportStatus
     });
     this.pauseMenu.syncCoopState({
       active: true,
@@ -2914,6 +2982,10 @@ export class Game {
         }
       }
     }
+    const peerPositions: Record<string, { x: number; y: number; z: number; dim: string }> = {};
+    for (const [pid, pose] of this.multiplayer.remotePoses.entries()) {
+      peerPositions[pid] = { x: pose.x, y: pose.y, z: pose.z, dim: pose.dim };
+    }
     this.hud.setTabListVisible(true, {
       roomCode: this.multiplayer.roomCode,
       transport: this.multiplayer.activeTransportKind,
@@ -2922,6 +2994,13 @@ export class Game {
       localPeerId: this.multiplayer.peerId,
       paletteColors: this.coopPalette,
       voiceStates,
+      peerPositions,
+      localPos: {
+        x: this.player.position.x,
+        y: this.player.position.y,
+        z: this.player.position.z,
+        dim: this.world.currentDimension
+      },
       onTogglePeerMute: (peerId) => {
         this.voice?.togglePeerMute(peerId);
         this.renderCoopTabOverlay(true);
@@ -2929,6 +3008,22 @@ export class Game {
       onKick: (peerId) => {
         this.multiplayer?.kickPeer(peerId, 'Removed by host');
         this.renderCoopTabOverlay(true);
+      },
+      onTeleportToPeer: (peerId) => {
+        if (this.teleportToCoopPeer(peerId)) {
+          this.renderCoopTabOverlay(false);
+        }
+      },
+      onCopyRoomCode: () => {
+        const code = this.multiplayer?.roomCode || '';
+        if (code && typeof navigator !== 'undefined') {
+          void navigator.clipboard?.writeText(code).catch(() => {});
+        }
+        this.player?.showToast(`Copied Room ${code}`);
+      },
+      onSendEmote: (emote) => {
+        this.triggerLocalEmote(emote);
+        this.renderCoopTabOverlay(false);
       }
     });
   }

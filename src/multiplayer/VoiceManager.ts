@@ -39,6 +39,7 @@ interface RemoteVoiceSlot {
   createdAtMs: number;
   retriedOffer: boolean;
   iceRestarted: boolean;
+  disconnectedSinceMs?: number;
   spatialAtten: number;
 }
 
@@ -50,11 +51,13 @@ interface DeferredPeerState {
   volume: number;
   nextRelayPlayTime: number;
   lastRelaySpeakingUntil: number;
+  lastPacketRxMs?: number;
+  adaptiveCushionSec?: number;
 }
 
 const RELAY_TARGET_SAMPLE_RATE = 16000;
 const RELAY_FRAME_SAMPLES = 1600; // 100ms wideband HD voice @ 16 kHz (~804 bytes ADPCM)
-const RELAY_FALLBACK_DELAY_MS = 4500;
+const RELAY_FALLBACK_DELAY_MS = 2200;
 
 const IMA_INDEX_TABLE = [
   -1, -1, -1, -1, 2, 4, 6, 8,
@@ -259,6 +262,7 @@ export class VoiceManager {
   private deferredStates: Map<string, DeferredPeerState> = new Map();
   private audioRackEl: HTMLElement | null = null;
   private unlockHandler: (() => void) | null = null;
+  private networkChangeHandler: (() => void) | null = null;
   private monitorTimer: ReturnType<typeof setInterval> | null = null;
   private micAcquirePromise: Promise<boolean> | null = null;
   private lastBroadcastStateSig: string = '';
@@ -275,8 +279,40 @@ export class VoiceManager {
 
     this.ensureAudioRack();
     this.attachGestureUnlockListeners();
+    this.attachNetworkListeners();
     this.monitorTimer = setInterval(() => this.sampleVoiceActivity(), 90);
     this.syncPeers(session.getSortedPeers(), session.peerId);
+    this.broadcastLocalState(true);
+  }
+
+  private attachNetworkListeners() {
+    this.detachNetworkListeners();
+    const handler = () => this.handleNetworkChange();
+    this.networkChangeHandler = handler;
+    if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+      window.addEventListener('online', handler);
+    }
+    const nav = typeof navigator !== 'undefined' ? (navigator as any) : null;
+    nav?.connection?.addEventListener?.('change', handler);
+  }
+
+  private detachNetworkListeners() {
+    if (!this.networkChangeHandler) return;
+    if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
+      window.removeEventListener('online', this.networkChangeHandler);
+    }
+    const nav = typeof navigator !== 'undefined' ? (navigator as any) : null;
+    nav?.connection?.removeEventListener?.('change', this.networkChangeHandler);
+    this.networkChangeHandler = null;
+  }
+
+  public handleNetworkChange() {
+    if (this.closed || !this.session?.isActive) return;
+    for (const slot of this.slots.values()) {
+      slot.iceRestarted = false;
+      slot.disconnectedSinceMs = 0;
+      void this.triggerNegotiation(slot, true);
+    }
     this.broadcastLocalState(true);
   }
 
@@ -631,6 +667,7 @@ export class VoiceManager {
     }
 
     this.detachGestureUnlockListeners();
+    this.detachNetworkListeners();
 
     for (const peerId of Array.from(this.slots.keys())) {
       this.removePeer(peerId);
@@ -760,6 +797,13 @@ export class VoiceManager {
     const iceState = slot.pc?.iceConnectionState;
     const nextConnected =
       connState === 'connected' || iceState === 'connected' || iceState === 'completed';
+    if (nextConnected) {
+      slot.disconnectedSinceMs = 0;
+    } else if (iceState === 'disconnected' || connState === 'disconnected') {
+      if (!slot.disconnectedSinceMs) {
+        slot.disconnectedSinceMs = Date.now();
+      }
+    }
     if (slot.connected !== nextConnected) {
       slot.connected = nextConnected;
       if (nextConnected) {
@@ -811,6 +855,7 @@ export class VoiceManager {
       createdAtMs: Date.now(),
       retriedOffer: false,
       iceRestarted: false,
+      disconnectedSinceMs: 0,
       spatialAtten: 1.0
     };
     this.slots.set(remotePeerId, slot);
@@ -1106,7 +1151,8 @@ export class VoiceManager {
       if (iceState === 'connected' || iceState === 'completed') continue;
       const connState = slot.pc?.connectionState;
       const p2pFailed = iceState === 'failed' || connState === 'failed';
-      if (p2pFailed || now - slot.createdAtMs > RELAY_FALLBACK_DELAY_MS) {
+      const stalledDisconnect = Boolean(slot.disconnectedSinceMs && now - slot.disconnectedSinceMs > 1800);
+      if (p2pFailed || stalledDisconnect || now - slot.createdAtMs > RELAY_FALLBACK_DELAY_MS) {
         targets.push(slot.peerId);
       }
     }
@@ -1177,6 +1223,14 @@ export class VoiceManager {
     if (slot?.connected || slot?.muted || def.muted) return;
 
     const nowMs = Date.now();
+    const rxGapMs = def.lastPacketRxMs ? nowMs - def.lastPacketRxMs : 100;
+    def.lastPacketRxMs = nowMs;
+    const curCushion = def.adaptiveCushionSec ?? 0.12;
+    def.adaptiveCushionSec =
+      rxGapMs > 155
+        ? Math.min(0.2, curCushion + 0.025)
+        : Math.max(0.11, curCushion - 0.008);
+
     def.lastRelaySpeakingUntil = nowMs + 360;
     if (slot) {
       slot.micActive = true;
@@ -1240,8 +1294,8 @@ export class VoiceManager {
       src.buffer = buf;
       src.connect(gainNode || ctx.destination);
 
-      // 140ms adaptive jitter cushion absorbs network arrival variance smoothly
-      const startAt = isContinuous ? prevNext : ctx.currentTime + 0.14;
+      // Adaptive jitter cushion (110ms-200ms) absorbs Wi-Fi/4G cellular arrival variance smoothly
+      const startAt = isContinuous ? prevNext : ctx.currentTime + (def.adaptiveCushionSec ?? 0.12);
       src.start(startAt);
       const nextTime = startAt + buf.duration;
       def.nextRelayPlayTime = nextTime;
@@ -1377,11 +1431,12 @@ export class VoiceManager {
         void this.triggerNegotiation(slot);
       }
 
-      // Automatic ICE restart if P2P ICE entered failed state once
+      // Automatic ICE restart if P2P ICE failed or stalled disconnected for >2s
+      const stalledDisconnect = Boolean(slot.disconnectedSinceMs && now - slot.disconnectedSinceMs > 2000);
       if (
         !slot.connected &&
         !slot.iceRestarted &&
-        slot.pc?.iceConnectionState === 'failed' &&
+        (slot.pc?.iceConnectionState === 'failed' || stalledDisconnect) &&
         slot.pc?.signalingState === 'stable'
       ) {
         slot.iceRestarted = true;

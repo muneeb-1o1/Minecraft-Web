@@ -74,9 +74,11 @@ import {
   BroadcastChannelTransport,
   InternetRoomTransport,
   MemoryRelayHub,
+  MemoryTransport,
   WebSocketRoomTransport
 } from '../src/multiplayer/Transport.ts';
 import {
+  InternetRoomSession,
   encodeMqttConnect,
   encodeMqttPublish,
   encodeMqttSubscribe,
@@ -6550,6 +6552,561 @@ test('Polish & Safety: uppercase room codes, collision-safe flight with bedrock 
     }
   });
 });
+
+// 144. Zero Loading Screen, Any-Network Multi-Broker Bridge, Hangout Emotes/TP & Cave Audio Warmth
+test('Zero loading screen, multi-broker bridging, reconnect resync, TP/emote HUD & cave warmth audio', async () => {
+  // 1) index.html zero-loading-screen & Two-Pillar DOM contracts
+  const html = fs.readFileSync(path.join(process.cwd(), 'index.html'), 'utf8');
+  assert.equal(html.includes('id="loading-screen"'), false, 'index.html must not contain #loading-screen');
+  assert.ok(html.includes('id="critical-boot-css"'), 'index.html must keep #critical-boot-css');
+  assert.ok(html.includes('vista-ready'), 'index.html boot CSS must style #webgl-canvas.vista-ready');
+  assert.ok(html.includes('id="touch-fly-btn"'), 'index.html must contain #touch-fly-btn');
+  for (const reqId of [
+    'quick-play-btn',
+    'multiplayer-btn',
+    'singleplayer-btn',
+    'title-options-btn',
+    'title-controls-btn',
+    'play-v1-btn',
+    'coop-room-code-input',
+    'tab-player-list'
+  ]) {
+    assert.ok(html.includes(`id="${reqId}"`), `index.html missing #${reqId}`);
+  }
+
+  // 2) MainMenu initializes with zero boot splash when #loading-screen is absent
+  const prevDoc = (globalThis as any).document;
+  const prevWin = (globalThis as any).window;
+  const prevStorage = (globalThis as any).localStorage;
+  const prevWs = (globalThis as any).WebSocket;
+  const makeClassList = (initial: string[] = []) => {
+    const set = new Set(initial);
+    return {
+      add: (...cls: string[]) => cls.forEach((c) => set.add(c)),
+      remove: (...cls: string[]) => cls.forEach((c) => set.delete(c)),
+      toggle: (c: string, force?: boolean) => {
+        if (force === undefined) set.has(c) ? set.delete(c) : set.add(c);
+        else if (force) set.add(c);
+        else set.delete(c);
+      },
+      contains: (c: string) => set.has(c)
+    };
+  };
+  const makeMockNode = (tag: string = 'div') => {
+    const listeners = new Map<string, ((ev: any) => void)[]>();
+    const node: any = {
+      tagName: tag.toUpperCase(),
+      type: '',
+      className: '',
+      classList: makeClassList(),
+      style: {},
+      textContent: '',
+      value: '',
+      disabled: false,
+      children: [] as any[],
+      appendChild(child: any) {
+        this.children.push(child);
+        return child;
+      },
+      addEventListener(type: string, cb: (ev: any) => void) {
+        const list = listeners.get(type) || [];
+        list.push(cb);
+        listeners.set(type, list);
+      },
+      dispatchClick() {
+        for (const cb of listeners.get('click') || []) {
+          cb({ stopPropagation() {}, preventDefault() {} });
+        }
+      },
+      setAttribute() {},
+      getAttribute() {
+        return null;
+      }
+    };
+    return node;
+  };
+  const menuElements: Record<string, any> = {
+    'loading-screen': null,
+    'loading-bar-fill': null,
+    'loading-status': null,
+    'splash-text': makeMockNode(),
+    'quick-play-btn': makeMockNode('button'),
+    'vista-warming-pill': makeMockNode()
+  };
+  (globalThis as any).localStorage = { getItem: () => null, setItem: () => {}, removeItem: () => {} };
+  (globalThis as any).document = {
+    getElementById: (id: string) => (id in menuElements ? menuElements[id] : makeMockNode()),
+    createElement: (tag: string) => makeMockNode(tag),
+    addEventListener: () => {},
+    removeEventListener: () => {}
+  };
+  delete (globalThis as any).window;
+
+  try {
+    const menu = new MainMenu(new SoundManager());
+    assert.equal(menu.isBootSplashVisible, false, 'MainMenu must start with isBootSplashVisible=false');
+    assert.equal(menuElements['quick-play-btn'].textContent, 'Explore Solo');
+    let startedWorld = '';
+    menu.onStartWorld = (meta) => {
+      startedWorld = meta.name;
+    };
+    await menu.launchWorld({
+      id: 'solo_1',
+      name: 'Solo Test',
+      seed: 42,
+      gameMode: 'survival',
+      worldType: 'default',
+      lastPlayed: Date.now()
+    });
+    assert.equal(startedWorld, 'Solo Test');
+  } finally {
+    (globalThis as any).document = prevDoc;
+    (globalThis as any).window = prevWin;
+    (globalThis as any).localStorage = prevStorage;
+  }
+
+  // 3) InternetRoomSession multi-broker Host bridging, Guest failover, _mid dedup & offline queue
+  const broker0 = 'wss://mock-broker-0/mqtt';
+  const broker1 = 'wss://mock-broker-1/mqtt';
+  const brokerSockets = new Map<string, Set<any>>([
+    [broker0, new Set()],
+    [broker1, new Set()]
+  ]);
+  const blockedUrls = new Set<string>();
+  const activeGuestSockets: any[] = [];
+
+  class MockBrokerWs {
+    public static OPEN = 1;
+    public static CLOSED = 3;
+    public url: string;
+    public readyState = 0;
+    public binaryType = 'arraybuffer';
+    public onopen: (() => void) | null = null;
+    public onmessage: ((ev: { data: ArrayBuffer }) => void) | null = null;
+    public onerror: (() => void) | null = null;
+    public onclose: (() => void) | null = null;
+    public subs = new Set<string>();
+    constructor(url: string) {
+      this.url = url;
+      queueMicrotask(() => {
+        if (blockedUrls.has(url)) {
+          this.readyState = 3;
+          this.onerror?.();
+          this.onclose?.();
+          return;
+        }
+        this.readyState = 1;
+        brokerSockets.get(url)?.add(this);
+        if (url === broker1 && blockedUrls.has(broker0)) {
+          activeGuestSockets.push(this);
+        }
+        this.onopen?.();
+      });
+    }
+    send(data: Uint8Array) {
+      const bytes = data instanceof Uint8Array ? data : new Uint8Array(data);
+      const packetType = (bytes[0] >> 4) & 0x0f;
+      if (packetType === 1) {
+        queueMicrotask(() => {
+          if (this.readyState === 1) {
+            this.onmessage?.({ data: new Uint8Array([0x20, 0x02, 0x00, 0x00]).buffer });
+          }
+        });
+      } else if (packetType === 8) {
+        let i = 1;
+        while (i < bytes.length && (bytes[i] & 0x80) !== 0) i++;
+        let pos = i + 1;
+        const pidHi = bytes[pos++];
+        const pidLo = bytes[pos++];
+        while (pos + 2 <= bytes.length) {
+          const tLen = (bytes[pos] << 8) | bytes[pos + 1];
+          pos += 2;
+          const topic = Buffer.from(bytes.subarray(pos, pos + tLen)).toString('utf8');
+          pos += tLen + 1;
+          this.subs.add(topic);
+        }
+        queueMicrotask(() => {
+          if (this.readyState === 1) {
+            this.onmessage?.({ data: new Uint8Array([0x90, 0x03, pidHi, pidLo, 0x00]).buffer });
+          }
+        });
+      } else if (packetType === 3) {
+        const { packets } = parseMqttPackets(bytes);
+        for (const p of packets) {
+          if (p.type !== 'publish') continue;
+          const frame = encodeMqttPublish(p.topic, p.payload);
+          for (const peerSock of brokerSockets.get(this.url) || []) {
+            if (peerSock === this || peerSock.readyState !== 1) continue;
+            if (peerSock.subs.has(p.topic)) {
+              queueMicrotask(() => {
+                if (peerSock.readyState === 1) {
+                  peerSock.onmessage?.({ data: frame.slice().buffer });
+                }
+              });
+            }
+          }
+        }
+      } else if (packetType === 12) {
+        queueMicrotask(() => {
+          if (this.readyState === 1) {
+            this.onmessage?.({ data: new Uint8Array([0xd0, 0x00]).buffer });
+          }
+        });
+      }
+    }
+    simulateDrop() {
+      this.readyState = 3;
+      brokerSockets.get(this.url)?.delete(this);
+      this.onclose?.();
+    }
+    close() {
+      this.readyState = 3;
+      brokerSockets.get(this.url)?.delete(this);
+    }
+  }
+
+  (globalThis as any).WebSocket = MockBrokerWs;
+  const hostPackets: any[] = [];
+  const hostSession = new InternetRoomSession(
+    {
+      onPacket: (pkt) => hostPackets.push(pkt),
+      onStatus: () => {}
+    },
+    [broker0, broker1]
+  );
+  const guestSession = new InternetRoomSession(
+    {
+      onPacket: () => {},
+      onStatus: () => {}
+    },
+    [broker0, broker1]
+  );
+  try {
+    await hostSession.connect('AB23CD', 'host_p1', { isHost: true, timeoutMs: 1000 });
+    await new Promise((r) => setTimeout(r, 25)); // let Host connect secondary broker1 bridge
+    blockedUrls.add(broker0); // Guest blocked on broker0, forced to broker1
+    await guestSession.connect('AB23CD', 'guest_p1', { isHost: false, timeoutMs: 1000 });
+    await new Promise((r) => setTimeout(r, 25));
+
+    guestSession.send({
+      v: 1,
+      t: 'chat',
+      peerId: 'guest_p1',
+      sender: 'Guest',
+      text: 'hi via broker1',
+      kind: 'chat'
+    });
+    await new Promise((r) => setTimeout(r, 25));
+    assert.ok(hostPackets.some((p) => p.t === 'chat' && p.text === 'hi via broker1'));
+
+    // Duplicate _mid envelope delivers once cleanly
+    const dupEnv = Buffer.from(
+      JSON.stringify({
+        _from: 'guest_p1',
+        _mid: 'dup_mid_test',
+        pkt: { v: 1, t: 'chat', peerId: 'guest_p1', sender: 'Guest', text: 'dedup_msg', kind: 'chat' }
+      })
+    );
+    const dupFrame = encodeMqttPublish('mcweb/v1/r/AB23CD/b', dupEnv);
+    for (const hostSock of brokerSockets.get(broker1) || []) {
+      if (!activeGuestSockets.includes(hostSock)) {
+        hostSock.onmessage?.({ data: dupFrame.slice().buffer });
+        hostSock.onmessage?.({ data: dupFrame.slice().buffer });
+      }
+    }
+    await new Promise((r) => setTimeout(r, 15));
+    assert.equal(hostPackets.filter((p) => p.t === 'chat' && p.text === 'dedup_msg').length, 1);
+
+    // Offline queued message flushes upon reconnect suback
+    activeGuestSockets[0]?.simulateDrop();
+    guestSession.send({
+      v: 1,
+      t: 'chat',
+      peerId: 'guest_p1',
+      sender: 'Guest',
+      text: 'queued-offline',
+      kind: 'chat'
+    });
+    await new Promise((r) => setTimeout(r, 850));
+    assert.ok(
+      hostPackets.some((p) => p.t === 'chat' && p.text === 'queued-offline'),
+      'Offline queued envelope must flush upon reconnect suback'
+    );
+  } finally {
+    hostSession.close();
+    guestSession.close();
+    (globalThis as any).WebSocket = prevWs;
+  }
+
+  // 4) SessionManager flying pose relay, emotes, silent reconnect & VoiceManager.handleNetworkChange()
+  class TestMemTransport extends MemoryTransport {
+    public triggerStatus(status: 'reconnecting' | 'connected') {
+      this.setStatus(status);
+    }
+  }
+  const hub = new MemoryRelayHub(0);
+  const hostMem = new TestMemTransport(hub);
+  const guestMem = new TestMemTransport(hub);
+  const sHost = new SessionManager('host_s1');
+  const sGuest = new SessionManager('guest_s1');
+  const voice = new VoiceManager();
+  try {
+    const hostJoinLogs: string[] = [];
+    let gotFlyingPose = false;
+    let gotWaveEmote = false;
+    let guestReconnectCount = 0;
+
+    sHost.onChatMessage = (_s, text) => {
+      if (text.includes('joined the game')) hostJoinLogs.push(text);
+    };
+    sHost.onRemotePose = (pose) => {
+      if (pose.flying) gotFlyingPose = true;
+    };
+    sHost.onRemoteEmote = (_pid, _name, emote) => {
+      if (emote === 'wave') gotWaveEmote = true;
+    };
+
+    const dummyWorld: any = {
+      currentDimension: 'overworld',
+      exportDeltaPairs: () => [],
+      getBlock: () => Block.AIR,
+      setBlock: () => {},
+      onLocalBlockEdit: null,
+      onLocalBlocksBatch: null,
+      fluidSimulator: { enabled: true }
+    };
+    const adapter: WorldSyncAdapter = {
+      world: dummyWorld,
+      getTime: () => 4000,
+      getDayCount: () => 0,
+      setTime: () => {},
+      getWeather: () => 'clear',
+      setWeather: () => {},
+      getSpawnPoint: () => [0, 64, 0],
+      exportChests: () => ({}),
+      importChests: () => {},
+      exportFurnaces: () => ({}),
+      importFurnaces: () => {},
+      exportBrewing: () => ({}),
+      importBrewing: () => {},
+      exportLevers: () => [],
+      importLevers: () => {}
+    };
+
+    await sHost.startHost({
+      roomCode: 'MN34PQ',
+      playerName: 'HostOne',
+      seed: 123,
+      worldType: 'default',
+      pvp: false,
+      adapter,
+      transport: hostMem
+    });
+    await sGuest.joinRoom({
+      roomCode: 'MN34PQ',
+      playerName: 'GuestOne',
+      transport: guestMem,
+      timeoutMs: 2000
+    });
+    sGuest.onReconnected = () => {
+      guestReconnectCount++;
+    };
+
+    sGuest.sendPlayerState(
+      {
+        x: 5,
+        y: 70,
+        z: -3,
+        yaw: 0,
+        pitch: 0,
+        vx: 0,
+        vy: 0,
+        vz: 0,
+        dim: 'overworld',
+        sneaking: false,
+        sprinting: false,
+        swinging: false,
+        flying: true,
+        swimming: false,
+        held: 0,
+        armor: [-1, -1, -1, -1],
+        health: 20,
+        gm: 'creative'
+      },
+      true
+    );
+    sGuest.sendEmote('wave', { x: 5, y: 70, z: -3 });
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(gotFlyingPose, true, 'SessionManager must relay flying flag on player_state');
+    assert.equal(gotWaveEmote, true, 'SessionManager must dispatch remote wave emote');
+
+    guestMem.triggerStatus('reconnecting');
+    guestMem.triggerStatus('connected');
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(guestReconnectCount, 1, 'SessionManager must fire onReconnected when transport recovers');
+    assert.equal(hostJoinLogs.length, 1, 'Silent guest re-hello after reconnect must not spam joined the game');
+
+    voice.bindSession(sHost);
+    voice.handleNetworkChange();
+  } finally {
+    voice.dispose();
+    sGuest.dispose();
+    sHost.dispose();
+  }
+
+  // 5) HUD.updateCoopStatus reconnecting class + setTabListVisible distance/TP/Copy/Wave
+  const minimalClassList = (initial: string[] = []) => {
+    const set = new Set(initial);
+    return {
+      add: (...cls: string[]) => cls.forEach((c) => set.add(c)),
+      remove: (...cls: string[]) => cls.forEach((c) => set.delete(c)),
+      contains: (c: string) => set.has(c)
+    };
+  };
+  const hudPill = { classList: minimalClassList(['hidden']), textContent: '', addEventListener() {} };
+  const tabTitle = makeMockNode();
+  const tabTransport = makeMockNode();
+  const tabRows = makeMockNode();
+  const tabContainer = { classList: makeClassList(['hidden']) };
+  const hudElements: Record<string, any> = {
+    'coop-hud-pill': hudPill,
+    'tab-player-list': tabContainer,
+    'tab-room-title': tabTitle,
+    'tab-room-transport': tabTransport,
+    'tab-player-rows': tabRows
+  };
+  (globalThis as any).window = { setTimeout: () => 0, clearTimeout: () => {}, addEventListener: () => {} };
+  (globalThis as any).document = {
+    getElementById: (id: string) => hudElements[id] ?? makeMockNode(),
+    createElement: (tag: string) => makeMockNode(tag),
+    querySelectorAll: () => [],
+    addEventListener: () => {}
+  };
+  try {
+    const hud = new HUD(
+      { sounds: new SoundManager(), currentHeldItemId: 0, setHeldItem() {} } as any,
+      new Inventory(),
+      {} as any
+    );
+    hud.updateCoopStatus({
+      active: true,
+      roomCode: 'K7M9P2',
+      peerCount: 2,
+      pingMs: 42,
+      transport: 'internet',
+      status: 'reconnecting'
+    });
+    assert.equal(hudPill.classList.contains('reconnecting'), true);
+    assert.ok(hudPill.textContent.includes('RECONNECTING'));
+
+    hud.updateCoopStatus({
+      active: true,
+      roomCode: 'K7M9P2',
+      peerCount: 2,
+      pingMs: 42,
+      transport: 'internet',
+      status: 'connected'
+    });
+    assert.equal(hudPill.classList.contains('reconnecting'), false);
+
+    let tpPeer = '';
+    let copied = false;
+    let emoted = '';
+    hud.setTabListVisible(true, {
+      roomCode: 'K7M9P2',
+      transport: 'internet',
+      isHost: true,
+      localPeerId: 'me',
+      paletteColors: ['#38bdf8', '#f472b6'],
+      localPos: { x: 0, y: 64, z: 0, dim: 'overworld' },
+      peerPositions: { friend: { x: 10, y: 64, z: 0, dim: 'overworld' } },
+      peers: [
+        { peerId: 'me', name: 'Me', colorIndex: 0, isHost: true, pingMs: 0, dimension: 'overworld' },
+        { peerId: 'friend', name: 'Friend', colorIndex: 1, isHost: false, pingMs: 42, dimension: 'overworld' }
+      ],
+      onTeleportToPeer: (pid) => {
+        tpPeer = pid;
+      },
+      onCopyRoomCode: () => {
+        copied = true;
+      },
+      onSendEmote: (e) => {
+        emoted = e;
+      }
+    });
+
+    const headerActions = tabTitle.children[1]?.children || [];
+    headerActions.find((b: any) => b.textContent === 'Copy Code')?.dispatchClick();
+    headerActions.find((b: any) => b.textContent === 'Wave')?.dispatchClick();
+    const friendRight = tabRows.children[1]?.children[1]?.children || [];
+    assert.ok(friendRight.some((el: any) => el.textContent === '10m'), 'Tab list must display friend distance in meters');
+    friendRight.find((b: any) => b.textContent === 'TP')?.dispatchClick();
+    assert.equal(tpPeer, 'friend');
+    assert.equal(copied, true);
+    assert.equal(emoted, 'wave');
+  } finally {
+    (globalThis as any).document = prevDoc;
+    (globalThis as any).window = prevWin;
+  }
+
+  // 6) SoundManager.setCaveDepth lowers lowpass to 4200Hz underground while underwater overrides at 380Hz
+  const recordedFilters: any[] = [];
+  class MockAudioCtx {
+    public sampleRate = 8000;
+    public currentTime = 0;
+    public state = 'running';
+    public destination = {};
+    createGain() {
+      return { gain: { setValueAtTime() {}, setTargetAtTime() {} }, connect() {} };
+    }
+    createBiquadFilter() {
+      const targetHistory: number[] = [];
+      const f = {
+        type: 'lowpass',
+        targetHistory,
+        frequency: {
+          setValueAtTime(v: number) {
+            targetHistory.push(v);
+          },
+          setTargetAtTime(v: number) {
+            targetHistory.push(v);
+          }
+        },
+        Q: { setValueAtTime() {} },
+        connect() {}
+      };
+      recordedFilters.push(f);
+      return f;
+    }
+    createBuffer(_ch: number, len: number) {
+      return { getChannelData: () => new Float32Array(len) };
+    }
+    createConvolver() {
+      return { buffer: null, connect() {} };
+    }
+    createDelay() {
+      return { delayTime: { setValueAtTime() {} }, connect() {} };
+    }
+    resume() {
+      return Promise.resolve();
+    }
+  }
+  (globalThis as any).window = { AudioContext: MockAudioCtx, addEventListener: () => {} };
+  try {
+    const sounds = new SoundManager();
+    sounds.ensureContext();
+    sounds.setCaveDepth(1);
+    sounds.setCaveDepth(0);
+    sounds.setUnderwater(true);
+    const masterFilter = recordedFilters[0];
+    assert.ok(masterFilter.targetHistory.includes(4200), 'Cave depth 1 must set lowpass to 4200 Hz');
+    assert.ok(masterFilter.targetHistory.includes(20000), 'Cave depth 0 must restore lowpass to 20000 Hz');
+    assert.equal(masterFilter.targetHistory[masterFilter.targetHistory.length - 1], 380, 'Underwater must stay at 380 Hz');
+  } finally {
+    (globalThis as any).window = prevWin;
+  }
+});
+
 
 
 

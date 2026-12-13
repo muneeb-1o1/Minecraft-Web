@@ -11,6 +11,8 @@ export const DEFAULT_ICE_SERVERS: RTCIceServer[] = [
   { urls: 'stun:stun.l.google.com:19302' },
   { urls: 'stun:stun1.l.google.com:19302' },
   { urls: 'stun:stun2.l.google.com:19302' },
+  { urls: 'stun:stun3.l.google.com:19302' },
+  { urls: 'stun:stun4.l.google.com:19302' },
   { urls: 'stun:global.stun.twilio.com:3478' }
 ];
 
@@ -196,6 +198,7 @@ export interface InternetTransportCallbacks {
 
 interface WireEnvelope {
   _from: string;
+  _mid?: string;
   _sys?: 'host_here' | 'peer_join' | 'leave' | 'rtc_offer' | 'rtc_answer' | 'rtc_ice';
   sdp?: RTCSessionDescriptionInit;
   candidate?: RTCIceCandidateInit;
@@ -214,23 +217,41 @@ interface RtcPeerSlot {
   remoteDescSet: boolean;
 }
 
+interface BrokerConn {
+  brokerIndex: number;
+  brokerUrl: string;
+  ws: WebSocket | null;
+  rxBuffer: Uint8Array;
+  pingTimer: ReturnType<typeof setInterval> | null;
+  pongWatchdogTimer: ReturnType<typeof setTimeout> | null;
+  reconnectTimer: ReturnType<typeof setTimeout> | null;
+  connectTimer: ReturnType<typeof setTimeout> | null;
+  reconnectAttempt: number;
+  ready: boolean;
+}
+
 export class InternetRoomSession {
   private roomCode: string = '';
   private peerId: string = '';
   private isHost: boolean = false;
   private brokers: readonly string[];
-  private brokerIndex: number = 0;
-  private ws: WebSocket | null = null;
-  private rxBuffer: Uint8Array = new Uint8Array(0);
-  private pingTimer: ReturnType<typeof setInterval> | null = null;
-  private brokerProbeTimer: ReturnType<typeof setTimeout> | null = null;
+  private primaryBrokerIndex: number = 0;
+  private conns: Map<number, BrokerConn> = new Map();
+  private probeTimers: ReturnType<typeof setTimeout>[] = [];
   private closed: boolean = false;
   private connectedOnce: boolean = false;
   private seenHostTraffic: boolean = false;
   private knownPeers: Set<string> = new Set();
+  private peerBrokerMap: Map<string, number> = new Map();
+  private seenMsgIds: Set<string> = new Set();
+  private seenMsgQueue: string[] = [];
+  private msgSeq: number = 1;
+  private pendingEnvelopes: Array<{ topic: string; env: WireEnvelope; ts: number }> = [];
   private rtcPeers: Map<string, RtcPeerSlot> = new Map();
   private chunkBuffers: Map<string, { total: number; parts: string[]; ts: number }> = new Map();
   private chunkSeq: number = 1;
+  private networkRecoveryHandler: (() => void) | null = null;
+  private visibilityRecoveryHandler: (() => void) | null = null;
   private callbacks: InternetTransportCallbacks;
 
   constructor(callbacks: InternetTransportCallbacks, brokers?: readonly string[]) {
@@ -250,6 +271,7 @@ export class InternetRoomSession {
     if (typeof WebSocket === 'undefined') {
       throw new Error('WebSocket unavailable');
     }
+    this.clearAllTimersAndSockets();
     this.roomCode = normalizeRoomCode(roomCode) || roomCode;
     this.peerId = peerId;
     this.isHost = Boolean(opts?.isHost);
@@ -257,6 +279,11 @@ export class InternetRoomSession {
     this.connectedOnce = false;
     this.seenHostTraffic = this.isHost;
     this.knownPeers.clear();
+    this.peerBrokerMap.clear();
+    this.seenMsgIds.clear();
+    this.seenMsgQueue.length = 0;
+    this.pendingEnvelopes.length = 0;
+    this.chunkBuffers.clear();
 
     const perBrokerTimeout = opts?.timeoutMs ? Math.min(4000, opts.timeoutMs) : 3200;
     let lastErr: Error = new Error('Could not reach internet co-op relay');
@@ -265,12 +292,18 @@ export class InternetRoomSession {
       if (this.closed) throw new Error('Connection closed');
       try {
         await this.connectToBroker(idx, perBrokerTimeout);
+        this.primaryBrokerIndex = idx;
         this.connectedOnce = true;
-        this.scheduleGuestBrokerFailoverIfSilent();
+        this.attachBrowserNetworkListeners();
+        if (this.isHost) {
+          this.connectSecondaryHostBrokers(idx);
+        } else {
+          this.scheduleGuestStaggeredProbes(idx);
+        }
         return;
       } catch (err) {
         lastErr = err instanceof Error ? err : new Error(String(err));
-        this.teardownSocketOnly();
+        this.closeBrokerConn(idx, false);
       }
     }
 
@@ -278,35 +311,139 @@ export class InternetRoomSession {
     throw lastErr;
   }
 
-  private scheduleGuestBrokerFailoverIfSilent() {
-    if (this.isHost || this.seenHostTraffic || this.closed) return;
-    if (this.brokerIndex + 1 >= this.brokers.length) return;
-    if (this.brokerProbeTimer !== null) clearTimeout(this.brokerProbeTimer);
-    this.brokerProbeTimer = setTimeout(() => {
-      this.brokerProbeTimer = null;
-      if (this.closed || this.seenHostTraffic || this.isHost) return;
-      const nextIdx = this.brokerIndex + 1;
-      if (nextIdx >= this.brokers.length) return;
-      this.teardownSocketOnly();
-      void this.connectToBroker(nextIdx, 3000)
-        .then(() => {
-          this.scheduleGuestBrokerFailoverIfSilent();
-        })
-        .catch(() => {
-          // Keep trying remaining brokers if any
-          if (!this.closed && nextIdx + 1 < this.brokers.length) {
-            this.brokerIndex = nextIdx;
-            this.scheduleGuestBrokerFailoverIfSilent();
+  private attachBrowserNetworkListeners() {
+    this.detachBrowserNetworkListeners();
+    const triggerRecovery = () => {
+      if (this.closed || !this.connectedOnce) return;
+      for (const conn of Array.from(this.conns.values())) {
+        if (this.closed) return;
+        if (!conn.ws || conn.ws.readyState !== WebSocket.OPEN || !conn.ready) {
+          if (conn.reconnectTimer !== null) {
+            clearTimeout(conn.reconnectTimer);
+            conn.reconnectTimer = null;
           }
+          conn.reconnectAttempt = Math.min(conn.reconnectAttempt, 1);
+          if (!this.hasAnyReadyBroker()) {
+            this.callbacks.onStatus('reconnecting', 'Network changed, reconnecting...');
+          }
+          void this.connectToBroker(conn.brokerIndex, 3500).catch(() => {
+            this.scheduleConnReconnect(conn);
+          });
+        } else {
+          this.sendPingWithWatchdog(conn);
+        }
+      }
+    };
+    this.networkRecoveryHandler = triggerRecovery;
+    this.visibilityRecoveryHandler = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
+        triggerRecovery();
+      }
+    };
+
+    if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+      window.addEventListener('online', triggerRecovery);
+    }
+    if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+      document.addEventListener('visibilitychange', this.visibilityRecoveryHandler);
+    }
+    const nav = typeof navigator !== 'undefined' ? (navigator as any) : null;
+    nav?.connection?.addEventListener?.('change', triggerRecovery);
+  }
+
+  private detachBrowserNetworkListeners() {
+    if (this.networkRecoveryHandler) {
+      if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
+        window.removeEventListener('online', this.networkRecoveryHandler);
+      }
+      const nav = typeof navigator !== 'undefined' ? (navigator as any) : null;
+      nav?.connection?.removeEventListener?.('change', this.networkRecoveryHandler);
+      this.networkRecoveryHandler = null;
+    }
+    if (this.visibilityRecoveryHandler && typeof document !== 'undefined' && typeof document.removeEventListener === 'function') {
+      document.removeEventListener('visibilitychange', this.visibilityRecoveryHandler);
+      this.visibilityRecoveryHandler = null;
+    }
+  }
+
+  private connectSecondaryHostBrokers(primaryIdx: number) {
+    if (!this.isHost || this.closed || this.brokers.length <= 1) return;
+    for (let offset = 1; offset < this.brokers.length; offset++) {
+      const idx = (primaryIdx + offset) % this.brokers.length;
+      if (idx === primaryIdx || this.conns.has(idx)) continue;
+      void this.connectToBroker(idx, 3800).catch(() => {
+        // Optional secondary broker bridge may be blocked on this network
+      });
+    }
+  }
+
+  private scheduleGuestStaggeredProbes(primaryIdx: number) {
+    this.clearProbeTimers();
+    if (this.isHost || this.seenHostTraffic || this.closed || this.brokers.length <= 1) return;
+    const delaysMs = [1500, 3000];
+    let step = 0;
+    for (let offset = 1; offset < this.brokers.length && step < delaysMs.length; offset++) {
+      const altIdx = (primaryIdx + offset) % this.brokers.length;
+      if (altIdx === primaryIdx) continue;
+      const delay = delaysMs[step++];
+      const t = setTimeout(() => {
+        if (this.closed || this.seenHostTraffic || this.isHost) return;
+        if (this.conns.has(altIdx)) return;
+        void this.connectToBroker(altIdx, 3000).catch(() => {
+          this.closeBrokerConn(altIdx, false);
         });
-    }, 3400);
+      }, delay);
+      this.probeTimers.push(t);
+    }
+  }
+
+  private clearProbeTimers() {
+    for (const t of this.probeTimers) {
+      clearTimeout(t);
+    }
+    this.probeTimers.length = 0;
+  }
+
+  private adoptGuestBroker(sourceIdx: number) {
+    if (this.isHost) return;
+    this.primaryBrokerIndex = sourceIdx;
+    for (const idx of Array.from(this.conns.keys())) {
+      if (idx !== sourceIdx) {
+        this.closeBrokerConn(idx, false);
+      }
+    }
+  }
+
+  private hasAnyReadyBroker(): boolean {
+    for (const conn of this.conns.values()) {
+      if (conn.ready && conn.ws && conn.ws.readyState === WebSocket.OPEN) return true;
+    }
+    return false;
   }
 
   private connectToBroker(brokerIdx: number, timeoutMs: number): Promise<void> {
-    this.brokerIndex = brokerIdx;
+    if (this.closed) return Promise.reject(new Error('Connection closed'));
     const brokerUrl = this.brokers[brokerIdx];
-    this.callbacks.onStatus('connecting', brokerUrl);
-    this.rxBuffer = new Uint8Array(0);
+    if (!brokerUrl) return Promise.reject(new Error('Missing broker URL'));
+
+    this.closeBrokerConn(brokerIdx, false);
+    const conn: BrokerConn = {
+      brokerIndex: brokerIdx,
+      brokerUrl,
+      ws: null,
+      rxBuffer: new Uint8Array(0),
+      pingTimer: null,
+      pongWatchdogTimer: null,
+      reconnectTimer: null,
+      connectTimer: null,
+      reconnectAttempt: 0,
+      ready: false
+    };
+    this.conns.set(brokerIdx, conn);
+
+    if (!this.hasAnyReadyBroker()) {
+      this.callbacks.onStatus('connecting', brokerUrl);
+    }
 
     return new Promise((resolve, reject) => {
       let settled = false;
@@ -314,20 +451,25 @@ export class InternetRoomSession {
       try {
         ws = new WebSocket(brokerUrl, 'mqtt');
       } catch (err) {
+        this.conns.delete(brokerIdx);
         reject(err instanceof Error ? err : new Error('WebSocket open failed'));
         return;
       }
       ws.binaryType = 'arraybuffer';
-      this.ws = ws;
+      conn.ws = ws;
 
       const fail = (err: Error) => {
         if (settled) return;
         settled = true;
-        clearTimeout(timer);
+        if (conn.connectTimer !== null) {
+          clearTimeout(conn.connectTimer);
+          conn.connectTimer = null;
+        }
         reject(err);
       };
 
       const timer = setTimeout(() => {
+        conn.connectTimer = null;
         try {
           ws.close();
         } catch {
@@ -335,16 +477,18 @@ export class InternetRoomSession {
         }
         fail(new Error(`Broker timeout (${brokerUrl})`));
       }, timeoutMs);
+      conn.connectTimer = timer;
 
       ws.onopen = () => {
-        if (this.closed) {
+        if (this.closed || conn.ws !== ws) {
           ws.close();
           return;
         }
-        const safeClientId = `mc_${this.peerId.replace(/[^a-zA-Z0-9_]/g, '').slice(0, 18)}`;
+        const safePeer = this.peerId.replace(/[^a-zA-Z0-9_]/g, '').slice(0, 14);
+        const safeClientId = `mc_${safePeer}_${brokerIdx}`;
         const willPayload = textEncoder.encode(JSON.stringify({ _from: this.peerId, _sys: 'leave' }));
         ws.send(
-          encodeMqttConnect(safeClientId, 25, {
+          encodeMqttConnect(safeClientId, 15, {
             topic: this.topicBroadcast(),
             payload: willPayload
           })
@@ -352,6 +496,7 @@ export class InternetRoomSession {
       };
 
       ws.onmessage = (ev: MessageEvent) => {
+        if (conn.ws !== ws || this.closed) return;
         let chunk: Uint8Array;
         if (ev.data instanceof ArrayBuffer) {
           chunk = new Uint8Array(ev.data);
@@ -360,10 +505,15 @@ export class InternetRoomSession {
         } else {
           return;
         }
-        this.rxBuffer = this.rxBuffer.length > 0 ? concatBytes([this.rxBuffer, chunk]) : chunk;
-        const { packets, consumed } = parseMqttPackets(this.rxBuffer);
+        conn.rxBuffer = conn.rxBuffer.length > 0 ? concatBytes([conn.rxBuffer, chunk]) : chunk;
+        const { packets, consumed } = parseMqttPackets(conn.rxBuffer);
         if (consumed > 0) {
-          this.rxBuffer = this.rxBuffer.subarray(consumed);
+          conn.rxBuffer = conn.rxBuffer.subarray(consumed);
+        }
+
+        if (packets.length > 0 && conn.pongWatchdogTimer !== null) {
+          clearTimeout(conn.pongWatchdogTimer);
+          conn.pongWatchdogTimer = null;
         }
 
         for (const pkt of packets) {
@@ -376,19 +526,25 @@ export class InternetRoomSession {
           } else if (pkt.type === 'suback') {
             if (!settled) {
               settled = true;
-              clearTimeout(timer);
-              this.startKeepAlive();
+              if (conn.connectTimer !== null) {
+                clearTimeout(conn.connectTimer);
+                conn.connectTimer = null;
+              }
+              conn.ready = true;
+              conn.reconnectAttempt = 0;
+              this.startConnKeepAlive(conn);
               this.callbacks.onStatus('connected', 'Internet P2P');
               this.callbacks.onActiveKindChange?.(this.hasAnyOpenRtc() ? 'webrtc' : 'internet');
+              this.flushPendingEnvelopes(conn);
               if (this.isHost) {
-                this.publishEnvelope(this.topicBroadcast(), { _from: this.peerId, _sys: 'host_here' });
+                this.publishEnvelopeToConn(conn, this.topicBroadcast(), { _from: this.peerId, _sys: 'host_here' });
               } else {
-                this.publishEnvelope(this.topicBroadcast(), { _from: this.peerId, _sys: 'peer_join' });
+                this.publishEnvelopeToConn(conn, this.topicBroadcast(), { _from: this.peerId, _sys: 'peer_join' });
               }
               resolve();
             }
           } else if (pkt.type === 'publish') {
-            this.handleMqttPayload(pkt.payload);
+            this.handleMqttPayload(pkt.payload, brokerIdx);
           }
         }
       };
@@ -398,42 +554,155 @@ export class InternetRoomSession {
       };
 
       ws.onclose = () => {
-        clearTimeout(timer);
+        if (conn.connectTimer === timer) {
+          clearTimeout(timer);
+          conn.connectTimer = null;
+        } else {
+          clearTimeout(timer);
+        }
+        if (conn.ws !== ws) return;
+        this.stopConnKeepAlive(conn);
+        conn.ready = false;
+        conn.ws = null;
         if (!settled) {
           fail(new Error(`Broker closed (${brokerUrl})`));
           return;
         }
         if (!this.closed && this.connectedOnce) {
-          this.stopKeepAlive();
-          // Reconnect silently in background
-          this.callbacks.onStatus('reconnecting', 'Reconnecting Internet Relay...');
-          setTimeout(() => {
-            if (!this.closed) {
-              void this.connectToBroker(this.brokerIndex, 3500).catch(() => {
-                if (!this.closed) {
-                  this.callbacks.onStatus('error', 'Lost internet room connection');
-                }
-              });
-            }
-          }, 1000);
+          if (!this.hasAnyReadyBroker()) {
+            this.callbacks.onStatus('reconnecting', 'Reconnecting Internet Relay...');
+          }
+          this.scheduleConnReconnect(conn);
         }
       };
     });
   }
 
-  private startKeepAlive() {
-    this.stopKeepAlive();
-    this.pingTimer = setInterval(() => {
-      if (this.ws && this.ws.readyState === WebSocket.OPEN) {
-        this.ws.send(encodeMqttPingreq());
+  private scheduleConnReconnect(conn: BrokerConn) {
+    if (this.closed) return;
+    if (conn.reconnectTimer !== null) {
+      clearTimeout(conn.reconnectTimer);
+      conn.reconnectTimer = null;
+    }
+    if (conn.reconnectAttempt >= 12) {
+      if (!this.hasAnyReadyBroker()) {
+        this.callbacks.onStatus('error', 'Lost internet room connection');
       }
-    }, 18000);
+      return;
+    }
+    const delayMs = Math.min(8000, Math.round(700 * Math.pow(1.45, conn.reconnectAttempt)));
+    conn.reconnectAttempt++;
+    const nextIdx =
+      !this.isHost && this.brokers.length > 1
+        ? (conn.brokerIndex + (conn.reconnectAttempt > 1 ? 1 : 0)) % this.brokers.length
+        : conn.brokerIndex;
+
+    conn.reconnectTimer = setTimeout(() => {
+      conn.reconnectTimer = null;
+      if (this.closed) return;
+      const attemptCount = conn.reconnectAttempt;
+      if (nextIdx !== conn.brokerIndex) {
+        this.conns.delete(conn.brokerIndex);
+      }
+      void this.connectToBroker(nextIdx, 3800)
+        .then(() => {
+          const updated = this.conns.get(nextIdx);
+          if (updated) updated.reconnectAttempt = 0;
+        })
+        .catch(() => {
+          if (this.closed) return;
+          const cur = this.conns.get(nextIdx) ?? conn;
+          cur.reconnectAttempt = attemptCount;
+          this.scheduleConnReconnect(cur);
+        });
+    }, delayMs);
   }
 
-  private stopKeepAlive() {
-    if (this.pingTimer !== null) {
-      clearInterval(this.pingTimer);
-      this.pingTimer = null;
+  private sendPingWithWatchdog(conn: BrokerConn) {
+    if (this.closed || !conn.ws || conn.ws.readyState !== WebSocket.OPEN) return;
+    if (conn.pongWatchdogTimer !== null) {
+      clearTimeout(conn.pongWatchdogTimer);
+      conn.pongWatchdogTimer = null;
+    }
+    try {
+      conn.ws.send(encodeMqttPingreq());
+      conn.pongWatchdogTimer = setTimeout(() => {
+        conn.pongWatchdogTimer = null;
+        if (this.closed || !conn.ws) return;
+        const staleWs = conn.ws;
+        conn.ready = false;
+        conn.ws = null;
+        this.stopConnKeepAlive(conn);
+        try {
+          staleWs.close();
+        } catch {
+          // ignore
+        }
+        if (!this.hasAnyReadyBroker()) {
+          this.callbacks.onStatus('reconnecting', 'Reconnecting Internet Relay...');
+        }
+        this.scheduleConnReconnect(conn);
+      }, 7000);
+    } catch {
+      // onclose or next tick handles recovery
+    }
+  }
+
+  private startConnKeepAlive(conn: BrokerConn) {
+    this.stopConnKeepAlive(conn);
+    conn.pingTimer = setInterval(() => {
+      this.sendPingWithWatchdog(conn);
+    }, 12000);
+  }
+
+  private stopConnKeepAlive(conn: BrokerConn) {
+    if (conn.pingTimer !== null) {
+      clearInterval(conn.pingTimer);
+      conn.pingTimer = null;
+    }
+    if (conn.pongWatchdogTimer !== null) {
+      clearTimeout(conn.pongWatchdogTimer);
+      conn.pongWatchdogTimer = null;
+    }
+  }
+
+  private closeBrokerConn(brokerIdx: number, sendDisconnect: boolean) {
+    const conn = this.conns.get(brokerIdx);
+    if (!conn) return;
+    this.conns.delete(brokerIdx);
+    this.stopConnKeepAlive(conn);
+    if (conn.connectTimer !== null) {
+      clearTimeout(conn.connectTimer);
+      conn.connectTimer = null;
+    }
+    if (conn.reconnectTimer !== null) {
+      clearTimeout(conn.reconnectTimer);
+      conn.reconnectTimer = null;
+    }
+    conn.ready = false;
+    if (conn.ws) {
+      const ws = conn.ws;
+      conn.ws = null;
+      try {
+        if (sendDisconnect && ws.readyState === WebSocket.OPEN) {
+          ws.send(encodeMqttDisconnect());
+        }
+        ws.close();
+      } catch {
+        // ignore
+      }
+    }
+  }
+
+  private flushPendingEnvelopes(conn: BrokerConn) {
+    if (this.pendingEnvelopes.length === 0 || !conn.ready || !conn.ws || conn.ws.readyState !== WebSocket.OPEN) {
+      return;
+    }
+    const now = Date.now();
+    const queued = this.pendingEnvelopes.splice(0);
+    for (const item of queued) {
+      if (now - item.ts > 20000) continue;
+      this.publishEnvelopeToConn(conn, item.topic, item.env, true);
     }
   }
 
@@ -444,29 +713,80 @@ export class InternetRoomSession {
     return false;
   }
 
-  private publishEnvelope(topic: string, env: WireEnvelope) {
-    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
-    const raw = JSON.stringify(env);
+  private nextMessageId(): string {
+    return `${this.peerId.slice(-6)}_${this.msgSeq++}`;
+  }
+
+  private recordSeenMessage(mid: string): boolean {
+    if (this.seenMsgIds.has(mid)) return false;
+    this.seenMsgIds.add(mid);
+    this.seenMsgQueue.push(mid);
+    while (this.seenMsgQueue.length > 512) {
+      const oldest = this.seenMsgQueue.shift();
+      if (oldest) this.seenMsgIds.delete(oldest);
+    }
+    return true;
+  }
+
+  private publishEnvelopeToConn(conn: BrokerConn, topic: string, env: WireEnvelope, skipAutoMid: boolean = false): boolean {
+    if (!conn.ws || conn.ws.readyState !== WebSocket.OPEN) return false;
+    const finalEnv: WireEnvelope =
+      skipAutoMid || env._mid || env._cid
+        ? env
+        : { ...env, _mid: this.nextMessageId() };
+    const raw = JSON.stringify(finalEnv);
     if (raw.length <= MQTT_CHUNK_LIMIT) {
-      this.ws.send(encodeMqttPublish(topic, textEncoder.encode(raw)));
-      return;
+      conn.ws.send(encodeMqttPublish(topic, textEncoder.encode(raw)));
+      return true;
     }
     const cid = `${this.peerId.slice(-6)}_${this.chunkSeq++}`;
     const total = Math.ceil(raw.length / MQTT_CHUNK_LIMIT);
     for (let i = 0; i < total; i++) {
       const slice = raw.slice(i * MQTT_CHUNK_LIMIT, (i + 1) * MQTT_CHUNK_LIMIT);
       const frag: WireEnvelope = {
-        _from: this.peerId,
+        _from: finalEnv._from,
         _cid: cid,
         _i: i,
         _n: total,
         _d: slice
       };
-      this.ws.send(encodeMqttPublish(topic, textEncoder.encode(JSON.stringify(frag))));
+      conn.ws.send(encodeMqttPublish(topic, textEncoder.encode(JSON.stringify(frag))));
+    }
+    return true;
+  }
+
+  private publishEnvelope(topic: string, env: WireEnvelope, targetPeerId?: string) {
+    if (this.closed) return;
+    const stamped: WireEnvelope =
+      env._mid || env._cid ? env : { ...env, _mid: this.nextMessageId() };
+
+    let sent = false;
+    if (targetPeerId && this.isHost) {
+      const preferredIdx = this.peerBrokerMap.get(targetPeerId);
+      if (preferredIdx !== undefined) {
+        const preferredConn = this.conns.get(preferredIdx);
+        if (preferredConn && preferredConn.ready && this.publishEnvelopeToConn(preferredConn, topic, stamped, true)) {
+          return;
+        }
+      }
+    }
+
+    for (const conn of this.conns.values()) {
+      if (!conn.ready) continue;
+      if (this.publishEnvelopeToConn(conn, topic, stamped, true)) {
+        sent = true;
+        if (!this.isHost && this.seenHostTraffic) break;
+      }
+    }
+
+    if (!sent && !this.closed && stamped.pkt && stamped.pkt.t !== 'player_state' && stamped.pkt.t !== 'voice_audio') {
+      if (this.pendingEnvelopes.length < 64) {
+        this.pendingEnvelopes.push({ topic, env: stamped, ts: Date.now() });
+      }
     }
   }
 
-  private handleMqttPayload(bytes: Uint8Array) {
+  private handleMqttPayload(bytes: Uint8Array, sourceBrokerIdx: number) {
     let env: WireEnvelope;
     try {
       env = JSON.parse(textDecoder.decode(bytes));
@@ -489,7 +809,7 @@ export class InternetRoomSession {
         this.chunkBuffers.delete(env._cid);
         try {
           const full = JSON.parse(entry.parts.join('')) as WireEnvelope;
-          this.handleDecodedEnvelope(full);
+          this.handleDecodedEnvelope(full, sourceBrokerIdx);
         } catch {
           // ignore corrupt reassembly
         }
@@ -502,19 +822,26 @@ export class InternetRoomSession {
       return;
     }
 
-    this.handleDecodedEnvelope(env);
+    this.handleDecodedEnvelope(env, sourceBrokerIdx);
   }
 
-  private handleDecodedEnvelope(env: WireEnvelope) {
+  private handleDecodedEnvelope(env: WireEnvelope, sourceBrokerIdx: number) {
     if (!env || env._from === this.peerId) return;
     const from = String(env._from || '').slice(0, 48);
     if (!from) return;
 
+    if (typeof env._mid === 'string' && !this.recordSeenMessage(env._mid)) {
+      return;
+    }
+
     this.knownPeers.add(from);
+    this.peerBrokerMap.set(from, sourceBrokerIdx);
 
     if (env._sys === 'host_here') {
       this.seenHostTraffic = true;
+      this.clearProbeTimers();
       if (!this.isHost) {
+        this.adoptGuestBroker(sourceBrokerIdx);
         void this.ensureRtcOfferTo(from);
       }
       return;
@@ -522,13 +849,19 @@ export class InternetRoomSession {
 
     if (env._sys === 'peer_join') {
       if (this.isHost) {
-        this.publishEnvelope(this.topicPeer(from), { _from: this.peerId, _sys: 'host_here' });
+        const sourceConn = this.conns.get(sourceBrokerIdx);
+        if (sourceConn && sourceConn.ready) {
+          this.publishEnvelopeToConn(sourceConn, this.topicPeer(from), { _from: this.peerId, _sys: 'host_here' });
+        } else {
+          this.publishEnvelope(this.topicPeer(from), { _from: this.peerId, _sys: 'host_here' }, from);
+        }
       }
       return;
     }
 
     if (env._sys === 'leave') {
       this.knownPeers.delete(from);
+      this.peerBrokerMap.delete(from);
       this.closeRtcPeer(from);
       this.callbacks.onPacket({
         v: 1,
@@ -557,10 +890,26 @@ export class InternetRoomSession {
       if (!parsed) return;
       if (parsed.t === 'welcome' || parsed.t === 'world_snapshot') {
         this.seenHostTraffic = true;
+        this.clearProbeTimers();
+        if (!this.isHost) {
+          this.adoptGuestBroker(sourceBrokerIdx);
+        }
       }
       if (parsed.t === 'hello' && this.isHost && !this.rtcPeers.has(from)) {
-        // Let guest know host is present so guest starts WebRTC offer
-        this.publishEnvelope(this.topicPeer(from), { _from: this.peerId, _sys: 'host_here' });
+        // Respond directly on the broker this Guest used so cross-network discovery works immediately
+        this.publishEnvelope(this.topicPeer(from), { _from: this.peerId, _sys: 'host_here' }, from);
+      }
+      // Host Bridges broadcast packets from Guests on one broker to Guests on other brokers
+      const explicitTarget = (parsed as { _to?: string })._to;
+      if (this.isHost && !explicitTarget && this.conns.size > 1) {
+        const bridgedEnv: WireEnvelope = env._mid
+          ? { _from: from, _mid: env._mid, pkt: parsed }
+          : { _from: from, _mid: this.nextMessageId(), pkt: parsed };
+        this.recordSeenMessage(bridgedEnv._mid!);
+        for (const conn of this.conns.values()) {
+          if (conn.brokerIndex === sourceBrokerIdx || !conn.ready) continue;
+          this.publishEnvelopeToConn(conn, this.topicBroadcast(), bridgedEnv, true);
+        }
       }
       this.callbacks.onPacket(parsed);
     }
@@ -583,11 +932,15 @@ export class InternetRoomSession {
 
     pc.onicecandidate = (ev) => {
       if (ev.candidate && !this.closed) {
-        this.publishEnvelope(this.topicPeer(remotePeerId), {
-          _from: this.peerId,
-          _sys: 'rtc_ice',
-          candidate: ev.candidate.toJSON()
-        });
+        this.publishEnvelope(
+          this.topicPeer(remotePeerId),
+          {
+            _from: this.peerId,
+            _sys: 'rtc_ice',
+            candidate: ev.candidate.toJSON()
+          },
+          remotePeerId
+        );
       }
     };
 
@@ -627,6 +980,7 @@ export class InternetRoomSession {
         if (!parsed) return;
         if (parsed.t === 'welcome' || parsed.t === 'world_snapshot') {
           this.seenHostTraffic = true;
+          this.clearProbeTimers();
         }
         this.callbacks.onPacket(parsed);
       } catch {
@@ -644,11 +998,15 @@ export class InternetRoomSession {
       this.attachDataChannel(slot, dc);
       const offer = await slot.pc.createOffer();
       await slot.pc.setLocalDescription(offer);
-      this.publishEnvelope(this.topicPeer(remotePeerId), {
-        _from: this.peerId,
-        _sys: 'rtc_offer',
-        sdp: slot.pc.localDescription || offer
-      });
+      this.publishEnvelope(
+        this.topicPeer(remotePeerId),
+        {
+          _from: this.peerId,
+          _sys: 'rtc_offer',
+          sdp: slot.pc.localDescription || offer
+        },
+        remotePeerId
+      );
     } catch {
       this.closeRtcPeer(remotePeerId);
     }
@@ -665,11 +1023,15 @@ export class InternetRoomSession {
       }
       const answer = await slot.pc.createAnswer();
       await slot.pc.setLocalDescription(answer);
-      this.publishEnvelope(this.topicPeer(remotePeerId), {
-        _from: this.peerId,
-        _sys: 'rtc_answer',
-        sdp: slot.pc.localDescription || answer
-      });
+      this.publishEnvelope(
+        this.topicPeer(remotePeerId),
+        {
+          _from: this.peerId,
+          _sys: 'rtc_answer',
+          sdp: slot.pc.localDescription || answer
+        },
+        remotePeerId
+      );
     } catch {
       this.closeRtcPeer(remotePeerId);
     }
@@ -730,7 +1092,7 @@ export class InternetRoomSession {
           // fallback to MQTT below
         }
       }
-      this.publishEnvelope(this.topicPeer(target), { _from: this.peerId, pkt: packet });
+      this.publishEnvelope(this.topicPeer(target), { _from: this.peerId, pkt: packet }, target);
       return;
     }
 
@@ -753,12 +1115,11 @@ export class InternetRoomSession {
     }
 
     if (this.knownPeers.size === 0 || sentRtcCount < this.knownPeers.size) {
-      // If some known peers lack open WebRTC, only target them when at least one peer has open WebRTC
       if (sentRtcCount > 0 && this.knownPeers.size > 0) {
         for (const pid of this.knownPeers) {
           const slot = this.rtcPeers.get(pid);
           if (!slot?.dc || slot.dc.readyState !== 'open') {
-            this.publishEnvelope(this.topicPeer(pid), { _from: this.peerId, pkt: packet });
+            this.publishEnvelope(this.topicPeer(pid), { _from: this.peerId, pkt: packet }, pid);
           }
         }
       } else {
@@ -767,37 +1128,37 @@ export class InternetRoomSession {
     }
   }
 
-  private teardownSocketOnly() {
-    this.stopKeepAlive();
-    if (this.ws) {
-      try {
-        if (this.ws.readyState === WebSocket.OPEN) {
-          this.ws.send(encodeMqttDisconnect());
-        }
-        this.ws.close();
-      } catch {
-        // ignore
-      }
-      this.ws = null;
+  private clearAllTimersAndSockets() {
+    this.clearProbeTimers();
+    for (const idx of Array.from(this.conns.keys())) {
+      this.closeBrokerConn(idx, false);
     }
   }
 
   public close(): void {
     if (this.closed) return;
     this.closed = true;
-    if (this.brokerProbeTimer !== null) {
-      clearTimeout(this.brokerProbeTimer);
-      this.brokerProbeTimer = null;
+    this.detachBrowserNetworkListeners();
+    this.clearProbeTimers();
+    if (this.roomCode) {
+      for (const conn of this.conns.values()) {
+        if (conn.ws && conn.ws.readyState === WebSocket.OPEN) {
+          this.publishEnvelopeToConn(conn, this.topicBroadcast(), { _from: this.peerId, _sys: 'leave' });
+        }
+      }
     }
-    if (this.ws && this.ws.readyState === WebSocket.OPEN && this.roomCode) {
-      this.publishEnvelope(this.topicBroadcast(), { _from: this.peerId, _sys: 'leave' });
+    for (const idx of Array.from(this.conns.keys())) {
+      this.closeBrokerConn(idx, true);
     }
     for (const pid of Array.from(this.rtcPeers.keys())) {
       this.closeRtcPeer(pid);
     }
     this.knownPeers.clear();
+    this.peerBrokerMap.clear();
+    this.seenMsgIds.clear();
+    this.seenMsgQueue.length = 0;
+    this.pendingEnvelopes.length = 0;
     this.chunkBuffers.clear();
-    this.teardownSocketOnly();
     this.callbacks.onStatus('closed');
   }
 }

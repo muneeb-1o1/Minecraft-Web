@@ -39,6 +39,7 @@ export class Controls {
   public onToggleVoiceMic?: () => void;
   public onToggleVoiceSpeaker?: () => void;
   public onToggleVoiceMode?: () => void;
+  public onEmote?: (emote: 'wave' | 'celebrate' | 'here') => void;
   public onPointerLock?: () => void;
   public onPointerUnlock?: () => void;
   public canLockPointer?: () => boolean;
@@ -313,6 +314,8 @@ export class Controls {
         if (!e.repeat) this.onToggleVoiceSpeaker?.();
       } else if (e.code === 'KeyB') {
         if (!e.repeat) this.onToggleVoiceMode?.();
+      } else if (e.code === 'KeyG') {
+        if (!e.repeat) this.onEmote?.('wave');
       } else if (e.code === 'Tab') {
         if (this.isLocked) {
           e.preventDefault();
@@ -499,6 +502,20 @@ export class Controls {
     }
   }
 
+  public setCreativeModeUi(creative: boolean) {
+    if (typeof document === 'undefined') return;
+    const flyBtn = document.getElementById('touch-fly-btn');
+    if (flyBtn) {
+      if (creative) {
+        flyBtn.classList.remove('hidden');
+      } else {
+        flyBtn.classList.add('hidden');
+        flyBtn.classList.remove('active');
+        flyBtn.textContent = 'FLY';
+      }
+    }
+  }
+
   public setFlightUiState(flying: boolean) {
     const changed = this.flightUiActive !== flying;
     this.flightUiActive = flying;
@@ -506,6 +523,11 @@ export class Controls {
       this.clearSneak();
     }
     if (typeof document === 'undefined') return;
+    const flyBtn = document.getElementById('touch-fly-btn');
+    if (flyBtn) {
+      flyBtn.textContent = flying ? 'LAND' : 'FLY';
+      flyBtn.classList.toggle('active', flying);
+    }
     const jumpBtn = document.getElementById('touch-btn-jump');
     if (jumpBtn) {
       const targetText = flying ? 'UP' : 'JUMP';
@@ -533,6 +555,7 @@ export class Controls {
         'touch-btn-mine',
         'touch-btn-place',
         'touch-drop-btn',
+        'touch-fly-btn',
         'touch-btn-up',
         'touch-btn-down',
         'touch-btn-left',
@@ -729,7 +752,8 @@ export class Controls {
         const shapeDelta = (d: number) => {
           const abs = Math.abs(d);
           if (abs < 0.01) return 0;
-          const gain = abs < 6 ? 0.85 : Math.min(1.35, 0.85 + (abs - 6) * 0.015);
+          const norm = Math.min(1, abs / 48);
+          const gain = abs < 5 ? 0.72 : 0.72 + Math.pow(norm, 1.35) * 0.83;
           return d * gain;
         };
 
@@ -1060,6 +1084,38 @@ export class Controls {
         e.stopPropagation();
         if (performance.now() - lastDropTouchTs < 400) return;
         triggerDrop();
+      });
+    }
+
+    // Touch Creative Flight toggle button
+    const flyBtn = document.getElementById('touch-fly-btn');
+    if (flyBtn) {
+      let lastFlyTouchTs = 0;
+      const triggerFly = () => {
+        this.triggerHaptic(12);
+        this.onToggleFly?.('key');
+      };
+
+      flyBtn.addEventListener('touchstart', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        lastFlyTouchTs = performance.now();
+        flyBtn.classList.add('pressed');
+        triggerFly();
+      }, { passive: false });
+
+      const releaseFly = (e: Event) => {
+        e.preventDefault();
+        e.stopPropagation();
+        flyBtn.classList.remove('pressed');
+      };
+      flyBtn.addEventListener('touchend', releaseFly, { passive: false });
+      flyBtn.addEventListener('touchcancel', releaseFly, { passive: false });
+
+      flyBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        if (performance.now() - lastFlyTouchTs < 400) return;
+        triggerFly();
       });
     }
 
