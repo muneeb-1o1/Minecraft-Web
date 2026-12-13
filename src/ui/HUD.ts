@@ -47,6 +47,7 @@ export class HUD {
   public onToggleVoiceMic?: () => void;
   public onToggleVoiceSpeaker?: () => void;
   public onToggleVoiceMode?: () => void;
+  public onToggleTabList?: () => void;
 
   private hudElement: HTMLElement;
   private hotbarSlots: HTMLElement[] = [];
@@ -135,7 +136,7 @@ export class HUD {
   }
 
   private initVoiceButtons() {
-    const bindBtn = (btn: HTMLButtonElement | null, cb: () => void) => {
+    const bindBtn = (btn: HTMLElement | null, cb: () => void) => {
       if (!btn) return;
       btn.addEventListener('pointerdown', (e) => e.stopPropagation());
       btn.addEventListener('click', (e) => {
@@ -147,6 +148,7 @@ export class HUD {
     bindBtn(this.voiceMicBtn, () => this.onToggleVoiceMic?.());
     bindBtn(this.voiceSpeakerBtn, () => this.onToggleVoiceSpeaker?.());
     bindBtn(this.voiceModeBtn, () => this.onToggleVoiceMode?.());
+    bindBtn(this.coopHudPill, () => this.onToggleTabList?.());
   }
 
   public show() {
@@ -590,26 +592,33 @@ export class HUD {
       return;
     }
 
+    const isTouch = typeof document !== 'undefined' && document.body?.classList?.contains('has-touch');
     const speakersText = info.speakingNames && info.speakingNames.length > 0
       ? `LIVE: ${info.speakingNames.slice(0, 2).join(', ')}${info.speakingNames.length > 2 ? '…' : ''}`
       : '';
-    const sig = `${info.micActive ? 1 : 0}:${info.deafened ? 1 : 0}:${info.speaking ? 1 : 0}:${info.mode || 'squad'}:${speakersText}`;
+    const sig = `${isTouch ? 1 : 0}:${info.micActive ? 1 : 0}:${info.deafened ? 1 : 0}:${info.speaking ? 1 : 0}:${info.mode || 'squad'}:${speakersText}`;
     if (sig === this.lastVoiceSig) return;
     this.lastVoiceSig = sig;
 
     this.voiceHudBar.classList.remove('hidden');
     if (this.voiceMicBtn) {
-      this.voiceMicBtn.textContent = info.micActive ? 'Mic: LIVE (V)' : 'Mic: OFF (V)';
+      this.voiceMicBtn.textContent = info.micActive
+        ? (isTouch ? 'Mic: LIVE' : 'Mic: LIVE (V)')
+        : (isTouch ? 'Mic: OFF' : 'Mic: OFF (V)');
       this.voiceMicBtn.classList.toggle('active', Boolean(info.micActive));
       this.voiceMicBtn.classList.toggle('speaking', Boolean(info.micActive && info.speaking));
     }
     if (this.voiceSpeakerBtn) {
-      this.voiceSpeakerBtn.textContent = info.deafened ? 'Spk: MUTED (M)' : 'Spk: ON (M)';
+      this.voiceSpeakerBtn.textContent = info.deafened
+        ? (isTouch ? 'Spk: MUTE' : 'Spk: MUTED (M)')
+        : (isTouch ? 'Spk: ON' : 'Spk: ON (M)');
       this.voiceSpeakerBtn.classList.toggle('active', !info.deafened);
       this.voiceSpeakerBtn.classList.toggle('muted', Boolean(info.deafened));
     }
     if (this.voiceModeBtn) {
-      this.voiceModeBtn.textContent = info.mode === 'proximity' ? '3D PROX (B)' : 'ALL (B)';
+      this.voiceModeBtn.textContent = info.mode === 'proximity'
+        ? (isTouch ? '3D' : '3D PROX (B)')
+        : (isTouch ? 'ALL' : 'ALL (B)');
       this.voiceModeBtn.classList.toggle('active', info.mode !== 'proximity');
     }
     if (this.voiceSpeakingBadge) {

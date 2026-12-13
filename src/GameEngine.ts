@@ -1127,9 +1127,16 @@ export class Game {
       }
     };
 
+    let tabOverlayOpen = false;
     this.controls.onTabList = (visible: boolean) => {
       if (!this.isInGame) return;
+      tabOverlayOpen = visible;
       this.renderCoopTabOverlay(visible);
+    };
+    this.hud.onToggleTabList = () => {
+      if (!this.isInGame || !this.multiplayer?.isActive) return;
+      tabOverlayOpen = !tabOverlayOpen;
+      this.renderCoopTabOverlay(tabOverlayOpen);
     };
 
     const toggleMic = () => {

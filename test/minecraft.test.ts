@@ -6177,6 +6177,207 @@ test('Live Voice Chat & Preset Performance: validates voice packets, WebRTC squa
   }
 });
 
+// 142. Cross-Device Voice Reliability (Early Signaling Queue & Relay Audio Fallback) + Mobile Anti-Overlap HUD
+test('Mobile HUD & Cross-Device Voice: queues early signaling packets, decodes mu-law relay audio, and avoids touch HUD overlaps', async () => {
+  // 1. voice_audio packet validation
+  const validAudio = parseNetPacket(
+    JSON.stringify({ v: 1, t: 'voice_audio', peerId: 'p_mob', sr: 8000, seq: 1, ulaw: 'AAAA', _to: 'p_pc' })
+  );
+  assert.equal(validAudio?.t, 'voice_audio');
+  const invalidAudio = parseNetPacket(
+    JSON.stringify({ v: 1, t: 'voice_audio', peerId: 'p_mob', sr: 8000, seq: 1, ulaw: '' })
+  );
+  assert.equal(invalidAudio, null, 'Empty ulaw voice_audio must be rejected');
+
+  // 2. SessionManager buffers voice packets arriving before VoiceManager attaches
+  const sm = new SessionManager('p_pc');
+  try {
+    (sm as any).handleIncomingPacket({
+      v: 1,
+      t: 'voice_offer',
+      peerId: 'p_mob',
+      sdp: { type: 'offer', sdp: 'v=0' },
+      _to: 'p_pc'
+    });
+    (sm as any).handleIncomingPacket({
+      v: 1,
+      t: 'voice_offer',
+      peerId: 'p_other',
+      sdp: { type: 'offer', sdp: 'v=0' },
+      _to: 'p_someone_else'
+    });
+    (sm as any).handleIncomingPacket({
+      v: 1,
+      t: 'voice_state',
+      peerId: 'p_mob',
+      micActive: true,
+      deafened: false,
+      speaking: true
+    });
+
+    const replayed: any[] = [];
+    sm.onVoicePacket = (pkt) => replayed.push(pkt);
+    assert.equal(replayed.length, 2, 'Queued voice packets addressed to local peer must replay on bind while filtering mismatched _to');
+    assert.equal(replayed[0].t, 'voice_offer');
+    assert.equal(replayed[1].t, 'voice_state');
+  } finally {
+    sm.dispose();
+  }
+
+  // 3. VoiceManager mu-law relay fallback decodes into AudioContext when P2P WebRTC is unavailable/unconnected
+  const g = globalThis as any;
+  const origRtc = g.RTCPeerConnection;
+  class MockRtcOffline {
+    localDescription: any = null;
+    signalingState = 'stable';
+    connectionState = 'connecting';
+    onnegotiationneeded: any = null;
+    onicecandidate: any = null;
+    ontrack: any = null;
+    onconnectionstatechange: any = null;
+    addTransceiver() { return { sender: { replaceTrack: async () => {} } }; }
+    addTrack() { return { replaceTrack: async () => {} }; }
+    async createOffer() { return { type: 'offer', sdp: 'v=0' }; }
+    async createAnswer() { return { type: 'answer', sdp: 'v=0' }; }
+    async setLocalDescription(d?: any) { this.localDescription = d || { type: 'offer', sdp: 'v=0' }; }
+    async setRemoteDescription() {}
+    async addIceCandidate() {}
+    close() {}
+  }
+  g.RTCPeerConnection = MockRtcOffline;
+
+  let playedRelaySamples = 0;
+  const mockAudioCtx: any = {
+    state: 'running',
+    sampleRate: 48000,
+    currentTime: 1.0,
+    destination: {},
+    resume: async () => {},
+    createGain: () => ({ gain: { value: 1, setValueAtTime() {} }, connect() {}, disconnect() {} }),
+    createBuffer: (ch: number, len: number, sr: number) => {
+      const data = new Float32Array(len);
+      return {
+        duration: len / sr,
+        getChannelData: () => data
+      };
+    },
+    createBufferSource: () => ({
+      buffer: null,
+      connect() {},
+      start() {
+        playedRelaySamples++;
+      }
+    })
+  };
+
+  const hub = new MemoryRelayHub();
+  const hostSm = new SessionManager('p_pc');
+  const testWorld = new World(new THREE.Scene(), new TextureAtlas(), 2026, 'flat');
+  const voice = new VoiceManager();
+  try {
+    await hostSm.startHost({
+      roomCode: 'M8R4T2',
+      playerName: 'Laptop',
+      seed: 2026,
+      worldType: 'flat',
+      worldName: 'Crossplay',
+      pvp: false,
+      adapter: {
+        world: testWorld,
+        getTime: () => 6000,
+        getDayCount: () => 0,
+        setTime: () => {},
+        getWeather: () => 'clear',
+        setWeather: () => {},
+        getSpawnPoint: () => [0, 8, 0],
+        exportChests: () => [],
+        importChests: () => {},
+        applyChestSync: () => {},
+        exportFurnaces: () => [],
+        importFurnaces: () => {},
+        applyFurnaceSync: () => {},
+        exportBrewing: () => [],
+        importBrewing: () => {},
+        applyBrewingSync: () => {},
+        exportLevers: () => [],
+        importLevers: () => {},
+        applyLeverSync: () => {}
+      },
+      transport: hub.createTransport()
+    });
+    voice.bindSession(hostSm, () => mockAudioCtx);
+    voice.syncPeers(
+      [
+        { peerId: 'p_pc', name: 'Laptop', colorIndex: 0, isHost: true, joinedAt: 1, pingMs: 0, dimension: 'overworld', gameMode: 'survival', sneaking: false, health: 20 },
+        { peerId: 'p_mob', name: 'Phone', colorIndex: 1, isHost: false, joinedAt: 2, pingMs: 40, dimension: 'overworld', gameMode: 'survival', sneaking: false, health: 20 }
+      ],
+      'p_pc'
+    );
+
+    voice.handlePacket({
+      v: 1,
+      t: 'voice_audio',
+      peerId: 'p_mob',
+      sr: 8000,
+      seq: 1,
+      ulaw: Buffer.from(new Uint8Array(64).fill(0x7f)).toString('base64'),
+      _to: 'p_pc'
+    });
+    assert.equal(playedRelaySamples, 1, 'Relay voice_audio must decode & schedule playback when WebRTC P2P is not yet connected');
+    assert.equal(voice.getPeerVoiceInfo('p_mob')?.speaking, true);
+  } finally {
+    voice.dispose();
+    hostSm.dispose();
+    testWorld.dispose();
+    if (origRtc === undefined) delete g.RTCPeerConnection;
+    else g.RTCPeerConnection = origRtc;
+  }
+
+  // 4. Touch HUD compact labels, clickable coop pill, and non-overlapping mobile CSS
+  withMockBrowserEnv((stats) => {
+    const ensureEl = (id: string, tag: string = 'div') => {
+      if (!stats.elementsById.has(id)) {
+        const el = (globalThis as any).document.createElement(tag);
+        el.id = id;
+        stats.elementsById.set(id, el);
+      }
+      return stats.elementsById.get(id);
+    };
+    for (const id of ['coop-hud-pill', 'voice-hud-bar', 'voice-speaking-badge']) ensureEl(id, 'div');
+    for (const id of ['voice-mic-btn', 'voice-speaker-btn', 'voice-mode-btn']) ensureEl(id, 'button');
+
+    const atlas = new TextureAtlas();
+    const scene = new THREE.Scene();
+    const world = new World(scene, atlas, 2026, 'flat');
+    const sounds = new SoundManager();
+    const controls = new Controls(stats.canvas);
+    controls.setTouchMode('on');
+    const cam = new THREE.PerspectiveCamera(75, 1.77, 0.1, 200);
+    const player = new Player(cam, controls, world, sounds, atlas);
+    const hud = new HUD(player, new Inventory(), atlas);
+    try {
+      let squadToggled = 0;
+      hud.onToggleTabList = () => squadToggled++;
+      const coopPill = (globalThis as any).document.getElementById('coop-hud-pill');
+      coopPill.listeners.get('click')?.[0]?.({ stopPropagation() {} });
+      assert.equal(squadToggled, 1, 'Tapping coop-hud-pill on touch devices must toggle Squad Tab list');
+
+      hud.updateVoiceStatus({ active: true, micActive: true, deafened: false, speaking: true, mode: 'proximity', speakingNames: [] });
+      assert.equal((globalThis as any).document.getElementById('voice-mic-btn').textContent, 'Mic: LIVE');
+      assert.equal((globalThis as any).document.getElementById('voice-mode-btn').textContent, '3D');
+    } finally {
+      (globalThis as any).document.body.classList.remove('has-touch');
+      world.dispose();
+    }
+  });
+
+  const css = fs.readFileSync(path.join(process.cwd(), 'src/styles/main.css'), 'utf8');
+  assert.ok(css.includes('body.has-touch .coop-hud-pill'), 'Mobile touch co-op pill must have anti-overlap top-left positioning');
+  assert.ok(css.includes('body.has-touch .voice-hud-bar'), 'Mobile touch voice bar must have anti-overlap positioning below co-op pill');
+  assert.ok(css.includes('body.has-touch .item-label'), 'Mobile held item label must lift above armor & heart bars');
+});
+
+
 
 
 

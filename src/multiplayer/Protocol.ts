@@ -311,11 +311,20 @@ export type NetPacket =
       deafened: boolean;
       speaking: boolean;
       _to?: string;
+    }
+  | {
+      v: 1;
+      t: 'voice_audio';
+      peerId: string;
+      sr: number;
+      seq: number;
+      ulaw: string;
+      _to?: string;
     };
 
 export type VoiceNetPacket = Extract<
   NetPacket,
-  { t: 'voice_offer' | 'voice_answer' | 'voice_ice' | 'voice_state' }
+  { t: 'voice_offer' | 'voice_answer' | 'voice_ice' | 'voice_state' | 'voice_audio' }
 >;
 
 export function generateRoomCode(): string {
@@ -918,6 +927,26 @@ export function parseNetPacket(raw: unknown): NetPacket | null {
         micActive: Boolean(obj.micActive),
         deafened: Boolean(obj.deafened),
         speaking: Boolean(obj.speaking),
+        _to: typeof obj._to === 'string' ? obj._to.slice(0, 48) : undefined
+      };
+    case 'voice_audio':
+      if (
+        typeof obj.peerId !== 'string' ||
+        !isFiniteNum(obj.sr) ||
+        !isFiniteNum(obj.seq) ||
+        typeof obj.ulaw !== 'string' ||
+        obj.ulaw.length === 0 ||
+        obj.ulaw.length > 8192
+      ) {
+        return null;
+      }
+      return {
+        v: 1,
+        t: 'voice_audio',
+        peerId: obj.peerId.slice(0, 48),
+        sr: Math.max(4000, Math.min(48000, Math.round(obj.sr))),
+        seq: Math.max(0, Math.trunc(obj.seq)),
+        ulaw: obj.ulaw,
         _to: typeof obj._to === 'string' ? obj._to.slice(0, 48) : undefined
       };
     default:
