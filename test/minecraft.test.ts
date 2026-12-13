@@ -60,11 +60,14 @@ import http from 'node:http';
 import {
   decodeSparseDeltas,
   encodeSparseDeltas,
+  extractRoomCodeCandidate,
   generateRoomCode,
   getDimensionBlockKey,
+  hasAmbiguousRoomCodeChars,
   normalizeRoomCode,
   parseNetPacket,
-  sanitizePlayerName
+  sanitizePlayerName,
+  sanitizeRoomCodeInput
 } from '../src/multiplayer/Protocol.ts';
 import {
   AutoRoomTransport,
@@ -6414,6 +6417,140 @@ test('Mobile HUD & Cross-Device Voice: queues early signaling packets, decodes m
   assert.ok(css.includes('body.has-touch .voice-hud-bar'), 'Mobile touch voice bar must have anti-overlap positioning below co-op pill');
   assert.ok(css.includes('body.has-touch .item-label'), 'Mobile held item label must lift above armor & heart bars');
 });
+
+// 143. Strict Uppercase Room Codes, Collision-Safe Flight, Bedrock Floor Clamp, Touch Flight & Void Protection
+test('Polish & Safety: uppercase room codes, collision-safe flight with bedrock clamp, mobile DOWN hold, and void safety', () => {
+  // 1. Strict uppercase room code sanitization & invite URL extraction
+  assert.equal(sanitizeRoomCodeInput('l7m9p2'), 'L7M9P2', 'Lowercase l must convert strictly to uppercase L');
+  assert.equal(sanitizeRoomCodeInput('  k7m-9p2 '), 'K7M9P2');
+  assert.equal(
+    sanitizeRoomCodeInput('https://horizon.example/?seed=42&room=l7m9p2&mode=survival'),
+    'L7M9P2'
+  );
+  assert.equal(extractRoomCodeCandidate('https://horizon.example/?room=l7m9p2&relay=wss://x'), 'l7m9p2');
+  assert.equal(normalizeRoomCode('https://horizon.example/?room=l7m9p2'), 'L7M9P2');
+  assert.equal(hasAmbiguousRoomCodeChars('K7M0P2'), true);
+  assert.equal(hasAmbiguousRoomCodeChars('K7M1P2'), true);
+  assert.equal(hasAmbiguousRoomCodeChars('K7MOP2'), true);
+  assert.equal(hasAmbiguousRoomCodeChars('K7MIP2'), true);
+  assert.equal(hasAmbiguousRoomCodeChars('L7M9P2'), false);
+  for (let i = 0; i < 100; i++) {
+    const code = generateRoomCode();
+    assert.match(code, /^[A-Z2-9]{6}$/, `Generated code ${code} must contain only uppercase letters and digits 2-9`);
+    assert.equal(hasAmbiguousRoomCodeChars(code), false, `Generated code ${code} must omit ambiguous 0/1/O/I`);
+  }
+
+  // 2. Collision-safe flight, bedrock clamp, natural touchdown, unloaded chunk guard & mobile flight UI
+  withMockBrowserEnv((stats) => {
+    const addMockBtn = (id: string) => {
+      const btn = (globalThis as any).document.createElement('button');
+      btn.id = id;
+      stats.elementsById.set(id, btn);
+      return btn;
+    };
+    const jumpBtn = addMockBtn('touch-btn-jump');
+    const sneakBtn = addMockBtn('touch-btn-sneak');
+
+    const atlas = new TextureAtlas();
+    const scene = new THREE.Scene();
+    const world = new World(scene, atlas, 999, 'flat');
+    world.generateImmediateSpawnArea(0, 0);
+    const sounds = new SoundManager();
+    const controls = new Controls(stats.canvas);
+    const cam = new THREE.PerspectiveCamera(75, 16 / 9, 0.1, 200);
+    const player = new Player(cam, controls, world, sounds, atlas);
+
+    try {
+      // Build solid stone floor at y=10 and a solid stone wall at x=2, y=10..14, z=0
+      for (let x = -2; x <= 6; x++) {
+        for (let z = -2; z <= 6; z++) {
+          world.setBlock(x, 10, z, Block.STONE);
+          for (let y = 11; y <= 20; y++) {
+            world.setBlock(x, y, z, Block.AIR);
+          }
+        }
+      }
+      for (let y = 10; y <= 14; y++) {
+        for (let z = -2; z <= 2; z++) {
+          world.setBlock(2, y, z, Block.STONE);
+        }
+      }
+
+      // Flying horizontally into the stone wall must stop at the wall (no clipping)
+      player.gameMode = 'creative';
+      player.isFlying = true;
+      player.yaw = 0;
+      player.setPosition(0.5, 11.5, 0.5);
+      controls.keys.set('KeyD', true);
+      for (let i = 0; i < 36; i++) {
+        player.update(1 / 60);
+      }
+      controls.keys.clear();
+      assert.ok(player.position.x < 2.0, `Flying player must collide with solid wall instead of clipping (x=${player.position.x})`);
+      assert.ok(player.aabb.max.x <= 2.001, `Flying player AABB max.x (${player.aabb.max.x}) must stop before x=2`);
+
+      // Verify mobile touch buttons switched to flight UP/DOWN and hold-to-descend works
+      assert.equal(jumpBtn.textContent, 'UP');
+      assert.equal(sneakBtn.textContent, 'DOWN');
+      assert.equal(sneakBtn.classList.contains('flight-mode'), true);
+      sneakBtn.listeners.get('touchstart')?.[0]?.({ preventDefault() {}, stopPropagation() {} });
+      assert.equal(controls.virtualSneak, true, 'Holding DOWN button while flying must engage descend');
+      sneakBtn.listeners.get('touchend')?.[0]?.({ preventDefault() {}, stopPropagation() {} });
+      assert.equal(controls.virtualSneak, false, 'Releasing DOWN button while flying must stop descend immediately');
+
+      // Descending onto solid floor stops above floor and exits flight naturally
+      player.setPosition(0.5, 12.2, 0.5);
+      player.velocity.set(0, 0, 0);
+      player.isFlying = true;
+      controls.keys.set('ShiftLeft', true);
+      for (let i = 0; i < 45; i++) {
+        player.update(1 / 60);
+      }
+      controls.keys.clear();
+      assert.ok(player.position.y >= 11.0 - 1e-4, `Flight descend must stop on solid floor at y=11 (got ${player.position.y})`);
+      assert.equal(player.isFlying, false, 'Touching down onto solid ground while descending must naturally exit flight');
+      assert.equal(player.onGround, true);
+      assert.equal(jumpBtn.textContent, 'JUMP');
+      assert.equal(sneakBtn.textContent, 'SNEAK');
+
+      // Clear blocks down to y=0 (even bedrock) at (5, *, 5) and verify flight cannot pass below bedrock y=1.0
+      for (let y = 0; y <= 20; y++) {
+        world.setBlock(5, y, 5, Block.AIR);
+      }
+      player.setPosition(5.5, 2.0, 5.5);
+      player.velocity.set(0, 0, 0);
+      player.isFlying = true;
+      controls.keys.set('ShiftLeft', true);
+      for (let i = 0; i < 45; i++) {
+        player.update(1 / 60);
+      }
+      controls.keys.clear();
+      assert.ok(player.position.y >= 1.0 - 1e-4, `Player must NEVER descend below bedrock level y=1.0 (got ${player.position.y})`);
+
+      // Unloaded-chunk fall guard: non-flying player over unloaded chunk stays held in air
+      player.gameMode = 'survival';
+      player.isFlying = false;
+      player.setPosition(320.5, 50, 320.5);
+      player.velocity.set(0, 0, 0);
+      for (let i = 0; i < 12; i++) {
+        player.update(1 / 60);
+      }
+      assert.equal(player.position.y, 50, 'Non-flying player above unloaded chunk must not fall into void');
+      assert.equal(player.velocity.y, 0);
+
+      // Survival void damage below y < -12 inside loaded chunk (at cleared bedrock hole 5.5, -13, 5.5)
+      player.setPosition(5.5, -13, 5.5);
+      player.health = 20;
+      for (let i = 0; i < 36; i++) {
+        player.update(1 / 60);
+      }
+      assert.ok(player.health < 20, `Survival player below y=-12 must take void damage (hp=${player.health})`);
+    } finally {
+      world.dispose();
+    }
+  });
+});
+
 
 
 

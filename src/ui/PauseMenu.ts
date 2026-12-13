@@ -19,6 +19,8 @@ export class PauseMenu {
   private pauseVoiceMicBtn: HTMLButtonElement | null;
   private pauseVoiceSpeakerBtn: HTMLButtonElement | null;
   private pauseVoiceModeBtn: HTMLButtonElement | null;
+  private currentCoopRoomCode: string | null = null;
+  private coopBadgeFlashTimer: ReturnType<typeof setTimeout> | null = null;
 
   public onResume?: () => void;
   public onSaveWorld?: () => Promise<void> | void;
@@ -134,17 +136,48 @@ export class PauseMenu {
       });
     }
 
-    // Switch gamemode
+    // Switch gamemode cleanly without leaving stuck flight/sneak toggles
     this.gamemodeBtn.addEventListener('click', () => {
       this.sounds.playClick();
+      const ctrl = this.player.controls as {
+        setFlightUiState?: (flying: boolean) => void;
+        clearSneak?: () => void;
+      };
+      this.player.isFlying = false;
+      ctrl?.clearSneak?.();
+      ctrl?.setFlightUiState?.(false);
       if (this.player.gameMode === 'survival') {
         this.player.gameMode = 'creative';
-        this.player.isFlying = true;
         this.gamemodeBtn.textContent = 'Mode: Creative';
       } else {
         this.player.gameMode = 'survival';
-        this.player.isFlying = false;
         this.gamemodeBtn.textContent = 'Mode: Survival';
+      }
+    });
+
+    this.pauseCoopBadge?.addEventListener('click', async () => {
+      if (!this.currentCoopRoomCode || !this.pauseCoopBadge) return;
+      this.sounds.playClick();
+      const code = this.currentCoopRoomCode;
+      const badge = this.pauseCoopBadge;
+      const defaultText = badge.getAttribute?.('data-default-badge-text') || (!badge.textContent?.startsWith('Copied Code:') ? badge.textContent || '' : '');
+      if (defaultText && badge.setAttribute) {
+        badge.setAttribute('data-default-badge-text', defaultText);
+      }
+      if (this.coopBadgeFlashTimer !== null) {
+        clearTimeout(this.coopBadgeFlashTimer);
+      }
+      badge.textContent = `Copied Code: ${code}!`;
+      this.coopBadgeFlashTimer = setTimeout(() => {
+        if (this.pauseCoopBadge) {
+          this.pauseCoopBadge.textContent = defaultText || this.pauseCoopBadge.getAttribute?.('data-default-badge-text') || '';
+        }
+        this.coopBadgeFlashTimer = null;
+      }, 1400);
+      try {
+        await navigator.clipboard?.writeText(code);
+      } catch {
+        // Fallback when clipboard permission is unavailable
       }
     });
 
@@ -204,6 +237,7 @@ export class PauseMenu {
 
   public syncCoopState(info: { active: boolean; roomCode?: string; isHost?: boolean; peerCount?: number; transport?: string }) {
     if (!info.active || !info.roomCode) {
+      this.currentCoopRoomCode = null;
       this.pauseCoopBadge?.classList.add('hidden');
       this.pauseVoiceRow?.classList.add('hidden');
       this.pauseHostCoopBtn?.classList.remove('hidden');
@@ -213,11 +247,16 @@ export class PauseMenu {
       }
       return;
     }
+    const normalizedCode = info.roomCode.toUpperCase();
+    this.currentCoopRoomCode = normalizedCode;
     if (this.pauseCoopBadge) {
       const isOnline =
         info.transport === 'websocket' || info.transport === 'webrtc' || info.transport === 'internet';
       const modeTag = isOnline ? 'ONLINE' : 'LOCAL';
-      this.pauseCoopBadge.textContent = `Room: ${info.roomCode} · ${modeTag} · ${info.peerCount ?? 1}/8 Players (${info.isHost ? 'Host' : 'Guest'})`;
+      const label = `Room: ${normalizedCode} · ${modeTag} · ${info.peerCount ?? 1}/8 Players (${info.isHost ? 'Host' : 'Guest'})`;
+      this.pauseCoopBadge.setAttribute?.('data-default-badge-text', label);
+      this.pauseCoopBadge.textContent = label;
+      this.pauseCoopBadge.title = 'Click to copy Room Code';
       this.pauseCoopBadge.classList.remove('hidden');
     }
     this.pauseVoiceRow?.classList.remove('hidden');

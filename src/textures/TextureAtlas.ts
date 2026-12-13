@@ -2638,56 +2638,67 @@ export class TextureAtlas {
     const rd = roughImg.data;
     const ed = emissiveImg.data;
     const md = metalImg.data;
+    const hb = this.heightBuffer;
+    const rb = this.roughnessBuffer;
+    const mb = this.metalnessBuffer;
+    const eb = this.emissiveBuffer;
 
     // Tile-local clamped Sobel-like derivative avoids normal bleeding across neighbor tiles
     const strength = 3.4;
     for (let ty = 0; ty < TextureAtlas.TILES_PER_ROW; ty++) {
+      const oy = ty * T;
       for (let tx = 0; tx < TextureAtlas.TILES_PER_ROW; tx++) {
         const ox = tx * T;
-        const oy = ty * T;
         for (let py = 0; py < T; py++) {
-          const ym = py > 0 ? py - 1 : 0;
-          const yp = py < T - 1 ? py + 1 : T - 1;
+          const gy = oy + py;
+          const rowBase = gy * S;
+          const ymRow = (oy + (py > 0 ? py - 1 : 0)) * S;
+          const ypRow = (oy + (py < T - 1 ? py + 1 : T - 1)) * S;
           for (let px = 0; px < T; px++) {
-            const xm = px > 0 ? px - 1 : 0;
-            const xp = px < T - 1 ? px + 1 : T - 1;
+            const gx = ox + px;
+            const xm = ox + (px > 0 ? px - 1 : 0);
+            const xp = ox + (px < T - 1 ? px + 1 : T - 1);
 
-            const hL = this.heightBuffer[(oy + py) * S + (ox + xm)];
-            const hR = this.heightBuffer[(oy + py) * S + (ox + xp)];
-            const hU = this.heightBuffer[(oy + ym) * S + (ox + px)];
-            const hD = this.heightBuffer[(oy + yp) * S + (ox + px)];
+            const hL = hb[rowBase + xm];
+            const hR = hb[rowBase + xp];
+            const hU = hb[ymRow + gx];
+            const hD = hb[ypRow + gx];
 
             const dx = (hL - hR) * strength;
             const dy = (hU - hD) * strength;
-            const dz = 1.0;
-            const invLen = 1.0 / Math.hypot(dx, dy, dz);
+            const invLen = 1.0 / Math.sqrt(dx * dx + dy * dy + 1.0);
 
-            const gx = ox + px;
-            const gy = oy + py;
-            const bufIdx = gy * S + gx;
+            const bufIdx = rowBase + gx;
             const idx = bufIdx * 4;
 
-            nd[idx] = clampByte((dx * invLen * 0.5 + 0.5) * 255);
-            nd[idx + 1] = clampByte((dy * invLen * 0.5 + 0.5) * 255);
-            nd[idx + 2] = clampByte((dz * invLen * 0.5 + 0.5) * 255);
-            // Pack height into normalTexture.a so parallax relief + puddle crevice pooling share zero extra samplers
-            nd[idx + 3] = clampByte(this.heightBuffer[bufIdx] * 255);
+            const nxVal = (dx * invLen * 0.5 + 0.5) * 255;
+            const nyVal = (dy * invLen * 0.5 + 0.5) * 255;
+            const nzVal = (invLen * 0.5 + 0.5) * 255;
+            const hVal = hb[bufIdx] * 255;
+            const rVal = rb[bufIdx] * 255;
+            const mVal = mb[bufIdx] * 255;
 
-            const rByte = clampByte(this.roughnessBuffer[bufIdx] * 255);
+            nd[idx] = nxVal <= 0 ? 0 : nxVal >= 255 ? 255 : (nxVal + 0.5) | 0;
+            nd[idx + 1] = nyVal <= 0 ? 0 : nyVal >= 255 ? 255 : (nyVal + 0.5) | 0;
+            nd[idx + 2] = nzVal <= 0 ? 0 : nzVal >= 255 ? 255 : (nzVal + 0.5) | 0;
+            // Pack height into normalTexture.a so parallax relief + puddle crevice pooling share zero extra samplers
+            nd[idx + 3] = hVal <= 0 ? 0 : hVal >= 255 ? 255 : (hVal + 0.5) | 0;
+
+            const rByte = rVal <= 0 ? 0 : rVal >= 255 ? 255 : (rVal + 0.5) | 0;
             rd[idx] = rByte;
             rd[idx + 1] = rByte;
             rd[idx + 2] = rByte;
             rd[idx + 3] = 255;
 
-            const mByte = clampByte(this.metalnessBuffer[bufIdx] * 255);
+            const mByte = mVal <= 0 ? 0 : mVal >= 255 ? 255 : (mVal + 0.5) | 0;
             md[idx] = mByte;
             md[idx + 1] = mByte;
             md[idx + 2] = mByte;
             md[idx + 3] = 255;
 
-            ed[idx] = this.emissiveBuffer[idx];
-            ed[idx + 1] = this.emissiveBuffer[idx + 1];
-            ed[idx + 2] = this.emissiveBuffer[idx + 2];
+            ed[idx] = eb[idx];
+            ed[idx + 1] = eb[idx + 1];
+            ed[idx + 2] = eb[idx + 2];
             ed[idx + 3] = 255;
           }
         }

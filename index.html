@@ -11,6 +11,7 @@
   <link rel="icon" type="image/svg+xml" href="/icon.svg">
   <link rel="apple-touch-icon" href="/icon.svg">
   <link rel="manifest" href="/manifest.webmanifest">
+  <style id="critical-boot-css">html,body{margin:0;padding:0;width:100%;height:100%;overflow:hidden;background:#0d1118;color:#fff;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif}.hidden{display:none!important}#loading-screen{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;background:radial-gradient(circle at 50% 42%,#1d2633 0%,#0d1118 72%,#07090d 100%);z-index:200;opacity:1;transition:opacity 0.08s ease}#loading-screen.fade-out{opacity:0;pointer-events:none}.loading-content{display:flex;flex-direction:column;align-items:center;gap:22px;padding:24px;max-width:92dvw}.loading-logo-group{display:flex;flex-direction:column;align-items:center}.loading-logo{font-size:clamp(24px,7vw,44px);font-weight:700;letter-spacing:clamp(2px,.8vw,4px);color:#e6ebf2;text-shadow:0 4px #49525e,0 8px #181e26;text-align:center}.horizon-edition-badge{margin-top:6px;padding:3px 10px;font-size:10px;letter-spacing:2px;font-weight:700;color:#ffe69b;background:rgba(20,26,36,.85);border:1px solid rgba(255,214,110,.55);border-radius:3px}.loading-bar-border{width:min(340px,84dvw);height:18px;background:rgba(10,14,20,.92);border:2px solid #59677b;box-shadow:inset 1px 1px 0 #070a0f,0 4px 16px rgba(0,0,0,.5);padding:2px}#loading-bar-fill{width:0%;height:100%;background:linear-gradient(90deg,#38c958 0%,#6aff7b 100%);box-shadow:0 0 10px rgba(85,255,102,.45);transition:width .16s ease-out}#loading-status{font-size:11px;color:#b7c8dd;text-shadow:1px 1px #000;text-align:center;letter-spacing:.4px}</style>
   <link rel="stylesheet" href="/src/styles/main.css">
 </head>
 <body>
@@ -743,7 +744,7 @@
       <div class="coop-section-card">
         <div class="coop-section-title">Join Friend by Room Code</div>
         <div class="coop-field-row">
-          <input type="text" id="coop-room-code-input" class="coop-input coop-code-input" maxlength="6" placeholder="K7M9P2" />
+          <input type="text" id="coop-room-code-input" class="coop-input coop-code-input" maxlength="6" placeholder="K7M9P2" autocapitalize="characters" autocomplete="off" autocorrect="off" spellcheck="false" enterkeyhint="go" inputmode="text" />
           <button type="button" class="mc-btn mc-btn-primary" id="coop-join-btn">Join Room</button>
         </div>
       </div>

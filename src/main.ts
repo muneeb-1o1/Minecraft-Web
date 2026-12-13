@@ -41,19 +41,11 @@ function bootShell() {
     }
   };
 
-  // Start GameEngine immediately after initial loading screen paint
-  const loadEngine = () => {
-    void (engineModulePromise ?? import('./GameEngine')).then(({ Game }) => {
-      engineLoaded = true;
-      new Game(canvas, sounds, mainMenu, pendingLaunch);
-    });
-  };
-
-  if (typeof requestAnimationFrame === 'function') {
-    requestAnimationFrame(loadEngine);
-  } else {
-    setTimeout(loadEngine, 0);
-  }
+  // Start GameEngine immediately without waiting an extra animation frame
+  void (engineModulePromise ?? import('./GameEngine')).then(({ Game }) => {
+    engineLoaded = true;
+    new Game(canvas, sounds, mainMenu, pendingLaunch);
+  });
 }
 
 export function warmServiceWorkerAssetCache() {
