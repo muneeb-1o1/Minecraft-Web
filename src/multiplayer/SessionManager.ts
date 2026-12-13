@@ -196,7 +196,22 @@ export class SessionManager {
   public onStatusChanged?: (status: TransportStatus, detail?: string) => void;
   public onBecameHost?: () => void;
   public onWorldSnapshotApplied?: (snapshot: Extract<NetPacket, { t: 'world_snapshot' }>) => void;
-  public onVoicePacket?: (pkt: VoiceNetPacket) => void;
+  private _onVoicePacket?: (pkt: VoiceNetPacket) => void;
+  private queuedVoicePackets: VoiceNetPacket[] = [];
+
+  public get onVoicePacket(): ((pkt: VoiceNetPacket) => void) | undefined {
+    return this._onVoicePacket;
+  }
+
+  public set onVoicePacket(cb: ((pkt: VoiceNetPacket) => void) | undefined) {
+    this._onVoicePacket = cb;
+    if (cb && this.queuedVoicePackets.length > 0) {
+      const pending = this.queuedVoicePackets.splice(0);
+      for (const pkt of pending) {
+        cb(pkt);
+      }
+    }
+  }
 
   constructor(peerId?: string) {
     this.peerId = peerId || createPeerId();
@@ -654,6 +669,10 @@ export class SessionManager {
 
   private handleIncomingPacket(pkt: NetPacket) {
     this.rxBytesWindow += JSON.stringify(pkt).length;
+    const targetedTo = (pkt as { _to?: string })._to;
+    if (targetedTo && targetedTo !== this.peerId) {
+      return;
+    }
 
     switch (pkt.t) {
       case '_relay_init': {
@@ -778,9 +797,14 @@ export class SessionManager {
       case 'voice_offer':
       case 'voice_answer':
       case 'voice_ice':
-      case 'voice_state': {
+      case 'voice_state':
+      case 'voice_audio': {
         if (pkt.peerId !== this.peerId) {
-          this.onVoicePacket?.(pkt);
+          if (this._onVoicePacket) {
+            this._onVoicePacket(pkt);
+          } else if (this.queuedVoicePackets.length < 128) {
+            this.queuedVoicePackets.push(pkt);
+          }
         }
         return;
       }

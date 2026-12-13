@@ -27,16 +27,20 @@ interface RemoteVoiceSlot {
   stream: MediaStream | null;
   audioEl: HTMLAudioElement | null;
   sourceNode: MediaStreamAudioSourceNode | null;
-  pannerNode: PannerNode | null;
-  gainNode: GainNode | null;
   analyserNode: AnalyserNode | null;
   analyserBuf: Uint8Array<ArrayBuffer> | null;
+  relayGainNode: GainNode | null;
+  nextRelayPlayTime: number;
+  lastRelaySpeakingUntil: number;
+  remoteReportedSpeaking: boolean;
   micActive: boolean;
   deafened: boolean;
   speaking: boolean;
   muted: boolean;
   volume: number;
   connected: boolean;
+  createdAtMs: number;
+  retriedOffer: boolean;
   spatialAtten: number;
 }
 
@@ -46,6 +50,61 @@ interface DeferredPeerState {
   speaking: boolean;
   muted: boolean;
   volume: number;
+  nextRelayPlayTime: number;
+  lastRelaySpeakingUntil: number;
+}
+
+const RELAY_TARGET_SAMPLE_RATE = 8000;
+const RELAY_FRAME_SAMPLES = 1280; // 160ms @ 8 kHz (~1.7 KB base64 only when speaking)
+
+function encodeMuLawSample(sample: number): number {
+  const MULAW_MAX = 0x1fff;
+  const MULAW_BIAS = 33;
+  let pcm = Math.max(-32768, Math.min(32767, Math.round(sample * 32767)));
+  let sign = (pcm >> 8) & 0x80;
+  if (sign !== 0) pcm = -pcm;
+  if (pcm > MULAW_MAX) pcm = MULAW_MAX;
+  pcm += MULAW_BIAS;
+
+  let exponent = 7;
+  for (let mask = 0x4000; (pcm & mask) === 0 && exponent > 0; exponent--, mask >>= 1) {
+    // find highest set bit
+  }
+  const mantissa = (pcm >> (exponent + 3)) & 0x0f;
+  return (~(sign | (exponent << 4) | mantissa)) & 0xff;
+}
+
+function decodeMuLawSample(mulawByte: number): number {
+  const v = (~mulawByte) & 0xff;
+  const sign = v & 0x80;
+  const exponent = (v >> 4) & 0x07;
+  const mantissa = v & 0x0f;
+  let sample = ((mantissa << 3) + 0x84) << exponent;
+  sample -= 0x84;
+  return (sign !== 0 ? -sample : sample) / 32768;
+}
+
+function bytesToBase64(bytes: Uint8Array): string {
+  let bin = '';
+  for (let i = 0; i < bytes.length; i++) {
+    bin += String.fromCharCode(bytes[i]);
+  }
+  if (typeof btoa === 'function') return btoa(bin);
+  const gBuf = (globalThis as unknown as { Buffer?: { from(d: Uint8Array): { toString(enc: string): string } } }).Buffer;
+  return gBuf ? gBuf.from(bytes).toString('base64') : '';
+}
+
+function base64ToBytes(b64: string): Uint8Array {
+  if (typeof atob === 'function') {
+    const bin = atob(b64);
+    const out = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) {
+      out[i] = bin.charCodeAt(i);
+    }
+    return out;
+  }
+  const gBuf = (globalThis as unknown as { Buffer?: { from(s: string, enc: string): Uint8Array } }).Buffer;
+  return gBuf ? new Uint8Array(gBuf.from(b64, 'base64')) : new Uint8Array(0);
 }
 
 export class VoiceManager {
@@ -65,10 +124,18 @@ export class VoiceManager {
   private localAnalyser: AnalyserNode | null = null;
   private localAnalyserSource: MediaStreamAudioSourceNode | null = null;
   private localAnalyserBuf: Uint8Array<ArrayBuffer> | null = null;
+  private relayProcessor: ScriptProcessorNode | null = null;
+  private relaySourceNode: MediaStreamAudioSourceNode | null = null;
+  private relayMuteGain: GainNode | null = null;
+  private relaySampleQueue: number[] = [];
+  private relayResamplePos: number = 0;
+  private relaySeqCounter: number = 1;
   private lastSpokeAtMs: number = 0;
 
   private slots: Map<string, RemoteVoiceSlot> = new Map();
   private deferredStates: Map<string, DeferredPeerState> = new Map();
+  private audioRackEl: HTMLElement | null = null;
+  private unlockHandler: (() => void) | null = null;
   private monitorTimer: ReturnType<typeof setInterval> | null = null;
   private micAcquirePromise: Promise<boolean> | null = null;
   private lastBroadcastStateSig: string = '';
@@ -83,6 +150,8 @@ export class VoiceManager {
     this.localPeerId = session.peerId;
     this.getAudioContext = getAudioContext || null;
 
+    this.ensureAudioRack();
+    this.attachGestureUnlockListeners();
     this.monitorTimer = setInterval(() => this.sampleVoiceActivity(), 90);
     this.syncPeers(session.getSortedPeers(), session.peerId);
     this.broadcastLocalState(true);
@@ -106,6 +175,7 @@ export class VoiceManager {
   }
 
   public async toggleMic(): Promise<boolean> {
+    this.unlockPlayback();
     if (this.micActive) {
       this.disableMic();
       return false;
@@ -115,9 +185,25 @@ export class VoiceManager {
 
   public async enableMic(): Promise<boolean> {
     if (this.closed) return false;
-    if (this.micActive && this.localAudioTrack && this.localAudioTrack.readyState === 'live') {
+    this.unlockPlayback();
+
+    if (this.localAudioTrack && this.localAudioTrack.readyState === 'live' && this.localStream) {
+      this.localAudioTrack.enabled = true;
+      this.micActive = true;
+      this.micPermissionDenied = false;
+      this.micError = null;
+      this.attachLocalAnalyser(this.localStream);
+      for (const slot of this.slots.values()) {
+        const hasSender = slot.pc.getSenders?.().some((s) => s.track === this.localAudioTrack);
+        if (!hasSender) {
+          await this.attachLocalTrackToSlot(slot);
+        }
+      }
+      this.broadcastLocalState(true);
+      this.onStateChanged?.();
       return true;
     }
+
     if (this.micAcquirePromise) return this.micAcquirePromise;
 
     this.micAcquirePromise = (async () => {
@@ -187,6 +273,7 @@ export class VoiceManager {
     if (!this.micActive && !this.localSpeaking) return;
     this.micActive = false;
     this.localSpeaking = false;
+    this.relaySampleQueue = [];
     if (this.localAudioTrack) {
       this.localAudioTrack.enabled = false;
     }
@@ -195,6 +282,7 @@ export class VoiceManager {
   }
 
   public setDeafened(deafened: boolean) {
+    this.unlockPlayback();
     if (this.deafened === deafened) return;
     this.deafened = deafened;
     for (const slot of this.slots.values()) {
@@ -210,16 +298,12 @@ export class VoiceManager {
   }
 
   public setChannelMode(mode: VoiceChannelMode) {
+    this.unlockPlayback();
     if (this.channelMode === mode) return;
     this.channelMode = mode;
     for (const slot of this.slots.values()) {
       if (mode === 'squad') {
         slot.spatialAtten = 1.0;
-        if (slot.pannerNode && slot.sourceNode && slot.gainNode) {
-          this.rewireAudioGraph(slot);
-        }
-      } else {
-        this.rewireAudioGraph(slot);
       }
       this.applySlotOutputGain(slot);
     }
@@ -318,16 +402,22 @@ export class VoiceManager {
         const changed =
           slot.micActive !== pkt.micActive ||
           slot.deafened !== pkt.deafened ||
-          slot.speaking !== pkt.speaking;
+          slot.remoteReportedSpeaking !== pkt.speaking;
         slot.micActive = pkt.micActive;
         slot.deafened = pkt.deafened;
-        slot.speaking = pkt.speaking;
+        slot.remoteReportedSpeaking = pkt.speaking;
+        slot.speaking = !slot.muted && (pkt.speaking || Date.now() < slot.lastRelaySpeakingUntil);
         if (changed) {
           this.onStateChanged?.();
         }
       } else {
         this.onStateChanged?.();
       }
+      return;
+    }
+
+    if (pkt.t === 'voice_audio') {
+      this.handleRelayAudioPacket(pkt);
       return;
     }
 
@@ -346,33 +436,11 @@ export class VoiceManager {
 
   public updateSpatial(
     listenerPos: { x: number; y: number; z: number },
-    forward: { x: number; y: number; z: number },
+    _forward: { x: number; y: number; z: number },
     localDim: WorkerDimension,
     remotePoses: Map<string, { x: number; y: number; z: number; dim: WorkerDimension }>
   ) {
     if (this.closed || this.slots.size === 0) return;
-
-    const ctx = this.getAudioContext?.() ?? null;
-    if (ctx && this.channelMode === 'proximity') {
-      const listener = ctx.listener;
-      if (listener) {
-        const t = ctx.currentTime;
-        if (listener.positionX) {
-          listener.positionX.setValueAtTime(listenerPos.x, t);
-          listener.positionY.setValueAtTime(listenerPos.y + 1.6, t);
-          listener.positionZ.setValueAtTime(listenerPos.z, t);
-          listener.forwardX.setValueAtTime(forward.x, t);
-          listener.forwardY.setValueAtTime(forward.y, t);
-          listener.forwardZ.setValueAtTime(forward.z, t);
-          listener.upX.setValueAtTime(0, t);
-          listener.upY.setValueAtTime(1, t);
-          listener.upZ.setValueAtTime(0, t);
-        } else if (typeof (listener as any).setPosition === 'function') {
-          (listener as any).setPosition(listenerPos.x, listenerPos.y + 1.6, listenerPos.z);
-          (listener as any).setOrientation(forward.x, forward.y, forward.z, 0, 1, 0);
-        }
-      }
-    }
 
     for (const slot of this.slots.values()) {
       if (this.channelMode === 'squad') {
@@ -402,17 +470,6 @@ export class VoiceManager {
             ? 0.0
             : Math.max(0, 1.0 - (dist - 6) / 30);
       slot.spatialAtten = atten * atten;
-
-      if (slot.pannerNode && ctx) {
-        const t = ctx.currentTime;
-        if (slot.pannerNode.positionX) {
-          slot.pannerNode.positionX.setValueAtTime(pose.x, t);
-          slot.pannerNode.positionY.setValueAtTime(pose.y + 1.6, t);
-          slot.pannerNode.positionZ.setValueAtTime(pose.z, t);
-        } else if (typeof (slot.pannerNode as any).setPosition === 'function') {
-          (slot.pannerNode as any).setPosition(pose.x, pose.y + 1.6, pose.z);
-        }
-      }
       this.applySlotOutputGain(slot);
     }
   }
@@ -441,6 +498,8 @@ export class VoiceManager {
       this.monitorTimer = null;
     }
 
+    this.detachGestureUnlockListeners();
+
     for (const peerId of Array.from(this.slots.keys())) {
       this.removePeer(peerId);
     }
@@ -450,12 +509,19 @@ export class VoiceManager {
     try {
       this.localAnalyserSource?.disconnect();
       this.localAnalyser?.disconnect();
+      this.relaySourceNode?.disconnect();
+      this.relayProcessor?.disconnect();
+      this.relayMuteGain?.disconnect();
     } catch {
       // ignore disconnect errors
     }
     this.localAnalyserSource = null;
     this.localAnalyser = null;
     this.localAnalyserBuf = null;
+    this.relaySourceNode = null;
+    this.relayProcessor = null;
+    this.relayMuteGain = null;
+    this.relaySampleQueue = [];
 
     if (this.localStream) {
       for (const track of this.localStream.getTracks()) {
@@ -467,6 +533,15 @@ export class VoiceManager {
       }
       this.localStream = null;
     }
+    if (this.audioRackEl?.parentNode) {
+      try {
+        this.audioRackEl.parentNode.removeChild(this.audioRackEl);
+      } catch {
+        // ignore
+      }
+    }
+    this.audioRackEl = null;
+
     this.localAudioTrack = null;
     this.micActive = false;
     this.deafened = false;
@@ -474,6 +549,67 @@ export class VoiceManager {
     this.micError = null;
     this.session = null;
     this.lastBroadcastStateSig = '';
+  }
+
+  private ensureAudioRack() {
+    if (typeof document === 'undefined' || !document.body) return;
+    if (this.audioRackEl && this.audioRackEl.isConnected) return;
+    let rack = document.getElementById('voice-audio-rack');
+    if (!rack) {
+      rack = document.createElement('div');
+      rack.id = 'voice-audio-rack';
+      rack.style.position = 'fixed';
+      rack.style.left = '0';
+      rack.style.bottom = '0';
+      rack.style.width = '1px';
+      rack.style.height = '1px';
+      rack.style.opacity = '0.001';
+      rack.style.pointerEvents = 'none';
+      rack.style.overflow = 'hidden';
+      document.body.appendChild(rack);
+    }
+    this.audioRackEl = rack;
+  }
+
+  private attachGestureUnlockListeners() {
+    if (typeof window === 'undefined' || this.unlockHandler) return;
+    this.unlockHandler = () => this.unlockPlayback();
+    window.addEventListener('pointerdown', this.unlockHandler, { passive: true });
+    window.addEventListener('touchstart', this.unlockHandler, { passive: true });
+    window.addEventListener('click', this.unlockHandler, { passive: true });
+    window.addEventListener('keydown', this.unlockHandler, { passive: true });
+  }
+
+  private detachGestureUnlockListeners() {
+    if (typeof window === 'undefined' || !this.unlockHandler) return;
+    window.removeEventListener('pointerdown', this.unlockHandler);
+    window.removeEventListener('touchstart', this.unlockHandler);
+    window.removeEventListener('click', this.unlockHandler);
+    window.removeEventListener('keydown', this.unlockHandler);
+    this.unlockHandler = null;
+  }
+
+  public unlockPlayback() {
+    if (this.closed) return;
+    try {
+      const ctx = this.getAudioContext?.() ?? null;
+      if (ctx && ctx.state === 'suspended') {
+        void ctx.resume?.().catch(() => {});
+      }
+      if (ctx && ctx.state === 'running' && this.localStream && !this.localAnalyser) {
+        this.attachLocalAnalyser(this.localStream);
+      }
+    } catch {
+      // ignore unlock errors
+    }
+    for (const slot of this.slots.values()) {
+      if (slot.audioEl) {
+        this.applySlotOutputGain(slot);
+        if (slot.audioEl.paused) {
+          void slot.audioEl.play?.().catch(() => {});
+        }
+      }
+    }
   }
 
   private getOrCreateDeferred(peerId: string): DeferredPeerState {
@@ -484,7 +620,9 @@ export class VoiceManager {
         deafened: false,
         speaking: false,
         muted: false,
-        volume: 1.0
+        volume: 1.0,
+        nextRelayPlayTime: 0,
+        lastRelaySpeakingUntil: 0
       };
       this.deferredStates.set(peerId, entry);
     }
@@ -513,16 +651,20 @@ export class VoiceManager {
       stream: null,
       audioEl: null,
       sourceNode: null,
-      pannerNode: null,
-      gainNode: null,
       analyserNode: null,
       analyserBuf: null,
+      relayGainNode: null,
+      nextRelayPlayTime: deferred.nextRelayPlayTime,
+      lastRelaySpeakingUntil: deferred.lastRelaySpeakingUntil,
+      remoteReportedSpeaking: deferred.speaking,
       micActive: deferred.micActive,
       deafened: deferred.deafened,
       speaking: deferred.speaking,
       muted: deferred.muted,
       volume: deferred.volume,
       connected: false,
+      createdAtMs: Date.now(),
+      retriedOffer: false,
       spatialAtten: 1.0
     };
     this.slots.set(remotePeerId, slot);
@@ -544,28 +686,8 @@ export class VoiceManager {
       });
     };
 
-    pc.onnegotiationneeded = async () => {
-      if (this.closed || !this.session?.isActive) return;
-      try {
-        slot.makingOffer = true;
-        await pc.setLocalDescription();
-        if (pc.localDescription?.sdp && pc.localDescription.type) {
-          this.session.sendVoicePacket({
-            v: 1,
-            t: 'voice_offer',
-            peerId: this.localPeerId,
-            sdp: {
-              type: pc.localDescription.type,
-              sdp: pc.localDescription.sdp
-            },
-            _to: remotePeerId
-          });
-        }
-      } catch {
-        // ignore negotiation abort during close/teardown
-      } finally {
-        slot.makingOffer = false;
-      }
+    pc.onnegotiationneeded = () => {
+      void this.triggerNegotiation(slot);
     };
 
     pc.onconnectionstatechange = () => {
@@ -578,10 +700,16 @@ export class VoiceManager {
 
     pc.ontrack = (ev) => {
       const stream = ev.streams?.[0] || new MediaStream([ev.track]);
+      ev.track.onunmute = () => {
+        if (slot.audioEl) {
+          this.applySlotOutputGain(slot);
+          void slot.audioEl.play?.().catch(() => {});
+        }
+      };
       this.attachRemoteStream(slot, stream);
     };
 
-    // Prepare bidirectional transceiver so mic-less listeners still receive peer audio immediately
+    // Prepare audio transceiver symmetrically so mic-less listeners always receive peer audio immediately
     if (this.localAudioTrack && this.micActive && this.localStream) {
       slot.audioSender = pc.addTrack(this.localAudioTrack, this.localStream);
     } else if (!polite && typeof pc.addTransceiver === 'function') {
@@ -596,15 +724,51 @@ export class VoiceManager {
     return slot;
   }
 
+  private async triggerNegotiation(slot: RemoteVoiceSlot) {
+    if (this.closed || !this.session?.isActive || slot.makingOffer) return;
+    if (slot.pc.signalingState !== 'stable') return;
+    try {
+      slot.makingOffer = true;
+      const offer = await slot.pc.createOffer();
+      if (slot.pc.signalingState !== 'stable') return;
+      await slot.pc.setLocalDescription(offer);
+      const localSdp = slot.pc.localDescription || offer;
+      if (localSdp?.sdp && localSdp.type) {
+        this.session.sendVoicePacket({
+          v: 1,
+          t: 'voice_offer',
+          peerId: this.localPeerId,
+          sdp: {
+            type: localSdp.type,
+            sdp: localSdp.sdp
+          },
+          _to: slot.peerId
+        });
+      }
+    } catch {
+      // ignore negotiation abort during close/teardown
+    } finally {
+      slot.makingOffer = false;
+    }
+  }
+
   private async attachLocalTrackToSlot(slot: RemoteVoiceSlot) {
     if (!this.localAudioTrack || !this.localStream) return;
     try {
       const transceivers = slot.pc.getTransceivers?.() ?? [];
       const audioTx = transceivers.find((t) => t.sender === slot.audioSender || t.receiver?.track?.kind === 'audio');
       if (audioTx) {
+        const prevDir = audioTx.direction;
         await audioTx.sender.replaceTrack(this.localAudioTrack);
         audioTx.direction = 'sendrecv';
         slot.audioSender = audioTx.sender;
+        if (prevDir !== 'sendrecv' && slot.pc.signalingState === 'stable') {
+          setTimeout(() => {
+            if (!this.closed && slot.pc.signalingState === 'stable' && !slot.makingOffer) {
+              void this.triggerNegotiation(slot);
+            }
+          }, 50);
+        }
       } else if (slot.audioSender) {
         await slot.audioSender.replaceTrack(this.localAudioTrack);
       } else {
@@ -644,15 +808,17 @@ export class VoiceManager {
             await this.attachLocalTrackToSlot(slot);
           }
         }
-        await pc.setLocalDescription();
-        if (pc.localDescription?.sdp && this.session?.isActive) {
+        const answer = await pc.createAnswer();
+        await pc.setLocalDescription(answer);
+        const localSdp = pc.localDescription || answer;
+        if (localSdp?.sdp && this.session?.isActive) {
           this.session.sendVoicePacket({
             v: 1,
             t: 'voice_answer',
             peerId: this.localPeerId,
             sdp: {
               type: 'answer',
-              sdp: pc.localDescription.sdp
+              sdp: localSdp.sdp
             },
             _to: slot.peerId
           });
@@ -673,9 +839,7 @@ export class VoiceManager {
       }
       await slot.pc.addIceCandidate(candidate);
     } catch {
-      if (!slot.ignoreOffer) {
-        // ignore late candidate
-      }
+      // ignore late/unmatched candidate
     }
   }
 
@@ -685,6 +849,10 @@ export class VoiceManager {
     try {
       this.localAnalyserSource?.disconnect();
       this.localAnalyser?.disconnect();
+      this.relaySourceNode?.disconnect();
+      this.relayProcessor?.disconnect();
+      this.relayMuteGain?.disconnect();
+
       const src = ctx.createMediaStreamSource(stream);
       const analyser = ctx.createAnalyser();
       analyser.fftSize = 256;
@@ -692,110 +860,229 @@ export class VoiceManager {
       this.localAnalyserSource = src;
       this.localAnalyser = analyser;
       this.localAnalyserBuf = new Uint8Array(new ArrayBuffer(analyser.frequencyBinCount));
+
+      // Standby low-bandwidth G.711 mu-law relay capture (only encodes when P2P WebRTC isn't connected & user is speaking)
+      if (typeof ctx.createScriptProcessor === 'function' && typeof ctx.createGain === 'function') {
+        const proc = ctx.createScriptProcessor(2048, 1, 1);
+        const zeroGain = ctx.createGain();
+        zeroGain.gain.value = 0;
+        const relaySrc = ctx.createMediaStreamSource(stream);
+        relaySrc.connect(proc);
+        proc.connect(zeroGain);
+        zeroGain.connect(ctx.destination);
+        proc.onaudioprocess = (ev) => this.handleMicRelayAudioProcess(ev, ctx.sampleRate || 48000);
+        this.relaySourceNode = relaySrc;
+        this.relayProcessor = proc;
+        this.relayMuteGain = zeroGain;
+      }
     } catch {
-      // ignore if AudioContext suspended
+      // ignore if AudioContext unavailable/suspended
+    }
+  }
+
+  private getRelayFallbackTargets(): string[] {
+    if (!this.session?.isActive) return [];
+    const now = Date.now();
+    const targets: string[] = [];
+    for (const slot of this.slots.values()) {
+      if (slot.connected) continue;
+      const state = slot.pc?.connectionState;
+      const p2pFailed = state === 'failed' || state === 'disconnected';
+      if (p2pFailed || now - slot.createdAtMs > 2400) {
+        targets.push(slot.peerId);
+      }
+    }
+    return targets;
+  }
+
+  private handleMicRelayAudioProcess(ev: AudioProcessingEvent, inputRate: number) {
+    if (this.closed || !this.micActive || !this.session?.isActive) return;
+    const targets = this.getRelayFallbackTargets();
+    if (targets.length === 0) {
+      this.relaySampleQueue = [];
+      return;
+    }
+
+    const input = ev.inputBuffer.getChannelData(0);
+    if (!input || input.length === 0) return;
+
+    // Quick RMS gate with 420ms hangover so we don't stream silence over relay
+    let sumSq = 0;
+    for (let i = 0; i < input.length; i += 4) {
+      const s = input[i];
+      sumSq += s * s;
+    }
+    const rms = Math.sqrt(sumSq / Math.max(1, Math.ceil(input.length / 4)));
+    const now = Date.now();
+    if (rms > 0.015) {
+      this.lastSpokeAtMs = now;
+    }
+    if (now - this.lastSpokeAtMs > 420 && this.relaySampleQueue.length === 0) {
+      return;
+    }
+
+    const ratio = inputRate / RELAY_TARGET_SAMPLE_RATE;
+    let pos = this.relayResamplePos;
+    while (pos < input.length) {
+      const idx = Math.floor(pos);
+      const frac = pos - idx;
+      const s0 = input[idx];
+      const s1 = idx + 1 < input.length ? input[idx + 1] : s0;
+      const sample = s0 + (s1 - s0) * frac;
+      this.relaySampleQueue.push(encodeMuLawSample(sample));
+      pos += ratio;
+    }
+    this.relayResamplePos = pos - input.length;
+
+    while (this.relaySampleQueue.length >= RELAY_FRAME_SAMPLES) {
+      const chunk = new Uint8Array(this.relaySampleQueue.splice(0, RELAY_FRAME_SAMPLES));
+      const b64 = bytesToBase64(chunk);
+      const seq = this.relaySeqCounter++;
+      for (const targetId of targets) {
+        this.session.sendVoicePacket({
+          v: 1,
+          t: 'voice_audio',
+          peerId: this.localPeerId,
+          sr: RELAY_TARGET_SAMPLE_RATE,
+          seq,
+          ulaw: b64,
+          _to: targetId
+        });
+      }
+    }
+  }
+
+  private handleRelayAudioPacket(pkt: Extract<VoiceNetPacket, { t: 'voice_audio' }>) {
+    if (this.deafened) return;
+    const def = this.getOrCreateDeferred(pkt.peerId);
+    const slot = this.slots.get(pkt.peerId);
+    if (slot?.connected || slot?.muted || def.muted) return;
+
+    const nowMs = Date.now();
+    def.lastRelaySpeakingUntil = nowMs + 360;
+    if (slot) {
+      slot.micActive = true;
+      slot.lastRelaySpeakingUntil = def.lastRelaySpeakingUntil;
+      if (!slot.speaking) {
+        slot.speaking = true;
+        this.onStateChanged?.();
+      }
+    }
+
+    const ctx = this.getAudioContext?.() ?? null;
+    if (!ctx || typeof ctx.createBuffer !== 'function' || typeof ctx.createBufferSource !== 'function') {
+      return;
+    }
+    if (ctx.state === 'suspended') {
+      void ctx.resume?.().catch(() => {});
+    }
+
+    try {
+      const raw = base64ToBytes(pkt.ulaw);
+      if (raw.length === 0) return;
+      const buf = ctx.createBuffer(1, raw.length, pkt.sr);
+      const ch = buf.getChannelData(0);
+      for (let i = 0; i < raw.length; i++) {
+        ch[i] = decodeMuLawSample(raw[i]);
+      }
+
+      const effectiveGain = this.computeEffectiveGain(slot);
+      if (effectiveGain <= 0.001) return;
+
+      let gainNode = slot?.relayGainNode ?? null;
+      if (!gainNode && typeof ctx.createGain === 'function') {
+        gainNode = ctx.createGain();
+        gainNode.connect(ctx.destination);
+        if (slot) slot.relayGainNode = gainNode;
+      }
+      if (gainNode) {
+        gainNode.gain.setValueAtTime(effectiveGain, ctx.currentTime);
+      }
+
+      const src = ctx.createBufferSource();
+      src.buffer = buf;
+      src.connect(gainNode || ctx.destination);
+
+      const minStart = ctx.currentTime + 0.04;
+      const prevNext = slot ? slot.nextRelayPlayTime : def.nextRelayPlayTime;
+      const startAt = prevNext > ctx.currentTime && prevNext < ctx.currentTime + 0.45 ? prevNext : minStart;
+      src.start(startAt);
+      const nextTime = startAt + buf.duration;
+      def.nextRelayPlayTime = nextTime;
+      if (slot) slot.nextRelayPlayTime = nextTime;
+    } catch {
+      // ignore malformed audio frame
     }
   }
 
   private attachRemoteStream(slot: RemoteVoiceSlot, stream: MediaStream) {
     this.teardownSlotAudio(slot);
     slot.stream = stream;
+    this.ensureAudioRack();
 
-    // Chromium requires attaching remote WebRTC MediaStream to an <audio> element to keep pulling decoded frames
+    // Play remote WebRTC audio directly via DOM <audio> so Safari iOS, Android Chrome & Desktop AEC always work
     if (typeof document !== 'undefined') {
       try {
         const audioEl = document.createElement('audio');
         audioEl.autoplay = true;
         (audioEl as HTMLAudioElement & { playsInline?: boolean }).playsInline = true;
         audioEl.srcObject = stream;
+        if (this.audioRackEl) {
+          this.audioRackEl.appendChild(audioEl);
+        }
         slot.audioEl = audioEl;
       } catch {
         slot.audioEl = null;
       }
     }
 
+    stream.onaddtrack = () => {
+      if (slot.audioEl) {
+        this.applySlotOutputGain(slot);
+        void slot.audioEl.play?.().catch(() => {});
+      }
+    };
+
+    // Optional read-only analyser for visual speaking badge (never connected to ctx.destination)
     const ctx = this.getAudioContext?.() ?? null;
-    if (ctx && typeof ctx.createMediaStreamSource === 'function') {
+    if (ctx && typeof ctx.createMediaStreamSource === 'function' && typeof ctx.createAnalyser === 'function') {
       try {
-        if (slot.audioEl) {
-          slot.audioEl.muted = true; // Web Audio graph handles gain & 3D spatial output
-        }
         const src = ctx.createMediaStreamSource(stream);
-        const gain = ctx.createGain();
-        const panner = typeof ctx.createPanner === 'function' ? ctx.createPanner() : null;
-        if (panner) {
-          panner.panningModel = 'HRTF';
-          panner.distanceModel = 'linear';
-          panner.refDistance = 4;
-          panner.maxDistance = 36;
-          panner.rolloffFactor = 1;
-        }
-        const analyser = typeof ctx.createAnalyser === 'function' ? ctx.createAnalyser() : null;
-        if (analyser) {
-          analyser.fftSize = 256;
-          slot.analyserBuf = new Uint8Array(new ArrayBuffer(analyser.frequencyBinCount));
-        }
-
+        const analyser = ctx.createAnalyser();
+        analyser.fftSize = 256;
+        src.connect(analyser);
         slot.sourceNode = src;
-        slot.gainNode = gain;
-        slot.pannerNode = panner;
         slot.analyserNode = analyser;
-
-        this.rewireAudioGraph(slot);
+        slot.analyserBuf = new Uint8Array(new ArrayBuffer(analyser.frequencyBinCount));
       } catch {
-        // Fallback cleanly to plain HTMLAudioElement playback
-        if (slot.audioEl) {
-          slot.audioEl.muted = false;
-        }
+        // Ignore on platforms restricting WebAudio MediaStreamSource
       }
     }
 
+    this.applySlotOutputGain(slot);
     if (slot.audioEl) {
       void slot.audioEl.play?.().catch(() => {});
     }
-    this.applySlotOutputGain(slot);
   }
 
-  private rewireAudioGraph(slot: RemoteVoiceSlot) {
-    const ctx = this.getAudioContext?.() ?? null;
-    if (!ctx || !slot.sourceNode || !slot.gainNode) return;
-    try {
-      slot.sourceNode.disconnect();
-      slot.analyserNode?.disconnect();
-      slot.pannerNode?.disconnect();
-      slot.gainNode.disconnect();
-
-      let tail: AudioNode = slot.sourceNode;
-      if (slot.analyserNode) {
-        tail.connect(slot.analyserNode);
-        tail = slot.analyserNode;
-      }
-      if (this.channelMode === 'proximity' && slot.pannerNode) {
-        tail.connect(slot.pannerNode);
-        tail = slot.pannerNode;
-      }
-      tail.connect(slot.gainNode);
-      slot.gainNode.connect(ctx.destination);
-    } catch {
-      // ignore graph rewire issues on teardown
-    }
+  private computeEffectiveGain(slot?: RemoteVoiceSlot): number {
+    if (this.deafened) return 0;
+    if (!slot) return 1.0;
+    if (slot.muted) return 0;
+    return Math.max(0, Math.min(2, slot.volume * (this.channelMode === 'proximity' ? slot.spatialAtten : 1.0)));
   }
 
   private applySlotOutputGain(slot: RemoteVoiceSlot) {
-    const effective =
-      this.deafened || slot.muted
-        ? 0
-        : Math.max(0, Math.min(2, slot.volume * (this.channelMode === 'proximity' ? slot.spatialAtten : 1.0)));
-
-    if (slot.gainNode) {
+    const effective = this.computeEffectiveGain(slot);
+    if (slot.relayGainNode) {
       const ctx = this.getAudioContext?.() ?? null;
       if (ctx) {
-        slot.gainNode.gain.setValueAtTime(effective, ctx.currentTime);
+        slot.relayGainNode.gain.setValueAtTime(effective, ctx.currentTime);
       } else {
-        slot.gainNode.gain.value = effective;
+        slot.relayGainNode.gain.value = effective;
       }
     }
-    if (slot.audioEl && !slot.sourceNode) {
+    if (slot.audioEl) {
       slot.audioEl.muted = effective <= 0.001;
       slot.audioEl.volume = Math.max(0, Math.min(1, effective));
     }
@@ -805,20 +1092,19 @@ export class VoiceManager {
     try {
       slot.sourceNode?.disconnect();
       slot.analyserNode?.disconnect();
-      slot.pannerNode?.disconnect();
-      slot.gainNode?.disconnect();
+      slot.relayGainNode?.disconnect();
     } catch {
       // ignore
     }
     slot.sourceNode = null;
     slot.analyserNode = null;
-    slot.pannerNode = null;
-    slot.gainNode = null;
+    slot.relayGainNode = null;
     slot.analyserBuf = null;
     if (slot.audioEl) {
       try {
         slot.audioEl.pause?.();
         slot.audioEl.srcObject = null;
+        slot.audioEl.parentNode?.removeChild(slot.audioEl);
       } catch {
         // ignore
       }
@@ -844,10 +1130,10 @@ export class VoiceManager {
 
     if (this.micActive && this.localAnalyser && this.localAnalyserBuf) {
       const rms = this.computeRmsFromTimeDomain(this.localAnalyser, this.localAnalyserBuf);
-      if (rms > 0.024) {
+      if (rms > 0.022) {
         this.lastSpokeAtMs = now;
       }
-      const nextSpeaking = rms > 0.024 || now - this.lastSpokeAtMs < 240;
+      const nextSpeaking = rms > 0.022 || now - this.lastSpokeAtMs < 260;
       if (nextSpeaking !== this.localSpeaking) {
         this.localSpeaking = nextSpeaking;
         changed = true;
@@ -858,13 +1144,32 @@ export class VoiceManager {
     }
 
     for (const slot of this.slots.values()) {
+      // If a polite/impolite connection stalled without negotiating within 2s, proactively nudge an offer once
+      if (!slot.connected && !slot.retriedOffer && now - slot.createdAtMs > 2000 && slot.pc?.signalingState === 'stable') {
+        slot.retriedOffer = true;
+        if (!slot.pc.localDescription && !slot.pc.remoteDescription && typeof slot.pc.addTransceiver === 'function') {
+          try {
+            if (slot.pc.getTransceivers?.().length === 0) {
+              const tx = slot.pc.addTransceiver('audio', { direction: 'recvonly' });
+              slot.audioSender = tx.sender;
+            }
+          } catch {
+            // ignore
+          }
+        }
+        void this.triggerNegotiation(slot);
+      }
+
+      let rmsSpeaking = false;
       if (slot.analyserNode && slot.analyserBuf) {
         const rms = this.computeRmsFromTimeDomain(slot.analyserNode, slot.analyserBuf);
-        const active = !slot.muted && slot.micActive && rms > 0.018;
-        if (active !== slot.speaking) {
-          slot.speaking = active;
-          changed = true;
-        }
+        rmsSpeaking = rms > 0.018;
+      }
+      const relaySpeaking = now < slot.lastRelaySpeakingUntil;
+      const nextSpeaking = !slot.muted && (slot.remoteReportedSpeaking || rmsSpeaking || relaySpeaking);
+      if (nextSpeaking !== slot.speaking) {
+        slot.speaking = nextSpeaking;
+        changed = true;
       }
     }
 
