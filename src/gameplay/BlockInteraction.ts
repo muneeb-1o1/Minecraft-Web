@@ -51,6 +51,7 @@ export class BlockInteraction {
   public particleEmitter?: ParticleEmitterSystem;
   public enchantingManager: EnchantingManager;
   public redstoneManager?: RedstoneManager;
+  public externalRedstoneTick: boolean = false;
   public advancements?: AdvancementManager;
   public chestManager?: ChestManager;
   public brewingManager?: BrewingManager;
@@ -1490,7 +1491,9 @@ export class BlockInteraction {
     }
 
     // 7. Update redstone automation & TNT physics
-    this.redstoneManager?.update(dt);
+    if (!this.externalRedstoneTick) {
+      this.redstoneManager?.update(dt);
+    }
   }
 
   // Check if an obsidian portal frame exists around clicked block and fill interior with portal blocks

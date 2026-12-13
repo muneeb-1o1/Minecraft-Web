@@ -2,6 +2,8 @@ import * as THREE from 'three';
 import { World } from '../world/World';
 import { SoundManager } from '../audio/SoundManager';
 import { Block, BLOCK_DEFS, ItemId } from '../world/BlockTypes';
+import { TerrainGenerator } from '../world/TerrainGenerator';
+import { findBlockPath, PathfindBudget, PathWaypoint } from './MobPathfinder';
 
 export enum MobType {
   COW = 'cow',
@@ -868,10 +870,27 @@ export class Mob {
   public id: number;
   public type: MobType;
   public position: THREE.Vector3;
+  public prevPosition: THREE.Vector3;
   public velocity: THREE.Vector3;
   public rotationY: number = 0;
+  public prevRotationY: number = 0;
   public health: number;
   public maxHealth: number;
+  public daylightBurnTimer: number = 0;
+  private dragonOrbitTime: number = 0;
+  private navPath: PathWaypoint[] = [];
+  private navIndex: number = 0;
+  private navRepathTimer: number = 0;
+  private navLastGoalX: number = NaN;
+  private navLastGoalY: number = NaN;
+  private navLastGoalZ: number = NaN;
+  private navStuckTimer: number = 0;
+  private navLastCheckX: number = 0;
+  private navLastCheckZ: number = 0;
+
+  private static dampFactor(base60Hz: number, dt: number): number {
+    return Math.pow(base60Hz, Math.max(0, dt) * 60);
+  }
 
   public width: number;
   public height: number;
@@ -968,6 +987,9 @@ export class Mob {
     this.id = id;
     this.type = type;
     this.position = pos.clone();
+    this.prevPosition = pos.clone();
+    this.navLastCheckX = pos.x;
+    this.navLastCheckZ = pos.z;
     this.velocity = new THREE.Vector3();
     this.scene = scene;
     this.sounds = sounds;
@@ -2905,6 +2927,144 @@ export class Mob {
 
   // --- UPDATE & AI LOOP ---
 
+  private clearNavPath(): void {
+    if (this.navPath.length === 0 && Number.isNaN(this.navLastGoalX)) return;
+    this.navPath = [];
+    this.navIndex = 0;
+    this.navRepathTimer = 0;
+    this.navLastGoalX = NaN;
+    this.navLastGoalY = NaN;
+    this.navLastGoalZ = NaN;
+    this.navStuckTimer = 0;
+  }
+
+  private getPathfindHeightBlocks(): number {
+    if (
+      this.type === MobType.SPIDER ||
+      this.type === MobType.WOLF ||
+      this.type === MobType.RABBIT ||
+      this.type === MobType.CHICKEN ||
+      this.isBaby
+    ) {
+      return 1;
+    }
+    if (this.type === MobType.IRON_GOLEM || this.type === MobType.ENDERMAN) {
+      return 3;
+    }
+    return 2;
+  }
+
+  private steerTowardTarget(
+    targetPos: THREE.Vector3,
+    speed: number,
+    dt: number,
+    pathBudget?: PathfindBudget
+  ): void {
+    const directDx = targetPos.x - this.position.x;
+    const directDz = targetPos.z - this.position.z;
+    const horizDist = Math.hypot(directDx, directDz);
+    const vertDist = Math.abs(targetPos.y - this.position.y);
+
+    if (this.navRepathTimer > 0) {
+      this.navRepathTimer -= dt;
+    }
+
+    if (!this.cachedWorld || (horizDist < 2.4 && vertDist <= 1.2)) {
+      this.clearNavPath();
+      if (horizDist > 0.001) {
+        const angle = Math.atan2(directDx, directDz);
+        this.rotationY = angle + Math.PI;
+        this.wanderDir.set(directDx / horizDist, 0, directDz / horizDist);
+        this.isMoving = true;
+        this.velocity.x = this.wanderDir.x * speed;
+        this.velocity.z = this.wanderDir.z * speed;
+      }
+      return;
+    }
+
+    while (this.navIndex < this.navPath.length) {
+      const wp = this.navPath[this.navIndex];
+      const wpDx = wp.x - this.position.x;
+      const wpDz = wp.z - this.position.z;
+      if (Math.hypot(wpDx, wpDz) <= 0.55 && Math.abs(wp.y - this.position.y) <= 1.3) {
+        this.navIndex++;
+      } else {
+        break;
+      }
+    }
+
+    const movedDist = Math.hypot(this.position.x - this.navLastCheckX, this.position.z - this.navLastCheckZ);
+    if (movedDist < 0.15) {
+      this.navStuckTimer += dt;
+    } else {
+      this.navStuckTimer = 0;
+      this.navLastCheckX = this.position.x;
+      this.navLastCheckZ = this.position.z;
+    }
+
+    const goalMoved =
+      Number.isNaN(this.navLastGoalX) ||
+      Math.hypot(targetPos.x - this.navLastGoalX, targetPos.z - this.navLastGoalZ) > 1.5 ||
+      Math.abs(targetPos.y - this.navLastGoalY) > 1.2;
+
+    const needRepath =
+      this.navIndex >= this.navPath.length ||
+      this.navRepathTimer <= 0 ||
+      goalMoved ||
+      this.navStuckTimer > 0.6;
+
+    if (needRepath) {
+      this.navStuckTimer = 0;
+      this.navLastCheckX = this.position.x;
+      this.navLastCheckZ = this.position.z;
+      const res = findBlockPath(this.cachedWorld, this.position, targetPos, {
+        entityHeightBlocks: this.getPathfindHeightBlocks(),
+        avoidWater: this.type === MobType.ENDERMAN,
+        maxRange: 22,
+        maxNodes: 96,
+        budget: pathBudget
+      });
+      if (!res.exhaustedBudget || res.path.length > 0) {
+        this.navPath = res.path;
+        this.navIndex = 0;
+        this.navLastGoalX = targetPos.x;
+        this.navLastGoalY = targetPos.y;
+        this.navLastGoalZ = targetPos.z;
+      }
+      this.navRepathTimer = 0.5 + Math.random() * 0.25;
+    }
+
+    const aimTarget = this.navIndex < this.navPath.length ? this.navPath[this.navIndex] : targetPos;
+    const dx = aimTarget.x - this.position.x;
+    const dz = aimTarget.z - this.position.z;
+    const d = Math.hypot(dx, dz);
+    if (d > 0.001) {
+      const angle = Math.atan2(dx, dz);
+      this.rotationY = angle + Math.PI;
+      this.wanderDir.set(dx / d, 0, dz / d);
+      this.isMoving = true;
+      this.velocity.x = this.wanderDir.x * speed;
+      this.velocity.z = this.wanderDir.z * speed;
+    }
+  }
+
+  public syncVisuals(alpha: number, visualDt: number): void {
+    if (!this.isAlive) return;
+    const a = THREE.MathUtils.clamp(alpha, 0, 1);
+    if (this.prevPosition.distanceToSquared(this.position) > 16) {
+      this.group.position.copy(this.position);
+    } else {
+      this.group.position.lerpVectors(this.prevPosition, this.position, a);
+    }
+
+    let rotDiff = this.rotationY - this.prevRotationY;
+    while (rotDiff > Math.PI) rotDiff -= Math.PI * 2;
+    while (rotDiff < -Math.PI) rotDiff += Math.PI * 2;
+    this.group.rotation.y = this.prevRotationY + rotDiff * a;
+
+    this.updateAnimations(visualDt);
+  }
+
   public update(
     dt: number,
     world: World,
@@ -2912,9 +3072,13 @@ export class Mob {
     onPlayerDamage: (amt: number) => void,
     onExplosion: (pos: THREE.Vector3, radius: number) => void,
     allMobs?: Mob[],
-    playerHeldItemId: number = 0
+    playerHeldItemId: number = 0,
+    pathBudget?: PathfindBudget,
+    runAnimations: boolean = true
   ) {
     if (!this.isAlive) return;
+    this.prevPosition.copy(this.position);
+    this.prevRotationY = this.rotationY;
     this.cachedWorld = world;
     if (this.teleportCooldown > 0) this.teleportCooldown = Math.max(0, this.teleportCooldown - dt);
     if (this.pounceCooldown > 0) this.pounceCooldown = Math.max(0, this.pounceCooldown - dt);
@@ -2992,11 +3156,11 @@ export class Mob {
     this.creeperFuseFlashing = false;
 
     if (this.type === MobType.IRON_GOLEM) {
-      this.updateIronGolemAI(dt, allMobs);
+      this.updateIronGolemAI(dt, allMobs, pathBudget);
     } else if (this.isHostile) {
-      this.updateHostileAI(dt, distToPlayer, playerPos, onPlayerDamage, onExplosion);
+      this.updateHostileAI(dt, distToPlayer, playerPos, onPlayerDamage, onExplosion, pathBudget);
     } else {
-      this.updatePassiveAI(dt, distToPlayer, playerPos, allMobs, playerHeldItemId);
+      this.updatePassiveAI(dt, distToPlayer, playerPos, allMobs, playerHeldItemId, pathBudget);
     }
 
     this.syncFlashMaterials();
@@ -3005,7 +3169,9 @@ export class Mob {
     this.updatePhysics(dt, world);
 
     // 5. Walking and limb animation
-    this.updateAnimations(dt);
+    if (runAnimations) {
+      this.updateAnimations(dt);
+    }
 
     // 6. Update mesh position and rotation
     this.group.position.copy(this.position);
@@ -3019,11 +3185,11 @@ export class Mob {
       const relativeAngle = THREE.MathUtils.euclideanModulo(targetAngle - this.rotationY + Math.PI, Math.PI * 2) - Math.PI;
       this.headGroup.rotation.y = THREE.MathUtils.clamp(relativeAngle, -Math.PI / 3, Math.PI / 3);
     } else {
-      this.headGroup.rotation.y *= 0.9;
+      this.headGroup.rotation.y *= Mob.dampFactor(0.9, dt);
     }
   }
 
-  private updateIronGolemAI(dt: number, allMobs?: Mob[]) {
+  private updateIronGolemAI(dt: number, allMobs?: Mob[], pathBudget?: PathfindBudget) {
     if (this.attackCooldown > 0) {
       this.attackCooldown -= dt;
     }
@@ -3053,14 +3219,7 @@ export class Mob {
 
     if (nearestMonster) {
       // March toward threatening monster
-      const dx = nearestMonster.position.x - this.position.x;
-      const dz = nearestMonster.position.z - this.position.z;
-      const angle = Math.atan2(dx, dz);
-      this.rotationY = angle + Math.PI;
-      this.wanderDir.set(Math.sin(angle), 0, Math.cos(angle)).normalize();
-      this.isMoving = true;
-      this.velocity.x = this.wanderDir.x * 3.0;
-      this.velocity.z = this.wanderDir.z * 3.0;
+      this.steerTowardTarget(nearestMonster.position, 3.0, dt, pathBudget);
 
       // Strike target monster if within melee reach
       if (nearestDist < 2.4 && this.attackCooldown <= 0) {
@@ -3074,6 +3233,7 @@ export class Mob {
         }
       }
     } else {
+      this.clearNavPath();
       // Peaceful village patrol
       this.aiTimer -= dt;
       if (this.aiTimer <= 0) {
@@ -3091,8 +3251,9 @@ export class Mob {
         this.velocity.x = this.wanderDir.x * 1.8;
         this.velocity.z = this.wanderDir.z * 1.8;
       } else {
-        this.velocity.x *= 0.85;
-        this.velocity.z *= 0.85;
+        const damp = Mob.dampFactor(0.85, dt);
+        this.velocity.x *= damp;
+        this.velocity.z *= damp;
       }
     }
   }
@@ -3102,7 +3263,8 @@ export class Mob {
     distToPlayer: number,
     playerPos: THREE.Vector3,
     allMobs?: Mob[],
-    playerHeldItemId: number = 0
+    playerHeldItemId: number = 0,
+    pathBudget?: PathfindBudget
   ) {
     if (this.isFish) {
       this.isMoving = true;
@@ -3217,8 +3379,9 @@ export class Mob {
           this.velocity.x = this.wanderDir.x * this.moveSpeed;
           this.velocity.z = this.wanderDir.z * this.moveSpeed;
         } else {
-          this.velocity.x *= 0.7;
-          this.velocity.z *= 0.7;
+          const damp = Mob.dampFactor(0.7, dt);
+          this.velocity.x *= damp;
+          this.velocity.z *= damp;
         }
         return;
       }
@@ -3239,9 +3402,11 @@ export class Mob {
     if (this.type === MobType.WOLF && this.isTamed) {
       if (this.attackCooldown > 0) this.attackCooldown -= dt;
       if (this.isSitting) {
+        this.clearNavPath();
         this.wanderDir.set(0, 0, 0);
-        this.velocity.x *= 0.6;
-        this.velocity.z *= 0.6;
+        const damp = Mob.dampFactor(0.6, dt);
+        this.velocity.x *= damp;
+        this.velocity.z *= damp;
         this.isMoving = false;
         return;
       }
@@ -3263,14 +3428,7 @@ export class Mob {
       }
 
       if (guardTarget) {
-        const dx = guardTarget.position.x - this.position.x;
-        const dz = guardTarget.position.z - this.position.z;
-        const angle = Math.atan2(dx, dz);
-        this.rotationY = angle + Math.PI;
-        this.wanderDir.set(Math.sin(angle), 0, Math.cos(angle)).normalize();
-        this.isMoving = true;
-        this.velocity.x = this.wanderDir.x * (this.moveSpeed * 1.25);
-        this.velocity.z = this.wanderDir.z * (this.moveSpeed * 1.25);
+        this.steerTowardTarget(guardTarget.position, this.moveSpeed * 1.25, dt, pathBudget);
         if (guardDist < 1.8 && this.attackCooldown <= 0) {
           this.attackCooldown = 0.85;
           this.sounds.playWolfBark();
@@ -3280,20 +3438,14 @@ export class Mob {
       }
 
       if (distToPlayer > 4.2 && distToPlayer < 28) {
-        const dx = playerPos.x - this.position.x;
-        const dz = playerPos.z - this.position.z;
-        const angle = Math.atan2(dx, dz);
-        this.rotationY = angle + Math.PI;
-        this.wanderDir.set(Math.sin(angle), 0, Math.cos(angle)).normalize();
-        this.isMoving = true;
         const speedMult = distToPlayer > 10 ? 1.35 : 1.0;
-        this.velocity.x = this.wanderDir.x * this.moveSpeed * speedMult;
-        this.velocity.z = this.wanderDir.z * this.moveSpeed * speedMult;
+        this.steerTowardTarget(playerPos, this.moveSpeed * speedMult, dt, pathBudget);
         return;
       }
     }
 
     if (this.panicTimer > 0) {
+      this.clearNavPath();
       this.panicTimer -= dt;
       // Sprint away in panic
       this.isMoving = true;
@@ -3311,6 +3463,7 @@ export class Mob {
 
     // Shy Rabbit scatter when player approaches closely without favored food
     if (this.type === MobType.RABBIT && distToPlayer < 3.4 && !(playerHeldItemId && this.isFavoredFood(playerHeldItemId))) {
+      this.clearNavPath();
       this.panicTimer = 1.6;
       const dx = this.position.x - playerPos.x;
       const dz = this.position.z - playerPos.z;
@@ -3338,20 +3491,20 @@ export class Mob {
 
       if (distToPlayer > 1.9) {
         // Follow player holding favored food
-        this.wanderDir.set(Math.sin(angle), 0, Math.cos(angle)).normalize();
-        this.isMoving = true;
-        this.velocity.x = this.wanderDir.x * (this.moveSpeed * 1.25);
-        this.velocity.z = this.wanderDir.z * (this.moveSpeed * 1.25);
+        this.steerTowardTarget(playerPos, this.moveSpeed * 1.25, dt, pathBudget);
       } else {
         // Close enough: stop and look up attentively at player
+        this.clearNavPath();
         this.wanderDir.set(0, 0, 0);
-        this.velocity.x *= 0.6;
-        this.velocity.z *= 0.6;
+        const damp = Mob.dampFactor(0.6, dt);
+        this.velocity.x *= damp;
+        this.velocity.z *= damp;
         this.isMoving = false;
       }
       return;
     }
     this.isLured = false;
+    this.clearNavPath();
 
     if (this.aiTimer <= 0) {
       this.aiTimer = this.type === MobType.RABBIT ? 1.4 + Math.random() * 2.4 : 3 + Math.random() * 5;
@@ -3383,8 +3536,9 @@ export class Mob {
       this.velocity.x = this.wanderDir.x * this.moveSpeed;
       this.velocity.z = this.wanderDir.z * this.moveSpeed;
     } else {
-      this.velocity.x *= 0.8;
-      this.velocity.z *= 0.8;
+      const damp = Mob.dampFactor(0.8, dt);
+      this.velocity.x *= damp;
+      this.velocity.z *= damp;
     }
   }
 
@@ -3393,7 +3547,8 @@ export class Mob {
     distToPlayer: number,
     playerPos: THREE.Vector3,
     onPlayerDamage: (amt: number) => void,
-    onExplosion: (pos: THREE.Vector3, radius: number) => void
+    onExplosion: (pos: THREE.Vector3, radius: number) => void,
+    pathBudget?: PathfindBudget
   ) {
     if (this.attackCooldown > 0) {
       this.attackCooldown -= dt;
@@ -3401,21 +3556,13 @@ export class Mob {
 
     if (this.type === MobType.ZOMBIE) {
       // Occasional groaning when near player
-      if (distToPlayer < 15 && Math.random() < 0.008) {
+      if (distToPlayer < 15 && Math.random() < dt * 0.48) {
         this.sounds.playZombieGroan();
       }
 
       // Zombie chases player if within 18 blocks
       if (distToPlayer < 18) {
-        const dx = playerPos.x - this.position.x;
-        const dz = playerPos.z - this.position.z;
-        const angle = Math.atan2(dx, dz);
-        this.rotationY = angle + Math.PI;
-        this.wanderDir.set(Math.sin(angle), 0, Math.cos(angle)).normalize();
-        this.isMoving = true;
-
-        this.velocity.x = this.wanderDir.x * this.moveSpeed;
-        this.velocity.z = this.wanderDir.z * this.moveSpeed;
+        this.steerTowardTarget(playerPos, this.moveSpeed, dt, pathBudget);
 
         // Melee attack player
         if (distToPlayer < 1.3 && this.attackCooldown <= 0) {
@@ -3424,7 +3571,7 @@ export class Mob {
         }
       } else {
         // Idle wander
-        this.updatePassiveAI(dt, distToPlayer, playerPos);
+        this.updatePassiveAI(dt, distToPlayer, playerPos, undefined, 0, pathBudget);
       }
     } else if (this.type === MobType.CREEPER) {
       // Creeper stalks player, hisses, and detonates!
@@ -3432,9 +3579,10 @@ export class Mob {
         const dx = playerPos.x - this.position.x;
         const dz = playerPos.z - this.position.z;
         const angle = Math.atan2(dx, dz);
-        this.rotationY = angle + Math.PI;
 
         if (distToPlayer < 3.2) {
+          this.clearNavPath();
+          this.rotationY = angle + Math.PI;
           // In fuse range! Stop and hiss
           this.velocity.x = 0;
           this.velocity.z = 0;
@@ -3474,26 +3622,15 @@ export class Mob {
             this.group.scale.set(1, 1, 1);
           }
 
-          this.wanderDir.set(Math.sin(angle), 0, Math.cos(angle)).normalize();
-          this.isMoving = true;
-          this.velocity.x = this.wanderDir.x * this.moveSpeed;
-          this.velocity.z = this.wanderDir.z * this.moveSpeed;
+          this.steerTowardTarget(playerPos, this.moveSpeed, dt, pathBudget);
         }
       } else {
-        this.updatePassiveAI(dt, distToPlayer, playerPos);
+        this.updatePassiveAI(dt, distToPlayer, playerPos, undefined, 0, pathBudget);
       }
     } else if (this.type === MobType.ZOMBIE_PIGMAN) {
       if (this.isAngry) {
         if (distToPlayer < 24) {
-          const dx = playerPos.x - this.position.x;
-          const dz = playerPos.z - this.position.z;
-          const angle = Math.atan2(dx, dz);
-          this.rotationY = angle + Math.PI;
-          this.wanderDir.set(Math.sin(angle), 0, Math.cos(angle)).normalize();
-          this.isMoving = true;
-
-          this.velocity.x = this.wanderDir.x * this.moveSpeed;
-          this.velocity.z = this.wanderDir.z * this.moveSpeed;
+          this.steerTowardTarget(playerPos, this.moveSpeed, dt, pathBudget);
 
           // Melee strike with golden sword
           if (distToPlayer < 1.4 && this.attackCooldown <= 0) {
@@ -3502,10 +3639,10 @@ export class Mob {
             onPlayerDamage(5);
           }
         } else {
-          this.updatePassiveAI(dt, distToPlayer, playerPos);
+          this.updatePassiveAI(dt, distToPlayer, playerPos, undefined, 0, pathBudget);
         }
       } else {
-        this.updatePassiveAI(dt, distToPlayer, playerPos);
+        this.updatePassiveAI(dt, distToPlayer, playerPos, undefined, 0, pathBudget);
       }
     } else if (this.type === MobType.GHAST) {
       // Ghast flight & artillery AI
@@ -3523,8 +3660,9 @@ export class Mob {
         this.velocity.x = Math.sin(angle) * 3.2;
         this.velocity.z = Math.cos(angle) * 3.2;
       } else {
-        this.velocity.x *= 0.92;
-        this.velocity.z *= 0.92;
+        const damp = Mob.dampFactor(0.92, dt);
+        this.velocity.x *= damp;
+        this.velocity.z *= damp;
       }
       this.velocity.y = THREE.MathUtils.clamp(dy * 0.4, -2.2, 2.2);
 
@@ -3574,7 +3712,7 @@ export class Mob {
           this.onSpawnFireball?.(startPos, aimDir);
         }
       } else {
-        this.updatePassiveAI(dt, distToPlayer, playerPos);
+        this.updatePassiveAI(dt, distToPlayer, playerPos, undefined, 0, pathBudget);
       }
     } else if (this.type === MobType.SKELETON) {
       // Skeleton kiting ranged archer
@@ -3582,13 +3720,11 @@ export class Mob {
       const dz = playerPos.z - this.position.z;
       const angle = Math.atan2(dx, dz);
       if (distToPlayer < 22) {
-        this.rotationY = angle + Math.PI;
         if (distToPlayer > 11.5) {
-          this.isMoving = true;
-          this.wanderDir.set(Math.sin(angle), 0, Math.cos(angle)).normalize();
-          this.velocity.x = this.wanderDir.x * this.moveSpeed;
-          this.velocity.z = this.wanderDir.z * this.moveSpeed;
+          this.steerTowardTarget(playerPos, this.moveSpeed, dt, pathBudget);
         } else if (distToPlayer < 5.2) {
+          this.clearNavPath();
+          this.rotationY = angle + Math.PI;
           // Backpedal / strafe to maintain bow range
           this.isMoving = true;
           const backAngle = angle + Math.PI + (Math.sin(this.walkCycle * 0.5) > 0 ? 0.5 : -0.5);
@@ -3596,6 +3732,8 @@ export class Mob {
           this.velocity.x = this.wanderDir.x * (this.moveSpeed * 0.85);
           this.velocity.z = this.wanderDir.z * (this.moveSpeed * 0.85);
         } else {
+          this.clearNavPath();
+          this.rotationY = angle + Math.PI;
           // Strafe slowly while lining up shot
           this.isMoving = true;
           const strafeAngle = angle + Math.PI / 2;
@@ -3613,20 +3751,13 @@ export class Mob {
           this.onSpawnArrow?.(startPos, aimDir);
         }
       } else {
-        this.updatePassiveAI(dt, distToPlayer, playerPos);
+        this.updatePassiveAI(dt, distToPlayer, playerPos, undefined, 0, pathBudget);
       }
     } else if (this.type === MobType.SPIDER) {
       // Spider melee + leaping pounce + ledge climbing
       if (distToPlayer < 18) {
-        const dx = playerPos.x - this.position.x;
-        const dz = playerPos.z - this.position.z;
-        const angle = Math.atan2(dx, dz);
-        this.rotationY = angle + Math.PI;
-        this.isMoving = true;
-        this.wanderDir.set(Math.sin(angle), 0, Math.cos(angle)).normalize();
         const chaseSpeed = this.moveSpeed * (distToPlayer < 6 ? 1.25 : 1.0);
-        this.velocity.x = this.wanderDir.x * chaseSpeed;
-        this.velocity.z = this.wanderDir.z * chaseSpeed;
+        this.steerTowardTarget(playerPos, chaseSpeed, dt, pathBudget);
 
         // Leap pounce toward player from mid-close distance
         if (this.onGround && distToPlayer > 2.2 && distToPlayer < 5.5 && this.pounceCooldown <= 0) {
@@ -3642,7 +3773,7 @@ export class Mob {
           this.sounds.playMobHit();
         }
       } else {
-        this.updatePassiveAI(dt, distToPlayer, playerPos);
+        this.updatePassiveAI(dt, distToPlayer, playerPos, undefined, 0, pathBudget);
       }
     } else if (this.type === MobType.ENDERMAN) {
       // Enderman: neutral until angry or approached closely; agile teleport flanking
@@ -3651,14 +3782,7 @@ export class Mob {
       }
 
       if (this.isAngry && distToPlayer < 28) {
-        const dx = playerPos.x - this.position.x;
-        const dz = playerPos.z - this.position.z;
-        const angle = Math.atan2(dx, dz);
-        this.rotationY = angle + Math.PI;
-        this.isMoving = true;
-        this.wanderDir.set(Math.sin(angle), 0, Math.cos(angle)).normalize();
-        this.velocity.x = this.wanderDir.x * (this.moveSpeed * 1.45);
-        this.velocity.z = this.wanderDir.z * (this.moveSpeed * 1.45);
+        this.steerTowardTarget(playerPos, this.moveSpeed * 1.45, dt, pathBudget);
 
         if (distToPlayer > 9.0 && this.teleportCooldown <= 0 && this.cachedWorld) {
           this.teleportSafe(this.cachedWorld, playerPos);
@@ -3670,11 +3794,12 @@ export class Mob {
           this.sounds.playPortalHum();
         }
       } else {
-        this.updatePassiveAI(dt, distToPlayer, playerPos);
+        this.updatePassiveAI(dt, distToPlayer, playerPos, undefined, 0, pathBudget);
       }
     } else if (this.type === MobType.ENDER_DRAGON) {
       // Ender Dragon: orbital boss flight around (0, 74, 0), crystal heal, swoop & dragon fireballs
-      const orbitTime = performance.now() * 0.00045;
+      this.dragonOrbitTime += dt * 0.45;
+      const orbitTime = this.dragonOrbitTime;
       const swooping = distToPlayer < 38 && Math.sin(orbitTime * 2.3) > 0.35;
       const targetX = swooping ? playerPos.x : Math.cos(orbitTime) * 26;
       const targetZ = swooping ? playerPos.z : Math.sin(orbitTime) * 26;
@@ -3737,7 +3862,7 @@ export class Mob {
 
       for (let dy = 4; dy >= -4; dy--) {
         const ty = baseY + dy;
-        if (ty < 2 || ty >= 122) continue;
+        if (ty < 2 || ty >= TerrainGenerator.CHUNK_HEIGHT - 6) continue;
         const floor = world.getBlock(Math.floor(tx), ty - 1, Math.floor(tz));
         const body1 = world.getBlock(Math.floor(tx), ty, Math.floor(tz));
         const body2 = world.getBlock(Math.floor(tx), ty + 1, Math.floor(tz));
@@ -3752,6 +3877,8 @@ export class Mob {
           body3 === Block.AIR
         ) {
           this.position.set(tx, ty, tz);
+          this.prevPosition.copy(this.position);
+          this.clearNavPath();
           this.velocity.set(0, 0, 0);
           this.teleportCooldown = 2.0;
           this.inWater = false;
@@ -3980,8 +4107,9 @@ export class Mob {
     if (this.inWater) {
       // Buoyancy in water
       this.velocity.y = Math.min(this.velocity.y + 14.0 * dt, 1.8);
-      this.velocity.x *= 0.85;
-      this.velocity.z *= 0.85;
+      const waterDrag = Mob.dampFactor(0.85, dt);
+      this.velocity.x *= waterDrag;
+      this.velocity.z *= waterDrag;
 
       // Water current flow push on mobs
       if (world.fluidSimulator) {
@@ -4073,8 +4201,9 @@ export class Mob {
 
     // Drag
     if (this.onGround) {
-      this.velocity.x *= 0.85;
-      this.velocity.z *= 0.85;
+      const groundDrag = Mob.dampFactor(0.85, dt);
+      this.velocity.x *= groundDrag;
+      this.velocity.z *= groundDrag;
     }
   }
 

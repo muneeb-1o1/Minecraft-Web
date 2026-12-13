@@ -40,6 +40,7 @@ import { ChestGUI } from './ui/ChestGUI';
 import { EnchantingGUI } from './ui/EnchantingGUI';
 import { BrewingGUI } from './ui/BrewingGUI';
 import { recordDiagnosticEvent } from './ui/ErrorOverlay';
+import { SimulationClock } from './core/SimulationClock';
 import { SessionManager, WorldSyncAdapter } from './multiplayer/SessionManager';
 import { RemotePlayerManager } from './multiplayer/RemotePlayerManager';
 import { VoiceManager } from './multiplayer/VoiceManager';
@@ -169,6 +170,7 @@ export class Game {
   private fpsInterval: number = 0;
   private lastRenderTime: number = 0;
   private lastTime: number = 0;
+  private simClock: SimulationClock = new SimulationClock(0.05, 4, 0.1);
   private pausedRenderDirty: boolean = true;
   private lastPausedRenderMs: number = 0;
   private titlePanoramaAngle: number = 0.45;
@@ -764,6 +766,7 @@ export class Game {
       this.inventory,
       this.atlas
     );
+    this.interaction.externalRedstoneTick = true;
 
     // Visual Effects: Pooled Splashes & GPU Instanced Particles
     this.splashSystem = new SplashSystem(this.scene, this.world);
@@ -1513,6 +1516,7 @@ export class Game {
     this.ensureSecondaryGuis();
     this.mainMenu.hideTitleScreen();
     this.isInGame = true;
+    this.simClock.reset(true);
     this.currentWorldMeta = meta;
     this.autoSaveTimer = 30.0;
     this.hudVisible = true;
@@ -1768,6 +1772,7 @@ export class Game {
   private quitToTitle() {
     this.teardownMultiplayer();
     this.isInGame = false;
+    this.simClock.reset(true);
     this.currentWorldMeta = null;
     this.setLegacyEditionMode(false);
     this.player.isFlying = false;
@@ -1818,7 +1823,8 @@ export class Game {
       }
 
       const rawDtMs = Math.max(0.1, now - this.lastTime);
-      const dt = Math.max(0.0001, Math.min(rawDtMs / 1000, 0.05));
+      const rawDtSec = rawDtMs / 1000;
+      const dt = Math.max(0.0001, Math.min(rawDtSec, 0.05));
       const timeSec = now * 0.001;
       this.lastTime = now;
 
@@ -1827,6 +1833,7 @@ export class Game {
       if (this.isInGame) {
         const coopActive = Boolean(this.multiplayer?.isActive);
         if (this.pauseMenu.isPaused && !coopActive) {
+          this.simClock.reset();
           if (!this.pausedRenderDirty && now - this.lastPausedRenderMs < 250) {
             return;
           }
@@ -1844,6 +1851,26 @@ export class Game {
           !!this.brewingGui?.isOpen ||
           this.chat.isOpen ||
           this.deathScreen.isOpen;
+
+        if (!this.pauseMenu.isPaused || coopActive) {
+          this.simClock.advance(rawDtSec, (tickDt) => {
+            this.bedManager.update(tickDt);
+            this.furnaceManager.update(tickDt);
+            this.brewingManager.update(tickDt);
+            if (!anyUiOpen || coopActive) {
+              this.world.fluidSimulator.update(tickDt);
+              this.mobManager.stepSimulation(
+                tickDt,
+                this.player.position,
+                this.dayNight,
+                this.player.currentHeldItemId,
+                false
+              );
+              this.potionManager.update(tickDt);
+              this.redstoneManager.update(tickDt);
+            }
+          });
+        }
 
         if (!anyUiOpen || coopActive) {
           this.debugScreen.recordFrame(rawDtMs);
@@ -1863,7 +1890,7 @@ export class Game {
           } else if (coopActive) {
             this.interaction.updatePassiveEntities(dt);
           }
-          this.mobManager.update(dt, this.player.position, this.dayNight, this.player.currentHeldItemId);
+          this.mobManager.syncVisuals(this.simClock.alpha, dt);
           this.remotePlayers?.update(dt, this.world.currentDimension);
           this.tickMultiplayer(dt);
           const activeBoss = this.mobManager.getActiveBossInfo();
@@ -1871,7 +1898,6 @@ export class Game {
             activeBoss ? activeBoss.name : null,
             activeBoss ? activeBoss.health / activeBoss.maxHealth : 0
           );
-          this.potionManager.update(dt);
           this.dayNight.isNightVisionActive = this.player.hasNightVision;
           const auroraBiomeBoost =
             this.cachedAtmosBiome === BiomeType.SNOWY_TAIGA || this.cachedAtmosBiome === BiomeType.MOUNTAINS
@@ -1933,7 +1959,7 @@ export class Game {
           } else {
             this.world.setHeldLight(false);
           }
-          this.world.updateAroundPlayer(this.player.position.x, this.player.position.z, dt);
+          this.world.updateAroundPlayer(this.player.position.x, this.player.position.z, dt, false);
           this.interaction.enchantingManager.update(dt, this.player.position, this.world);
           this.hud.update();
 
@@ -2000,13 +2026,10 @@ export class Game {
           }
         }
 
-        // Sleep, Furnaces & Brewing Stands
-        this.bedManager.update(dt);
-        this.furnaceManager.update(dt);
+        // Open container UIs re-render smoothly per frame while state ticks at 20 Hz
         if (this.furnaceGui?.isOpen) {
           this.furnaceGui.render();
         }
-        this.brewingManager.update(dt);
         if (this.brewingGui?.isOpen) {
           this.brewingGui.render();
         }
@@ -2046,6 +2069,7 @@ export class Game {
         this.sounds.setCaveDepth(this.currentUndergroundFactor);
         this.debugScreen.update(now);
       } else {
+        this.simClock.reset();
         // Golden-hour 3D vista orbit on title screen with background chunk streaming
         this.currentUndergroundFactor = 0;
         this.sounds.setCaveDepth(0);
