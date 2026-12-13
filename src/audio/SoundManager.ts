@@ -254,6 +254,21 @@ export class SoundManager {
     return source;
   }
 
+  private voiceDucking: boolean = false;
+
+  public setVoiceDucking(active: boolean) {
+    if (this.voiceDucking === active) return;
+    this.voiceDucking = active;
+    if (!this.ctx) return;
+    const t = this.ctx.currentTime;
+    const musicScale = active ? 0.35 : 1.0;
+    const sfxScale = active ? 0.72 : 1.0;
+    const ambScale = active ? 0.45 : 1.0;
+    this.musicGain?.gain.setTargetAtTime(this.musicVolume * 0.35 * musicScale, t, 0.16);
+    this.sfxGain?.gain.setTargetAtTime(this.sfxVolume * sfxScale, t, 0.16);
+    this.ambienceGain?.gain.setTargetAtTime(this.ambienceVolume * ambScale, t, 0.16);
+  }
+
   public setVolume(val: number) {
     this.volume = Math.max(0, Math.min(1, val));
     if (this.masterGain && this.ctx) {
@@ -264,21 +279,24 @@ export class SoundManager {
   public setMusicVolume(val: number) {
     this.musicVolume = Math.max(0, Math.min(1, val));
     if (this.musicGain && this.ctx) {
-      this.musicGain.gain.setTargetAtTime(this.musicVolume * 0.35, this.ctx.currentTime, 0.05);
+      const scale = this.voiceDucking ? 0.35 : 1.0;
+      this.musicGain.gain.setTargetAtTime(this.musicVolume * 0.35 * scale, this.ctx.currentTime, 0.05);
     }
   }
 
   public setSfxVolume(val: number) {
     this.sfxVolume = Math.max(0, Math.min(1, val));
     if (this.sfxGain && this.ctx) {
-      this.sfxGain.gain.setTargetAtTime(this.sfxVolume, this.ctx.currentTime, 0.05);
+      const scale = this.voiceDucking ? 0.72 : 1.0;
+      this.sfxGain.gain.setTargetAtTime(this.sfxVolume * scale, this.ctx.currentTime, 0.05);
     }
   }
 
   public setAmbienceVolume(val: number) {
     this.ambienceVolume = Math.max(0, Math.min(1, val));
     if (this.ambienceGain && this.ctx) {
-      this.ambienceGain.gain.setTargetAtTime(this.ambienceVolume, this.ctx.currentTime, 0.05);
+      const scale = this.voiceDucking ? 0.45 : 1.0;
+      this.ambienceGain.gain.setTargetAtTime(this.ambienceVolume * scale, this.ctx.currentTime, 0.05);
     }
   }
 

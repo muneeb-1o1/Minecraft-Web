@@ -26,9 +26,6 @@ interface RemoteVoiceSlot {
   pendingIce: RTCIceCandidateInit[];
   stream: MediaStream | null;
   audioEl: HTMLAudioElement | null;
-  sourceNode: MediaStreamAudioSourceNode | null;
-  analyserNode: AnalyserNode | null;
-  analyserBuf: Uint8Array<ArrayBuffer> | null;
   relayGainNode: GainNode | null;
   nextRelayPlayTime: number;
   lastRelaySpeakingUntil: number;
@@ -41,6 +38,7 @@ interface RemoteVoiceSlot {
   connected: boolean;
   createdAtMs: number;
   retriedOffer: boolean;
+  iceRestarted: boolean;
   spatialAtten: number;
 }
 
@@ -54,24 +52,110 @@ interface DeferredPeerState {
   lastRelaySpeakingUntil: number;
 }
 
-const RELAY_TARGET_SAMPLE_RATE = 8000;
-const RELAY_FRAME_SAMPLES = 1280; // 160ms @ 8 kHz (~1.7 KB base64 only when speaking)
+const RELAY_TARGET_SAMPLE_RATE = 16000;
+const RELAY_FRAME_SAMPLES = 1600; // 100ms wideband HD voice @ 16 kHz (~804 bytes ADPCM)
+const RELAY_FALLBACK_DELAY_MS = 4500;
 
-function encodeMuLawSample(sample: number): number {
-  const MULAW_MAX = 0x1fff;
-  const MULAW_BIAS = 33;
-  let pcm = Math.max(-32768, Math.min(32767, Math.round(sample * 32767)));
-  let sign = (pcm >> 8) & 0x80;
-  if (sign !== 0) pcm = -pcm;
-  if (pcm > MULAW_MAX) pcm = MULAW_MAX;
-  pcm += MULAW_BIAS;
+const IMA_INDEX_TABLE = [
+  -1, -1, -1, -1, 2, 4, 6, 8,
+  -1, -1, -1, -1, 2, 4, 6, 8
+];
+const IMA_STEP_TABLE = [
+  7, 8, 9, 10, 11, 12, 13, 14, 16, 17, 19, 21, 23, 25, 28, 31,
+  34, 37, 41, 45, 50, 55, 60, 66, 73, 80, 88, 97, 107, 118, 130, 143,
+  157, 173, 190, 209, 230, 253, 279, 307, 337, 371, 408, 449, 494, 544, 598, 658,
+  724, 796, 876, 963, 1060, 1166, 1282, 1411, 1552, 1707, 1878, 2066, 2272, 2499, 2749, 3024,
+  3327, 3660, 4026, 4428, 4871, 5358, 5894, 6484, 7132, 7845, 8630, 9493, 10442, 11487, 12635, 13899,
+  15289, 16818, 18500, 20350, 22385, 24623, 27086, 29794, 32767
+];
 
-  let exponent = 7;
-  for (let mask = 0x4000; (pcm & mask) === 0 && exponent > 0; exponent--, mask >>= 1) {
-    // find highest set bit
+export function encodeImaAdpcm(samples: Float32Array): Uint8Array {
+  const numSamples = samples.length;
+  const out = new Uint8Array(4 + Math.ceil(numSamples / 2));
+  let predictor = Math.max(-32768, Math.min(32767, Math.round((samples[0] || 0) * 32767)));
+  let stepIndex = 0;
+
+  out[0] = predictor & 0xff;
+  out[1] = (predictor >> 8) & 0xff;
+  out[2] = stepIndex & 0xff;
+  out[3] = 0;
+
+  let outByteIdx = 4;
+  for (let i = 0; i < numSamples; i++) {
+    const pcm = Math.max(-32768, Math.min(32767, Math.round(samples[i] * 32767)));
+    let diff = pcm - predictor;
+    let code = 0;
+    if (diff < 0) {
+      code = 8;
+      diff = -diff;
+    }
+    const step = IMA_STEP_TABLE[stepIndex];
+    let delta = step >> 3;
+    if (diff >= step) {
+      code |= 4;
+      diff -= step;
+      delta += step;
+    }
+    if (diff >= step >> 1) {
+      code |= 2;
+      diff -= step >> 1;
+      delta += step >> 1;
+    }
+    if (diff >= step >> 2) {
+      code |= 1;
+      delta += step >> 2;
+    }
+
+    if (code & 8) predictor -= delta;
+    else predictor += delta;
+    if (predictor > 32767) predictor = 32767;
+    else if (predictor < -32768) predictor = -32768;
+
+    stepIndex += IMA_INDEX_TABLE[code];
+    if (stepIndex < 0) stepIndex = 0;
+    else if (stepIndex > 88) stepIndex = 88;
+
+    if ((i & 1) === 0) {
+      out[outByteIdx] = code & 0x0f;
+    } else {
+      out[outByteIdx] |= (code & 0x0f) << 4;
+      outByteIdx++;
+    }
   }
-  const mantissa = (pcm >> (exponent + 3)) & 0x0f;
-  return (~(sign | (exponent << 4) | mantissa)) & 0xff;
+  return out;
+}
+
+export function decodeImaAdpcm(bytes: Uint8Array, expectedSamples?: number): Float32Array {
+  if (bytes.length < 4) return new Float32Array(0);
+  let predictor = bytes[0] | (bytes[1] << 8);
+  if (predictor & 0x8000) predictor -= 0x10000;
+  let stepIndex = Math.max(0, Math.min(88, bytes[2]));
+
+  const maxSamples = (bytes.length - 4) * 2;
+  const count = expectedSamples ? Math.min(expectedSamples, maxSamples) : maxSamples;
+  const out = new Float32Array(count);
+
+  for (let i = 0; i < count; i++) {
+    const byte = bytes[4 + (i >> 1)];
+    const code = (i & 1) === 0 ? (byte & 0x0f) : ((byte >> 4) & 0x0f);
+    const step = IMA_STEP_TABLE[stepIndex];
+    let delta = step >> 3;
+    if (code & 4) delta += step;
+    if (code & 2) delta += step >> 1;
+    if (code & 1) delta += step >> 2;
+
+    if (code & 8) predictor -= delta;
+    else predictor += delta;
+    if (predictor > 32767) predictor = 32767;
+    else if (predictor < -32768) predictor = -32768;
+
+    stepIndex += IMA_INDEX_TABLE[code];
+    if (stepIndex < 0) stepIndex = 0;
+    else if (stepIndex > 88) stepIndex = 88;
+
+    out[i] = predictor / 32768;
+  }
+  return out;
 }
 
 function decodeMuLawSample(mulawByte: number): number {
@@ -107,6 +191,41 @@ function base64ToBytes(b64: string): Uint8Array {
   return gBuf ? new Uint8Array(gBuf.from(b64, 'base64')) : new Uint8Array(0);
 }
 
+/**
+ * Tunes Opus SDP parameters for HD fullband speech clarity (WhatsApp / PUBG Mobile / Discord parity):
+ * 48 kHz max playback & capture, 48 kbps target average bitrate, in-band FEC packet recovery, no DTX cutoff.
+ */
+export function tuneOpusSdp(sdp: string): string {
+  if (!sdp || !sdp.includes('opus/48000')) return sdp;
+  const match = sdp.match(/a=rtpmap:(\d+)\s+opus\/48000/i);
+  if (!match) return sdp;
+  const pt = match[1];
+  const hdParams =
+    'minptime=10;useinbandfec=1;usedtx=0;maxaveragebitrate=48000;maxplaybackrate=48000;sprop-maxcapturerate=48000;stereo=0';
+  const fmtpRegex = new RegExp(`(a=fmtp:${pt}\\s+)([^\\r\\n]+)`, 'i');
+  if (fmtpRegex.test(sdp)) {
+    return sdp.replace(fmtpRegex, (_m, prefix, existing) => {
+      const merged = new Map<string, string>();
+      for (const pair of String(existing).split(';')) {
+        const [k, v] = pair.trim().split('=');
+        if (k && v !== undefined) merged.set(k.trim(), v.trim());
+      }
+      for (const pair of hdParams.split(';')) {
+        const [k, v] = pair.split('=');
+        if (k && v !== undefined) merged.set(k, v);
+      }
+      const serialized = Array.from(merged.entries())
+        .map(([k, v]) => `${k}=${v}`)
+        .join(';');
+      return `${prefix}${serialized}`;
+    });
+  }
+  return sdp.replace(
+    new RegExp(`(a=rtpmap:${pt}\\s+opus\\/48000[^\\r\\n]*\\r?\\n)`, 'i'),
+    `$1a=fmtp:${pt} ${hdParams}\r\n`
+  );
+}
+
 export class VoiceManager {
   private session: SessionManager | null = null;
   private localPeerId: string = '';
@@ -124,8 +243,12 @@ export class VoiceManager {
   private localAnalyser: AnalyserNode | null = null;
   private localAnalyserSource: MediaStreamAudioSourceNode | null = null;
   private localAnalyserBuf: Uint8Array<ArrayBuffer> | null = null;
+
+  // Lazy anti-aliased wideband relay capture (created ONLY when WebRTC P2P cannot connect)
   private relayProcessor: ScriptProcessorNode | null = null;
   private relaySourceNode: MediaStreamAudioSourceNode | null = null;
+  private relayHpFilter: BiquadFilterNode | null = null;
+  private relayLpFilter: BiquadFilterNode | null = null;
   private relayMuteGain: GainNode | null = null;
   private relaySampleQueue: number[] = [];
   private relayResamplePos: number = 0;
@@ -214,13 +337,15 @@ export class VoiceManager {
       }
 
       try {
-        // Request browser-native Opus AEC / NS / AGC
+        // Request studio HD speech capture with browser-native AEC3 / NS / AGC
         const stream = await navigator.mediaDevices.getUserMedia({
           audio: {
             echoCancellation: true,
             noiseSuppression: true,
             autoGainControl: true,
-            channelCount: 1
+            channelCount: 1,
+            sampleRate: { ideal: 48000 },
+            sampleSize: { ideal: 16 }
           },
           video: false
         });
@@ -234,6 +359,12 @@ export class VoiceManager {
           this.micError = 'No microphone input track found';
           this.onStateChanged?.();
           return false;
+        }
+
+        try {
+          (track as MediaStreamTrack & { contentHint?: string }).contentHint = 'speech';
+        } catch {
+          // ignore read-only contentHint in restricted browsers
         }
 
         this.localStream?.getTracks().forEach((t) => t.stop());
@@ -484,6 +615,7 @@ export class VoiceManager {
       slot.pc.onicecandidate = null;
       slot.pc.ontrack = null;
       slot.pc.onconnectionstatechange = null;
+      slot.pc.oniceconnectionstatechange = null;
       slot.pc.close();
     } catch {
       // ignore close errors
@@ -506,22 +638,16 @@ export class VoiceManager {
     this.slots.clear();
     this.deferredStates.clear();
 
+    this.teardownRelayCapture();
     try {
       this.localAnalyserSource?.disconnect();
       this.localAnalyser?.disconnect();
-      this.relaySourceNode?.disconnect();
-      this.relayProcessor?.disconnect();
-      this.relayMuteGain?.disconnect();
     } catch {
       // ignore disconnect errors
     }
     this.localAnalyserSource = null;
     this.localAnalyser = null;
     this.localAnalyserBuf = null;
-    this.relaySourceNode = null;
-    this.relayProcessor = null;
-    this.relayMuteGain = null;
-    this.relaySampleQueue = [];
 
     if (this.localStream) {
       for (const track of this.localStream.getTracks()) {
@@ -629,6 +755,23 @@ export class VoiceManager {
     return entry;
   }
 
+  private syncSlotConnectionState(slot: RemoteVoiceSlot) {
+    const connState = slot.pc?.connectionState;
+    const iceState = slot.pc?.iceConnectionState;
+    const nextConnected =
+      connState === 'connected' || iceState === 'connected' || iceState === 'completed';
+    if (slot.connected !== nextConnected) {
+      slot.connected = nextConnected;
+      if (nextConnected) {
+        // Tear down lazy relay capture if every peer is now direct WebRTC P2P
+        if (this.getRelayFallbackTargets().length === 0) {
+          this.teardownRelayCapture();
+        }
+      }
+      this.onStateChanged?.();
+    }
+  }
+
   private ensurePeerSlot(remotePeerId: string): RemoteVoiceSlot | null {
     if (this.closed || !remotePeerId || remotePeerId === this.localPeerId) return null;
     const existing = this.slots.get(remotePeerId);
@@ -637,7 +780,12 @@ export class VoiceManager {
 
     const deferred = this.getOrCreateDeferred(remotePeerId);
     const polite = this.localPeerId.localeCompare(remotePeerId) > 0;
-    const pc = new RTCPeerConnection({ iceServers: DEFAULT_ICE_SERVERS });
+    const pc = new RTCPeerConnection({
+      iceServers: DEFAULT_ICE_SERVERS,
+      iceCandidatePoolSize: 4,
+      bundlePolicy: 'max-bundle',
+      rtcpMuxPolicy: 'require'
+    });
 
     const slot: RemoteVoiceSlot = {
       peerId: remotePeerId,
@@ -650,9 +798,6 @@ export class VoiceManager {
       pendingIce: [],
       stream: null,
       audioEl: null,
-      sourceNode: null,
-      analyserNode: null,
-      analyserBuf: null,
       relayGainNode: null,
       nextRelayPlayTime: deferred.nextRelayPlayTime,
       lastRelaySpeakingUntil: deferred.lastRelaySpeakingUntil,
@@ -665,6 +810,7 @@ export class VoiceManager {
       connected: false,
       createdAtMs: Date.now(),
       retriedOffer: false,
+      iceRestarted: false,
       spatialAtten: 1.0
     };
     this.slots.set(remotePeerId, slot);
@@ -690,13 +836,8 @@ export class VoiceManager {
       void this.triggerNegotiation(slot);
     };
 
-    pc.onconnectionstatechange = () => {
-      const nextConnected = pc.connectionState === 'connected';
-      if (slot.connected !== nextConnected) {
-        slot.connected = nextConnected;
-        this.onStateChanged?.();
-      }
-    };
+    pc.onconnectionstatechange = () => this.syncSlotConnectionState(slot);
+    pc.oniceconnectionstatechange = () => this.syncSlotConnectionState(slot);
 
     pc.ontrack = (ev) => {
       const stream = ev.streams?.[0] || new MediaStream([ev.track]);
@@ -709,9 +850,9 @@ export class VoiceManager {
       this.attachRemoteStream(slot, stream);
     };
 
-    // Prepare audio transceiver symmetrically so mic-less listeners always receive peer audio immediately
     if (this.localAudioTrack && this.micActive && this.localStream) {
       slot.audioSender = pc.addTrack(this.localAudioTrack, this.localStream);
+      void this.configureSenderBitrate(slot.audioSender);
     } else if (!polite && typeof pc.addTransceiver === 'function') {
       try {
         const tx = pc.addTransceiver('audio', { direction: 'recvonly' });
@@ -724,15 +865,35 @@ export class VoiceManager {
     return slot;
   }
 
-  private async triggerNegotiation(slot: RemoteVoiceSlot) {
+  private async configureSenderBitrate(sender: RTCRtpSender | null) {
+    if (!sender || typeof sender.getParameters !== 'function' || typeof sender.setParameters !== 'function') {
+      return;
+    }
+    try {
+      const params = sender.getParameters();
+      if (!params.encodings || params.encodings.length === 0) {
+        params.encodings = [{}];
+      }
+      params.encodings[0].maxBitrate = 64000;
+      (params.encodings[0] as RTCRtpEncodingParameters & { priority?: string; networkPriority?: string }).priority = 'high';
+      (params.encodings[0] as RTCRtpEncodingParameters & { priority?: string; networkPriority?: string }).networkPriority = 'high';
+      await sender.setParameters(params);
+    } catch {
+      // ignore unsupported setParameters fields
+    }
+  }
+
+  private async triggerNegotiation(slot: RemoteVoiceSlot, iceRestart: boolean = false) {
     if (this.closed || !this.session?.isActive || slot.makingOffer) return;
-    if (slot.pc.signalingState !== 'stable') return;
+    if (!iceRestart && slot.pc.signalingState !== 'stable') return;
     try {
       slot.makingOffer = true;
-      const offer = await slot.pc.createOffer();
-      if (slot.pc.signalingState !== 'stable') return;
-      await slot.pc.setLocalDescription(offer);
-      const localSdp = slot.pc.localDescription || offer;
+      const offer = await slot.pc.createOffer(iceRestart ? { iceRestart: true } : undefined);
+      if (!iceRestart && slot.pc.signalingState !== 'stable') return;
+      const tunedSdp = offer.sdp ? tuneOpusSdp(offer.sdp) : '';
+      const finalOffer: RTCSessionDescriptionInit = { type: offer.type, sdp: tunedSdp };
+      await slot.pc.setLocalDescription(finalOffer);
+      const localSdp = slot.pc.localDescription || finalOffer;
       if (localSdp?.sdp && localSdp.type) {
         this.session.sendVoicePacket({
           v: 1,
@@ -740,7 +901,7 @@ export class VoiceManager {
           peerId: this.localPeerId,
           sdp: {
             type: localSdp.type,
-            sdp: localSdp.sdp
+            sdp: tuneOpusSdp(localSdp.sdp)
           },
           _to: slot.peerId
         });
@@ -762,6 +923,7 @@ export class VoiceManager {
         await audioTx.sender.replaceTrack(this.localAudioTrack);
         audioTx.direction = 'sendrecv';
         slot.audioSender = audioTx.sender;
+        await this.configureSenderBitrate(audioTx.sender);
         if (prevDir !== 'sendrecv' && slot.pc.signalingState === 'stable') {
           setTimeout(() => {
             if (!this.closed && slot.pc.signalingState === 'stable' && !slot.makingOffer) {
@@ -771,12 +933,15 @@ export class VoiceManager {
         }
       } else if (slot.audioSender) {
         await slot.audioSender.replaceTrack(this.localAudioTrack);
+        await this.configureSenderBitrate(slot.audioSender);
       } else {
         slot.audioSender = slot.pc.addTrack(this.localAudioTrack, this.localStream);
+        await this.configureSenderBitrate(slot.audioSender);
       }
     } catch {
       try {
         slot.audioSender = slot.pc.addTrack(this.localAudioTrack, this.localStream);
+        await this.configureSenderBitrate(slot.audioSender);
       } catch {
         // ignore
       }
@@ -794,7 +959,7 @@ export class VoiceManager {
       if (slot.ignoreOffer) return;
 
       slot.isSettingRemoteAnswerPending = sdp.type === 'answer';
-      await pc.setRemoteDescription(sdp);
+      await pc.setRemoteDescription({ type: sdp.type, sdp: tuneOpusSdp(sdp.sdp) });
       slot.isSettingRemoteAnswerPending = false;
 
       for (const cand of slot.pendingIce.splice(0)) {
@@ -809,8 +974,9 @@ export class VoiceManager {
           }
         }
         const answer = await pc.createAnswer();
-        await pc.setLocalDescription(answer);
-        const localSdp = pc.localDescription || answer;
+        const tunedAnsSdp = answer.sdp ? tuneOpusSdp(answer.sdp) : '';
+        await pc.setLocalDescription({ type: 'answer', sdp: tunedAnsSdp });
+        const localSdp = pc.localDescription || { type: 'answer' as RTCSdpType, sdp: tunedAnsSdp };
         if (localSdp?.sdp && this.session?.isActive) {
           this.session.sendVoicePacket({
             v: 1,
@@ -818,7 +984,7 @@ export class VoiceManager {
             peerId: this.localPeerId,
             sdp: {
               type: 'answer',
-              sdp: localSdp.sdp
+              sdp: tuneOpusSdp(localSdp.sdp)
             },
             _to: slot.peerId
           });
@@ -849,9 +1015,6 @@ export class VoiceManager {
     try {
       this.localAnalyserSource?.disconnect();
       this.localAnalyser?.disconnect();
-      this.relaySourceNode?.disconnect();
-      this.relayProcessor?.disconnect();
-      this.relayMuteGain?.disconnect();
 
       const src = ctx.createMediaStreamSource(stream);
       const analyser = ctx.createAnalyser();
@@ -860,24 +1023,77 @@ export class VoiceManager {
       this.localAnalyserSource = src;
       this.localAnalyser = analyser;
       this.localAnalyserBuf = new Uint8Array(new ArrayBuffer(analyser.frequencyBinCount));
-
-      // Standby low-bandwidth G.711 mu-law relay capture (only encodes when P2P WebRTC isn't connected & user is speaking)
-      if (typeof ctx.createScriptProcessor === 'function' && typeof ctx.createGain === 'function') {
-        const proc = ctx.createScriptProcessor(2048, 1, 1);
-        const zeroGain = ctx.createGain();
-        zeroGain.gain.value = 0;
-        const relaySrc = ctx.createMediaStreamSource(stream);
-        relaySrc.connect(proc);
-        proc.connect(zeroGain);
-        zeroGain.connect(ctx.destination);
-        proc.onaudioprocess = (ev) => this.handleMicRelayAudioProcess(ev, ctx.sampleRate || 48000);
-        this.relaySourceNode = relaySrc;
-        this.relayProcessor = proc;
-        this.relayMuteGain = zeroGain;
-      }
     } catch {
       // ignore if AudioContext unavailable/suspended
     }
+  }
+
+  private ensureRelayCapture() {
+    if (this.relayProcessor || !this.localStream || !this.micActive) return;
+    const ctx = this.getAudioContext?.() ?? null;
+    if (
+      !ctx ||
+      ctx.state !== 'running' ||
+      typeof ctx.createScriptProcessor !== 'function' ||
+      typeof ctx.createGain !== 'function' ||
+      typeof ctx.createMediaStreamSource !== 'function'
+    ) {
+      return;
+    }
+    try {
+      const src = ctx.createMediaStreamSource(this.localStream);
+      const zeroGain = ctx.createGain();
+      zeroGain.gain.value = 0;
+      const proc = ctx.createScriptProcessor(2048, 1, 1);
+
+      let chain: AudioNode = src;
+      if (typeof ctx.createBiquadFilter === 'function') {
+        const hp = ctx.createBiquadFilter();
+        hp.type = 'highpass';
+        hp.frequency.value = 85;
+        hp.Q.value = 0.707;
+        const lp = ctx.createBiquadFilter();
+        lp.type = 'lowpass';
+        lp.frequency.value = 6800; // Cleanly prevents aliasing before 16 kHz decimation
+        lp.Q.value = 0.707;
+        chain.connect(hp);
+        hp.connect(lp);
+        chain = lp;
+        this.relayHpFilter = hp;
+        this.relayLpFilter = lp;
+      }
+
+      chain.connect(proc);
+      proc.connect(zeroGain);
+      zeroGain.connect(ctx.destination);
+      proc.onaudioprocess = (ev) => this.handleMicRelayAudioProcess(ev, ctx.sampleRate || 48000);
+      this.relaySourceNode = src;
+      this.relayProcessor = proc;
+      this.relayMuteGain = zeroGain;
+    } catch {
+      this.teardownRelayCapture();
+    }
+  }
+
+  private teardownRelayCapture() {
+    try {
+      this.relaySourceNode?.disconnect();
+      this.relayHpFilter?.disconnect();
+      this.relayLpFilter?.disconnect();
+      this.relayProcessor?.disconnect();
+      this.relayMuteGain?.disconnect();
+    } catch {
+      // ignore
+    }
+    if (this.relayProcessor) {
+      this.relayProcessor.onaudioprocess = null;
+    }
+    this.relaySourceNode = null;
+    this.relayHpFilter = null;
+    this.relayLpFilter = null;
+    this.relayProcessor = null;
+    this.relayMuteGain = null;
+    this.relaySampleQueue = [];
   }
 
   private getRelayFallbackTargets(): string[] {
@@ -886,9 +1102,11 @@ export class VoiceManager {
     const targets: string[] = [];
     for (const slot of this.slots.values()) {
       if (slot.connected) continue;
-      const state = slot.pc?.connectionState;
-      const p2pFailed = state === 'failed' || state === 'disconnected';
-      if (p2pFailed || now - slot.createdAtMs > 2400) {
+      const iceState = slot.pc?.iceConnectionState;
+      if (iceState === 'connected' || iceState === 'completed') continue;
+      const connState = slot.pc?.connectionState;
+      const p2pFailed = iceState === 'failed' || connState === 'failed';
+      if (p2pFailed || now - slot.createdAtMs > RELAY_FALLBACK_DELAY_MS) {
         targets.push(slot.peerId);
       }
     }
@@ -899,14 +1117,14 @@ export class VoiceManager {
     if (this.closed || !this.micActive || !this.session?.isActive) return;
     const targets = this.getRelayFallbackTargets();
     if (targets.length === 0) {
-      this.relaySampleQueue = [];
+      this.teardownRelayCapture();
       return;
     }
 
     const input = ev.inputBuffer.getChannelData(0);
     if (!input || input.length === 0) return;
 
-    // Quick RMS gate with 420ms hangover so we don't stream silence over relay
+    // Gentle VAD gate with generous 550ms speech tail so syllables stay smooth
     let sumSq = 0;
     for (let i = 0; i < input.length; i += 4) {
       const s = input[i];
@@ -914,10 +1132,10 @@ export class VoiceManager {
     }
     const rms = Math.sqrt(sumSq / Math.max(1, Math.ceil(input.length / 4)));
     const now = Date.now();
-    if (rms > 0.015) {
+    if (rms > 0.014) {
       this.lastSpokeAtMs = now;
     }
-    if (now - this.lastSpokeAtMs > 420 && this.relaySampleQueue.length === 0) {
+    if (now - this.lastSpokeAtMs > 550 && this.relaySampleQueue.length === 0) {
       return;
     }
 
@@ -928,15 +1146,15 @@ export class VoiceManager {
       const frac = pos - idx;
       const s0 = input[idx];
       const s1 = idx + 1 < input.length ? input[idx + 1] : s0;
-      const sample = s0 + (s1 - s0) * frac;
-      this.relaySampleQueue.push(encodeMuLawSample(sample));
+      this.relaySampleQueue.push(s0 + (s1 - s0) * frac);
       pos += ratio;
     }
     this.relayResamplePos = pos - input.length;
 
     while (this.relaySampleQueue.length >= RELAY_FRAME_SAMPLES) {
-      const chunk = new Uint8Array(this.relaySampleQueue.splice(0, RELAY_FRAME_SAMPLES));
-      const b64 = bytesToBase64(chunk);
+      const frame = new Float32Array(this.relaySampleQueue.splice(0, RELAY_FRAME_SAMPLES));
+      const adpcmBytes = encodeImaAdpcm(frame);
+      const payload = `adpcm:${bytesToBase64(adpcmBytes)}`;
       const seq = this.relaySeqCounter++;
       for (const targetId of targets) {
         this.session.sendVoicePacket({
@@ -945,7 +1163,7 @@ export class VoiceManager {
           peerId: this.localPeerId,
           sr: RELAY_TARGET_SAMPLE_RATE,
           seq,
-          ulaw: b64,
+          ulaw: payload,
           _to: targetId
         });
       }
@@ -978,12 +1196,31 @@ export class VoiceManager {
     }
 
     try {
-      const raw = base64ToBytes(pkt.ulaw);
-      if (raw.length === 0) return;
-      const buf = ctx.createBuffer(1, raw.length, pkt.sr);
+      let pcm: Float32Array;
+      if (pkt.ulaw.startsWith('adpcm:')) {
+        const raw = base64ToBytes(pkt.ulaw.slice(6));
+        pcm = decodeImaAdpcm(raw);
+      } else {
+        const raw = base64ToBytes(pkt.ulaw);
+        pcm = new Float32Array(raw.length);
+        for (let i = 0; i < raw.length; i++) {
+          pcm[i] = decodeMuLawSample(raw[i]);
+        }
+      }
+      if (pcm.length === 0) return;
+
+      const buf = ctx.createBuffer(1, pcm.length, pkt.sr);
       const ch = buf.getChannelData(0);
-      for (let i = 0; i < raw.length; i++) {
-        ch[i] = decodeMuLawSample(raw[i]);
+
+      // 4ms soft edge taper on discontiguous packet bursts prevents clicks/pops
+      const fadeSamples = Math.min(Math.floor(pkt.sr * 0.004), Math.floor(pcm.length / 4));
+      const prevNext = slot ? slot.nextRelayPlayTime : def.nextRelayPlayTime;
+      const isContinuous = prevNext > ctx.currentTime && prevNext < ctx.currentTime + 0.55;
+      ch.set(pcm);
+      if (!isContinuous && fadeSamples > 1) {
+        for (let i = 0; i < fadeSamples; i++) {
+          ch[i] *= i / fadeSamples;
+        }
       }
 
       const effectiveGain = this.computeEffectiveGain(slot);
@@ -1003,9 +1240,8 @@ export class VoiceManager {
       src.buffer = buf;
       src.connect(gainNode || ctx.destination);
 
-      const minStart = ctx.currentTime + 0.04;
-      const prevNext = slot ? slot.nextRelayPlayTime : def.nextRelayPlayTime;
-      const startAt = prevNext > ctx.currentTime && prevNext < ctx.currentTime + 0.45 ? prevNext : minStart;
+      // 140ms adaptive jitter cushion absorbs network arrival variance smoothly
+      const startAt = isContinuous ? prevNext : ctx.currentTime + 0.14;
       src.start(startAt);
       const nextTime = startAt + buf.duration;
       def.nextRelayPlayTime = nextTime;
@@ -1020,7 +1256,7 @@ export class VoiceManager {
     slot.stream = stream;
     this.ensureAudioRack();
 
-    // Play remote WebRTC audio directly via DOM <audio> so Safari iOS, Android Chrome & Desktop AEC always work
+    // Pure native DOM <audio> routing guarantees full hardware AEC3 on Android/iOS/Chrome without WebAudio feedback
     if (typeof document !== 'undefined') {
       try {
         const audioEl = document.createElement('audio');
@@ -1042,22 +1278,6 @@ export class VoiceManager {
         void slot.audioEl.play?.().catch(() => {});
       }
     };
-
-    // Optional read-only analyser for visual speaking badge (never connected to ctx.destination)
-    const ctx = this.getAudioContext?.() ?? null;
-    if (ctx && typeof ctx.createMediaStreamSource === 'function' && typeof ctx.createAnalyser === 'function') {
-      try {
-        const src = ctx.createMediaStreamSource(stream);
-        const analyser = ctx.createAnalyser();
-        analyser.fftSize = 256;
-        src.connect(analyser);
-        slot.sourceNode = src;
-        slot.analyserNode = analyser;
-        slot.analyserBuf = new Uint8Array(new ArrayBuffer(analyser.frequencyBinCount));
-      } catch {
-        // Ignore on platforms restricting WebAudio MediaStreamSource
-      }
-    }
 
     this.applySlotOutputGain(slot);
     if (slot.audioEl) {
@@ -1090,16 +1310,11 @@ export class VoiceManager {
 
   private teardownSlotAudio(slot: RemoteVoiceSlot) {
     try {
-      slot.sourceNode?.disconnect();
-      slot.analyserNode?.disconnect();
       slot.relayGainNode?.disconnect();
     } catch {
       // ignore
     }
-    slot.sourceNode = null;
-    slot.analyserNode = null;
     slot.relayGainNode = null;
-    slot.analyserBuf = null;
     if (slot.audioEl) {
       try {
         slot.audioEl.pause?.();
@@ -1144,8 +1359,10 @@ export class VoiceManager {
     }
 
     for (const slot of this.slots.values()) {
-      // If a polite/impolite connection stalled without negotiating within 2s, proactively nudge an offer once
-      if (!slot.connected && !slot.retriedOffer && now - slot.createdAtMs > 2000 && slot.pc?.signalingState === 'stable') {
+      this.syncSlotConnectionState(slot);
+
+      // Nudge stalled negotiation once at 1.8s
+      if (!slot.connected && !slot.retriedOffer && now - slot.createdAtMs > 1800 && slot.pc?.signalingState === 'stable') {
         slot.retriedOffer = true;
         if (!slot.pc.localDescription && !slot.pc.remoteDescription && typeof slot.pc.addTransceiver === 'function') {
           try {
@@ -1160,17 +1377,30 @@ export class VoiceManager {
         void this.triggerNegotiation(slot);
       }
 
-      let rmsSpeaking = false;
-      if (slot.analyserNode && slot.analyserBuf) {
-        const rms = this.computeRmsFromTimeDomain(slot.analyserNode, slot.analyserBuf);
-        rmsSpeaking = rms > 0.018;
+      // Automatic ICE restart if P2P ICE entered failed state once
+      if (
+        !slot.connected &&
+        !slot.iceRestarted &&
+        slot.pc?.iceConnectionState === 'failed' &&
+        slot.pc?.signalingState === 'stable'
+      ) {
+        slot.iceRestarted = true;
+        void this.triggerNegotiation(slot, true);
       }
+
       const relaySpeaking = now < slot.lastRelaySpeakingUntil;
-      const nextSpeaking = !slot.muted && (slot.remoteReportedSpeaking || rmsSpeaking || relaySpeaking);
+      const nextSpeaking = !slot.muted && (slot.remoteReportedSpeaking || relaySpeaking);
       if (nextSpeaking !== slot.speaking) {
         slot.speaking = nextSpeaking;
         changed = true;
       }
+    }
+
+    // Only instantiate relay DSP capture when mic is active AND a peer truly needs relay fallback
+    if (this.micActive && this.getRelayFallbackTargets().length > 0) {
+      this.ensureRelayCapture();
+    } else if (this.relayProcessor) {
+      this.teardownRelayCapture();
     }
 
     this.broadcastLocalState(false);

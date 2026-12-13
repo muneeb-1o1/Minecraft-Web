@@ -86,7 +86,7 @@ import { Chat } from '../src/gameplay/Chat.ts';
 import { HUD } from '../src/ui/HUD.ts';
 import { PauseMenu } from '../src/ui/PauseMenu.ts';
 import { Controls } from '../src/player/Controls.ts';
-import { VoiceManager } from '../src/multiplayer/VoiceManager.ts';
+import { VoiceManager, encodeImaAdpcm, decodeImaAdpcm, tuneOpusSdp } from '../src/multiplayer/VoiceManager.ts';
 import { attachWsRoomRelay } from '../scripts/wsRoomRelay.ts';
 
 // 1. Noise Generator Tests
@@ -6325,6 +6325,40 @@ test('Mobile HUD & Cross-Device Voice: queues early signaling packets, decodes m
     });
     assert.equal(playedRelaySamples, 1, 'Relay voice_audio must decode & schedule playback when WebRTC P2P is not yet connected');
     assert.equal(voice.getPeerVoiceInfo('p_mob')?.speaking, true);
+
+    // Wideband 16kHz IMA-ADPCM encode -> decode roundtrip + playback
+    const sine = new Float32Array(1600);
+    for (let i = 0; i < sine.length; i++) {
+      sine[i] = Math.sin((2 * Math.PI * 440 * i) / 16000) * 0.65;
+    }
+    const encodedAdpcm = encodeImaAdpcm(sine);
+    const decodedAdpcm = decodeImaAdpcm(encodedAdpcm, sine.length);
+    assert.equal(decodedAdpcm.length, sine.length);
+    let errSq = 0;
+    for (let i = 0; i < sine.length; i++) {
+      const d = sine[i] - decodedAdpcm[i];
+      errSq += d * d;
+    }
+    const rmse = Math.sqrt(errSq / sine.length);
+    assert.ok(rmse < 0.05, `Wideband IMA-ADPCM roundtrip RMSE should be very low, got ${rmse}`);
+
+    voice.handlePacket({
+      v: 1,
+      t: 'voice_audio',
+      peerId: 'p_mob',
+      sr: 16000,
+      seq: 2,
+      ulaw: `adpcm:${Buffer.from(encodedAdpcm).toString('base64')}`,
+      _to: 'p_pc'
+    });
+    assert.equal(playedRelaySamples, 2, '16kHz ADPCM relay voice_audio must decode cleanly');
+
+    // Opus HD speech SDP shaping verification
+    const rawSdp = 'v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\na=rtpmap:111 opus/48000/2\r\na=fmtp:111 minptime=10;useinbandfec=1\r\n';
+    const tuned = tuneOpusSdp(rawSdp);
+    assert.ok(tuned.includes('maxaveragebitrate=48000'), 'Opus SDP must request 48kbps HD voice');
+    assert.ok(tuned.includes('maxplaybackrate=48000'), 'Opus SDP must lock fullband 48kHz playback');
+    assert.ok(tuned.includes('usedtx=0'), 'Opus SDP must disable aggressive DTX clipping');
   } finally {
     voice.dispose();
     hostSm.dispose();
@@ -6333,7 +6367,7 @@ test('Mobile HUD & Cross-Device Voice: queues early signaling packets, decodes m
     else g.RTCPeerConnection = origRtc;
   }
 
-  // 4. Touch HUD compact labels, clickable coop pill, and non-overlapping mobile CSS
+  // 4. Touch HUD compact labels, clickable coop pill, audio ducking, and non-overlapping mobile CSS
   withMockBrowserEnv((stats) => {
     const ensureEl = (id: string, tag: string = 'div') => {
       if (!stats.elementsById.has(id)) {
@@ -6350,6 +6384,10 @@ test('Mobile HUD & Cross-Device Voice: queues early signaling packets, decodes m
     const scene = new THREE.Scene();
     const world = new World(scene, atlas, 2026, 'flat');
     const sounds = new SoundManager();
+    sounds.setVoiceDucking(true);
+    assert.equal((sounds as any).voiceDucking, true);
+    sounds.setVoiceDucking(false);
+    assert.equal((sounds as any).voiceDucking, false);
     const controls = new Controls(stats.canvas);
     controls.setTouchMode('on');
     const cam = new THREE.PerspectiveCamera(75, 1.77, 0.1, 200);
