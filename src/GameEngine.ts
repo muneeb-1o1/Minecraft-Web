@@ -2318,20 +2318,24 @@ export class Game {
     this.voice?.dispose();
     const voice = new VoiceManagerCtor();
     this.voice = voice;
-    session.onVoicePacket = (pkt) => voice.handlePacket(pkt);
     voice.onStateChanged = () => {
+      let someoneActive = voice.micActive;
       for (const peer of session.peers.values()) {
         if (peer.peerId !== session.peerId) {
           const info = voice.getPeerVoiceInfo(peer.peerId);
+          const speaking = Boolean(info?.speaking && !info?.muted);
+          if (speaking) someoneActive = true;
           remoteMgr.setPeerVoiceState(peer.peerId, {
             micActive: Boolean(info?.micActive),
-            speaking: Boolean(info?.speaking && !info?.muted)
+            speaking
           });
         }
       }
+      this.sounds.setVoiceDucking(someoneActive && !voice.deafened);
       this.syncCoopMenusAndHud();
     };
     voice.bindSession(session, () => this.sounds.ensureContext());
+    session.onVoicePacket = (pkt) => voice.handlePacket(pkt);
   }
 
   private syncManagersDimension(dim: WorkerDimension) {
@@ -2930,6 +2934,7 @@ export class Game {
   private teardownMultiplayer() {
     this.voice?.dispose();
     this.voice = null;
+    this.sounds?.setVoiceDucking?.(false);
     this.remotePlayers?.dispose();
     this.remotePlayers = null;
     this.multiplayer?.dispose();
