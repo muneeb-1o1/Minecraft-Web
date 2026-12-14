@@ -1,5 +1,6 @@
 import { Block } from '../world/BlockTypes';
 import { CHUNK_VOLUME } from '../world/Chunk';
+import { TerrainGenerator } from '../world/TerrainGenerator';
 import { WorkerDimension, WorkerWorldType } from '../world/ChunkWorker';
 import { WeatherType } from '../gameplay/WeatherSystem';
 
@@ -720,7 +721,7 @@ export function parseNetPacket(raw: unknown): NetPacket | null {
         return null;
       }
       const by = Math.floor(obj.y);
-      if (by < 0 || by >= 128) return null;
+      if (by < 0 || by >= TerrainGenerator.CHUNK_HEIGHT) return null;
       return {
         v: 1,
         t: 'block_set',
@@ -743,7 +744,7 @@ export function parseNetPacket(raw: unknown): NetPacket | null {
         const block = clampBlockId(e?.block);
         if (!e || !isFiniteNum(e.x) || !isFiniteNum(e.y) || !isFiniteNum(e.z) || block === null) continue;
         const by = Math.floor(e.y);
-        if (by < 0 || by >= 128) continue;
+        if (by < 0 || by >= TerrainGenerator.CHUNK_HEIGHT) continue;
         edits.push({ x: Math.floor(e.x), y: by, z: Math.floor(e.z), block });
       }
       if (edits.length === 0) return null;

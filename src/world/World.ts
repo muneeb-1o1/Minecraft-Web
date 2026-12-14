@@ -9,6 +9,7 @@ import {
   ChunkMeshResult,
   ChunkSectionsMeshResult,
   SECTIONS_PER_CHUNK,
+  ALL_SECTIONS_MASK,
   extractNeighborBoundarySlabs,
   meshChunkSections
 } from './ChunkMesher';
@@ -1494,7 +1495,7 @@ export class World {
     this.workerRoundRobin++;
     const requestId = this.nextRequestId++;
 
-    const sectionMask = chunk.dirtySectionsMask || 0xff;
+    const sectionMask = chunk.dirtySectionsMask || ALL_SECTIONS_MASK;
     chunk.isMeshing = true;
     this.pendingMeshRequests.set(requestId, {
       dimension: this.currentDimension,
@@ -2036,7 +2037,7 @@ export class World {
     if (chunk.isLightDirty) {
       chunk.computeLighting(neighborData, this.hasSkyLight());
     }
-    const mask = chunk.dirtySectionsMask || 0xff;
+    const mask = chunk.dirtySectionsMask || ALL_SECTIONS_MASK;
     const secRes = meshChunkSections(
       chunk.chunkX,
       chunk.chunkZ,

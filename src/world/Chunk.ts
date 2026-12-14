@@ -10,7 +10,8 @@ import {
   MeshGeometryBuffers,
   NeighborMeshData,
   SECTION_HEIGHT,
-  SECTIONS_PER_CHUNK
+  SECTIONS_PER_CHUNK,
+  ALL_SECTIONS_MASK
 } from './ChunkMesher';
 
 // Face directions: PX=0, NX=1, PY=2, NY=3, PZ=4, NZ=5
@@ -23,10 +24,10 @@ export const FACES = [
   { dir: [0, 0, -1], norm: [0, 0, -1], light: 0.88, corners: [[1, 0, 0], [0, 0, 0], [0, 1, 0], [1, 1, 0]] } // NZ
 ] as const;
 
-export { SECTION_HEIGHT, SECTIONS_PER_CHUNK };
+export { SECTION_HEIGHT, SECTIONS_PER_CHUNK, ALL_SECTIONS_MASK };
 
 export const CHUNK_VOLUME =
-  TerrainGenerator.CHUNK_WIDTH * TerrainGenerator.CHUNK_HEIGHT * TerrainGenerator.CHUNK_DEPTH; // 32768
+  TerrainGenerator.CHUNK_WIDTH * TerrainGenerator.CHUNK_HEIGHT * TerrainGenerator.CHUNK_DEPTH; // 65536
 export const CHUNK_COLUMN_AREA = TerrainGenerator.CHUNK_WIDTH * TerrainGenerator.CHUNK_DEPTH; // 256
 
 export class Chunk {
@@ -46,7 +47,7 @@ export class Chunk {
   public sectionCutoutMeshes: (THREE.Mesh | null)[] = new Array(SECTIONS_PER_CHUNK).fill(null);
   public sectionWaterMeshes: (THREE.Mesh | null)[] = new Array(SECTIONS_PER_CHUNK).fill(null);
   public sectionTorchPositions: THREE.Vector3[][] = Array.from({ length: SECTIONS_PER_CHUNK }, () => []);
-  public dirtySectionsMask: number = 0xff;
+  public dirtySectionsMask: number = ALL_SECTIONS_MASK;
 
   public isDirty: boolean = true;
   public isLightDirty: boolean = true;
@@ -147,8 +148,21 @@ export class Chunk {
   }
 
   public markAllSectionsDirty() {
-    this.dirtySectionsMask = 0xff;
+    this.dirtySectionsMask = ALL_SECTIONS_MASK;
     this.isDirty = true;
+  }
+
+  public getSectionBounds(sectionIndex: number): THREE.Box3 {
+    const s = Math.max(0, Math.min(SECTIONS_PER_CHUNK - 1, Math.floor(sectionIndex)));
+    const minY = s * SECTION_HEIGHT;
+    return new THREE.Box3(
+      new THREE.Vector3(this.worldX, minY, this.worldZ),
+      new THREE.Vector3(
+        this.worldX + TerrainGenerator.CHUNK_WIDTH,
+        minY + SECTION_HEIGHT,
+        this.worldZ + TerrainGenerator.CHUNK_DEPTH
+      )
+    );
   }
 
   public getBlock(x: number, y: number, z: number): Block {
@@ -540,7 +554,7 @@ export class Chunk {
       this.computeLighting(neighborData, hasSkyLight);
     }
 
-    const maskToBuild = sectionMask ?? (this.dirtySectionsMask || 0xff);
+    const maskToBuild = sectionMask ?? (this.dirtySectionsMask || ALL_SECTIONS_MASK);
     if (scene) {
       const secRes = meshChunkSections(
         this.chunkX,

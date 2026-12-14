@@ -41,6 +41,10 @@ const PALETTE = {
   taiga: rgbLinear(0x557b65),
   mountains: rgbLinear(0x647858),
   plains: rgbLinear(0x5a9742),
+  jungle: rgbLinear(0x3a8c28),
+  savanna: rgbLinear(0x889942),
+  swamp: rgbLinear(0x4c6848),
+  beach: rgbLinear(0xe2d89f),
   waterShallow: rgbLinear(0x2c83b8),
   waterDeep: rgbLinear(0x1b4e86)
 } as const;
@@ -118,6 +122,7 @@ export function buildLodTileBuffers(
         const hR = sampleSurfacePoint(generator, wx + LOD_CELL_STEP, wz).y;
         const hD = sampleSurfacePoint(generator, wx, wz - LOD_CELL_STEP).y;
         const hU = sampleSurfacePoint(generator, wx, wz + LOD_CELL_STEP).y;
+
         const dx = hL - hR;
         const dy = LOD_CELL_STEP * 2;
         const dz = hD - hU;
@@ -128,11 +133,11 @@ export function buildLodTileBuffers(
 
         const snowJitter = (hash2D(wx, wz, 709) - 0.5) * 4.5;
         let base: readonly [number, number, number] = PALETTE.plains;
-        if (s.rawH >= 80 + snowJitter || (s.biome === BiomeType.SNOWY_TAIGA && s.rawH >= 52)) {
+        if (s.rawH >= 96 + snowJitter || (s.biome === BiomeType.SNOWY_TAIGA && s.rawH >= 52)) {
           base = PALETTE.snow;
-        } else if (s.rawH >= 70 + snowJitter * 0.7 || ny < 0.72) {
+        } else if (s.rawH >= 82 + snowJitter * 0.7 || ny < 0.72) {
           base = PALETTE.stone;
-        } else if (s.rawH <= TerrainGenerator.SEA_LEVEL + 2 && generator.worldType !== 'flat') {
+        } else if (s.rawH <= TerrainGenerator.SEA_LEVEL + 2 && generator.worldType !== 'flat' && s.biome !== BiomeType.BADLANDS && s.biome !== BiomeType.SWAMP) {
           base = PALETTE.sand;
         } else {
           switch (s.biome) {
@@ -153,6 +158,18 @@ export function buildLodTileBuffers(
               break;
             case BiomeType.MOUNTAINS:
               base = PALETTE.mountains;
+              break;
+            case BiomeType.JUNGLE:
+              base = PALETTE.jungle;
+              break;
+            case BiomeType.SAVANNA:
+              base = PALETTE.savanna;
+              break;
+            case BiomeType.SWAMP:
+              base = PALETTE.swamp;
+              break;
+            case BiomeType.BEACH:
+              base = PALETTE.beach;
               break;
             default:
               base = PALETTE.plains;

@@ -60,6 +60,7 @@ import {
 import { SplashSystem } from './gameplay/SplashSystem';
 import { ParticleEmitterSystem } from './gameplay/ParticleEmitter';
 import {
+  CURRENT_SAVE_VERSION,
   migrateWorldState,
   rleDecode,
   rleEncode,
@@ -1455,7 +1456,7 @@ export class Game {
 
       const brewingData = this.brewingManager.serialize();
       const state: SerializedWorldState = {
-        version: 2,
+        version: CURRENT_SAVE_VERSION,
         savedAt: Date.now(),
         seed: this.currentWorldMeta.seed,
         worldType: this.currentWorldMeta.worldType,
@@ -1902,7 +1903,9 @@ export class Game {
           const auroraBiomeBoost =
             this.cachedAtmosBiome === BiomeType.SNOWY_TAIGA || this.cachedAtmosBiome === BiomeType.MOUNTAINS
               ? 1.0
-              : this.cachedAtmosBiome === BiomeType.DESERT || this.cachedAtmosBiome === BiomeType.BADLANDS
+              : this.cachedAtmosBiome === BiomeType.DESERT ||
+                  this.cachedAtmosBiome === BiomeType.BADLANDS ||
+                  this.cachedAtmosBiome === BiomeType.SAVANNA
                 ? 0.22
                 : 0.65;
           const vCfg = GRAPHICS_VARIANT_CONFIGS[this.activeGraphicsVariant];
@@ -1990,7 +1993,7 @@ export class Game {
               const pz = this.player.position.z;
               const biome = this.world.generator.getBiome(px, pz);
 
-              let isNearWater = biome === BiomeType.OCEAN;
+              let isNearWater = biome === BiomeType.OCEAN || biome === BiomeType.BEACH || biome === BiomeType.SWAMP;
               if (!isNearWater && py <= TerrainGenerator.SEA_LEVEL + 3) {
                 const bx = Math.floor(px);
                 const by = Math.floor(py);
@@ -2007,11 +2010,11 @@ export class Game {
                 }
               }
 
-              if (py > 72 || biome === BiomeType.MOUNTAINS || biome === BiomeType.SNOWY_TAIGA) {
+              if (py > 88 || biome === BiomeType.MOUNTAINS || biome === BiomeType.SNOWY_TAIGA) {
                 this.sounds.playWindAmbience();
               } else if (isNearWater) {
                 this.sounds.playWaterLapping();
-              } else if (biome === BiomeType.FOREST || biome === BiomeType.CHERRY_GROVE) {
+              } else if (biome === BiomeType.FOREST || biome === BiomeType.CHERRY_GROVE || biome === BiomeType.JUNGLE) {
                 this.sounds.playForestBreeze();
               } else {
                 this.sounds.playWindAmbience();
@@ -2048,7 +2051,7 @@ export class Game {
         }
         const isColdOrAlpine =
           this.cachedAtmosBiome === BiomeType.SNOWY_TAIGA ||
-          (this.cachedAtmosBiome === BiomeType.MOUNTAINS && this.player.position.y >= 78);
+          (this.cachedAtmosBiome === BiomeType.MOUNTAINS && this.player.position.y >= 92);
         this.weatherSystem.update(dt, this.player.position, this.dayNight, isColdOrAlpine);
 
         // Pooled Water Splashes & Instanced Particles

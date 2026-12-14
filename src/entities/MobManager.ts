@@ -4,7 +4,7 @@ import { SoundManager } from '../audio/SoundManager';
 import { Mob, MobResourceCache, MobType } from './Mob';
 import { Block, BLOCK_DEFS } from '../world/BlockTypes';
 import { DayNightCycle } from '../gameplay/DayNightCycle';
-import { BiomeType } from '../world/TerrainGenerator';
+import { BiomeType, TerrainGenerator } from '../world/TerrainGenerator';
 import { GhastFireball } from './GhastFireball';
 import { ArrowEntity } from './ArrowEntity';
 import type { WorkerDimension } from '../world/ChunkWorker';
@@ -720,7 +720,13 @@ export class MobManager {
           pool = [MobType.WOLF, MobType.RABBIT, MobType.SHEEP];
         } else if (biome === BiomeType.CHERRY_GROVE) {
           pool = [MobType.BEE, MobType.RABBIT, MobType.SHEEP, MobType.CHICKEN];
-        } else if (biome === BiomeType.DESERT) {
+        } else if (biome === BiomeType.JUNGLE) {
+          pool = [MobType.CHICKEN, MobType.PIG, MobType.BEE];
+        } else if (biome === BiomeType.SAVANNA) {
+          pool = [MobType.COW, MobType.SHEEP, MobType.CHICKEN, MobType.PIG];
+        } else if (biome === BiomeType.SWAMP) {
+          pool = [MobType.PIG, MobType.CHICKEN, MobType.SHEEP];
+        } else if (biome === BiomeType.DESERT || biome === BiomeType.BEACH) {
           pool = surfaceBlock === Block.SAND ? [MobType.RABBIT] : [];
         } else {
           pool = [MobType.COW, MobType.PIG, MobType.SHEEP, MobType.CHICKEN, MobType.RABBIT, MobType.BEE];
@@ -738,7 +744,7 @@ export class MobManager {
     const ix = Math.floor(x);
     const iz = Math.floor(z);
     const estH = Math.floor(this.world.getLoadedOrEstimatedHeight(ix, iz));
-    const maxScanY = Math.min(126, Math.max(Math.floor(y) + 18, estH + 14));
+    const maxScanY = Math.min(TerrainGenerator.CHUNK_HEIGHT - 2, Math.max(Math.floor(y) + 18, estH + 14));
     for (let checkY = Math.floor(y) + 2; checkY < maxScanY; checkY++) {
       const block = this.world.getBlock(ix, checkY, iz);
       if (block !== Block.AIR && BLOCK_DEFS[block]?.solid) {

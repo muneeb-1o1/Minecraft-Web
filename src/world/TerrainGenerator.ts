@@ -9,7 +9,11 @@ export enum BiomeType {
   OCEAN = 'Ocean',
   CHERRY_GROVE = 'Cherry Grove',
   SNOWY_TAIGA = 'Snowy Taiga',
-  BADLANDS = 'Badlands'
+  BADLANDS = 'Badlands',
+  JUNGLE = 'Jungle',
+  SAVANNA = 'Savanna',
+  SWAMP = 'Swamp',
+  BEACH = 'Beach'
 }
 
 export const BIOME_INDEX_LIST: readonly BiomeType[] = [
@@ -20,7 +24,11 @@ export const BIOME_INDEX_LIST: readonly BiomeType[] = [
   BiomeType.OCEAN,        // 4
   BiomeType.CHERRY_GROVE, // 5
   BiomeType.SNOWY_TAIGA,  // 6
-  BiomeType.BADLANDS      // 7
+  BiomeType.BADLANDS,     // 7
+  BiomeType.JUNGLE,       // 8
+  BiomeType.SAVANNA,      // 9
+  BiomeType.SWAMP,        // 10
+  BiomeType.BEACH         // 11
 ];
 
 export function biomeToIndex(biome: BiomeType): number {
@@ -33,6 +41,10 @@ export function biomeToIndex(biome: BiomeType): number {
     case BiomeType.CHERRY_GROVE: return 5;
     case BiomeType.SNOWY_TAIGA: return 6;
     case BiomeType.BADLANDS: return 7;
+    case BiomeType.JUNGLE: return 8;
+    case BiomeType.SAVANNA: return 9;
+    case BiomeType.SWAMP: return 10;
+    case BiomeType.BEACH: return 11;
     default: return 0;
   }
 }
@@ -44,7 +56,7 @@ export function indexToBiome(idx: number): BiomeType {
 export class TerrainGenerator {
   public static readonly CHUNK_WIDTH = 16;
   public static readonly CHUNK_DEPTH = 16;
-  public static readonly CHUNK_HEIGHT = 128;
+  public static readonly CHUNK_HEIGHT = 256;
   public static readonly SEA_LEVEL = 48;
 
   private heightNoise: PerlinNoise;
@@ -139,6 +151,9 @@ export class TerrainGenerator {
       return BiomeType.PLAINS;
     }
 
+    if (cont < -0.14) {
+      return temp < -0.15 ? BiomeType.SNOWY_TAIGA : BiomeType.BEACH;
+    }
     if ((cont > 0.16 && erosion < -0.14) || (temp < -0.22 && erosion < 0.04)) {
       return BiomeType.MOUNTAINS;
     }
@@ -148,8 +163,17 @@ export class TerrainGenerator {
     if (temp > 0.24 && humidity < -0.12) {
       return BiomeType.BADLANDS;
     }
+    if (temp > 0.12 && humidity > 0.14) {
+      return BiomeType.JUNGLE;
+    }
     if (temp > 0.14 && humidity < 0.02) {
       return BiomeType.DESERT;
+    }
+    if (temp > 0.14 && humidity >= 0.02 && humidity <= 0.14) {
+      return BiomeType.SAVANNA;
+    }
+    if (humidity > 0.12 && erosion > 0.03 && cont < 0.20 && temp >= -0.06 && temp <= 0.12) {
+      return BiomeType.SWAMP;
     }
     if (temp >= -0.04 && temp <= 0.16 && humidity > 0.14 && erosion < 0.12) {
       return BiomeType.CHERRY_GROVE;
@@ -165,17 +189,6 @@ export class TerrainGenerator {
     if (this.worldType === 'flat') return BiomeType.PLAINS;
 
     const cont = this.getContinentalness(worldX, worldZ);
-    if (cont < -0.22) return BiomeType.OCEAN;
-
-    const cherryVistaDistSq = (worldX - 38) * (worldX - 38) + (worldZ + 26) * (worldZ + 26);
-    if (cherryVistaDistSq < 34 * 34) {
-      return BiomeType.CHERRY_GROVE;
-    }
-    const spawnMeadowDistSq = (worldX - 8) * (worldX - 8) + (worldZ - 8) * (worldZ - 8);
-    if (spawnMeadowDistSq < 26 * 26) {
-      return BiomeType.PLAINS;
-    }
-
     const temp = this.getTemperature(worldX, worldZ);
     const humidity = this.getHumidity(worldX, worldZ);
     const erosion = this.getErosion(worldX, worldZ);
@@ -230,22 +243,43 @@ export class TerrainGenerator {
       TerrainGenerator.smooth01((0.08 - humidity) / 0.10) *
       (1 - badlandsW) *
       (1 - mtnW);
+    const jungleW =
+      TerrainGenerator.smooth01((temp - 0.08) / 0.10) *
+      TerrainGenerator.smooth01((humidity - 0.10) / 0.10) *
+      (1 - mtnW);
+    const savannaW =
+      TerrainGenerator.smooth01((temp - 0.10) / 0.08) *
+      TerrainGenerator.smooth01((humidity + 0.01) / 0.06) *
+      TerrainGenerator.smooth01((0.14 - humidity) / 0.06) *
+      (1 - mtnW) *
+      (1 - badlandsW);
+    const swampW =
+      TerrainGenerator.smooth01((humidity - 0.09) / 0.08) *
+      TerrainGenerator.smooth01((erosion + 0.02) / 0.08) *
+      TerrainGenerator.smooth01((0.22 - cont) / 0.08) *
+      (1 - mtnW) *
+      (1 - jungleW) *
+      spawnKeepFlat;
     const forestW = TerrainGenerator.smooth01((humidity - 0.02) / 0.10) * (1 - mtnW) * (1 - desertW) * (1 - badlandsW);
 
-    const lowlandBase = 52 + forestW * 2.0;
-    const lowlandOffset = fbm * (6.2 + forestW * 3.2) * ampMult + Math.max(0, ridged - 0.38) * (forestW * 5.0) * ampMult + detail * (0.7 + forestW * 0.3);
+    const lowlandBase = 52 + forestW * 2.0 + jungleW * 5.0 + savannaW * 6.0 - swampW * 4.5;
+    const lowlandOffset =
+      fbm * (6.2 + forestW * 3.2 + jungleW * 5.0 - swampW * 3.5) * ampMult +
+      Math.max(0, ridged - 0.38) * ((forestW * 5.0 + jungleW * 8.0) * ampMult) +
+      detail * (0.7 + forestW * 0.3);
 
+    // Taller 256-height mountain peaks while keeping lower slopes natural
     const peakWeight = Math.max(0.28, Math.min(1.0, 0.65 - erosion * 0.7));
-    const mtnBase = 59.5;
-    const mtnOffset = (ridged * 44 * peakWeight + fbm * 13) * ampMult + detail;
+    const mtnBase = 62;
+    const mtnOffset = (ridged * 96 * peakWeight + fbm * 26) * ampMult + detail;
 
     const dune = Math.sin(worldX * 0.085 + detail * 2.1) * 1.45;
     const desertOffset = fbm * 6 * ampMult + dune + detail * 0.45;
 
-    const rawMesa = fbm * 14 + ridged * 12;
+    const rawMesa = fbm * 18 + ridged * 16;
     const mesaOffset = Math.round(rawMesa / 3.5) * 3.5 * ampMult + detail * 0.4;
 
-    const baseHeight = lowlandBase * (1 - mtnW) + mtnBase * mtnW + badlandsW * 3.5;
+    const baseHeight = lowlandBase * (1 - mtnW) + mtnBase * mtnW + badlandsW * 4.5;
     let heightOffset =
       lowlandOffset * Math.max(0, 1 - mtnW - desertW - badlandsW) +
       mtnOffset * mtnW +
@@ -377,7 +411,7 @@ export class TerrainGenerator {
         columnBiomes[z * 16 + x] = biomeToIndex(biome);
 
         const isUnderwater = surfaceY < TerrainGenerator.SEA_LEVEL;
-        const isBeach = surfaceY >= TerrainGenerator.SEA_LEVEL && surfaceY <= TerrainGenerator.SEA_LEVEL + 2;
+        const isBeach = biome === BiomeType.BEACH || (surfaceY >= TerrainGenerator.SEA_LEVEL && surfaceY <= TerrainGenerator.SEA_LEVEL + 2);
 
         // Hoist column-constant 2D noises outside inner y loop (~30k calls saved per chunk)
         const ravineN1 = !isUnderwater ? this.riverNoise.noise2D(worldX * 0.011 + 150, worldZ * 0.011 + 350) : 1.0;
@@ -388,9 +422,12 @@ export class TerrainGenerator {
         const isAboveSea = surfaceY >= TerrainGenerator.SEA_LEVEL + 1;
         const canBreachSurface = isAboveSea && !isUnderwater && (isMountainMouth || isRareRavineMouth);
         const bedPatchNoise = isUnderwater ? this.detailNoise.noise2D(worldX * 0.16 + 19.3, worldZ * 0.16 - 8.7) : 0;
-        const snowThresh = 80 + entranceNoise * 4.0;
-        const stoneThresh = 70 + entranceNoise * 3.0;
-        const mossPatchNoise = biome === BiomeType.CHERRY_GROVE ? this.detailNoise.noise2D(worldX * 0.08 + 70, worldZ * 0.08 + 70) : 0;
+        const snowThresh = 96 + entranceNoise * 5.0;
+        const stoneThresh = 82 + entranceNoise * 4.0;
+        const mossPatchNoise =
+          biome === BiomeType.CHERRY_GROVE || biome === BiomeType.JUNGLE || biome === BiomeType.SWAMP
+            ? this.detailNoise.noise2D(worldX * 0.08 + 70, worldZ * 0.08 + 70)
+            : 0;
 
         // Bedrock floor (with organic 1-3 block unevenness)
         data[TerrainGenerator.getIndex(x, 0, z)] = Block.BEDROCK;
@@ -402,8 +439,8 @@ export class TerrainGenerator {
         for (let y = 1; y <= surfaceY; y++) {
           if (y === 1 && data[TerrainGenerator.getIndex(x, 1, z)] === Block.BEDROCK) continue;
 
-          // 3D Cave generation with short-circuit evaluation
-          const wormRadius = y < 28 ? 0.038 : 0.030;
+          // 3D Cave generation with deeper deepslate cheese caverns & alpine tunnels (W-2)
+          const wormRadius = y < 32 ? 0.042 : 0.030;
           const c1 = this.caveNoise.noise3D(worldX * 0.030, y * 0.036, worldZ * 0.030);
           const c2 = this.caveNoise2.noise3D(worldX * 0.030 + 31.7, y * 0.036 + 11.2, worldZ * 0.030 + 53.4);
           const wormDistSq = c1 * c1 + c2 * c2;
@@ -419,9 +456,10 @@ export class TerrainGenerator {
           let cheeseNoise1 = 0;
           if (!isTunnel && y > 3 && y < surfaceY - 4) {
             cheeseNoise1 = this.detailNoise.noise3D(worldX * 0.019, y * 0.024, worldZ * 0.019);
-            if (cheeseNoise1 > 0.34) {
+            const cheeseThresh = y < 28 ? 0.28 : 0.34;
+            if (cheeseNoise1 > cheeseThresh) {
               const cheeseNoise2 = this.caveNoise.noise3D(worldX * 0.015 + 140, y * 0.020 + 60, worldZ * 0.015 + 80);
-              isCheeseCave = cheeseNoise2 > -0.22;
+              isCheeseCave = cheeseNoise2 > (y < 28 ? -0.26 : -0.22);
             }
           }
 
@@ -452,7 +490,7 @@ export class TerrainGenerator {
               data[TerrainGenerator.getIndex(x, y, z)] = bedPatchNoise > 0.22 ? Block.GRAVEL : Block.SAND;
             } else if (biome === BiomeType.BADLANDS) {
               data[TerrainGenerator.getIndex(x, y, z)] = y <= TerrainGenerator.SEA_LEVEL + 4 ? Block.RED_SAND : Block.TERRACOTTA;
-            } else if (isBeach) {
+            } else if (isBeach && biome !== BiomeType.SWAMP) {
               data[TerrainGenerator.getIndex(x, y, z)] = Block.SAND;
             } else if (biome === BiomeType.DESERT) {
               data[TerrainGenerator.getIndex(x, y, z)] = Block.SAND;
@@ -462,15 +500,15 @@ export class TerrainGenerator {
               else data[TerrainGenerator.getIndex(x, y, z)] = Block.GRASS;
             } else if (biome === BiomeType.SNOWY_TAIGA) {
               data[TerrainGenerator.getIndex(x, y, z)] = Block.SNOW;
-            } else if (biome === BiomeType.CHERRY_GROVE) {
-              data[TerrainGenerator.getIndex(x, y, z)] = mossPatchNoise > 0.46 ? Block.MOSS_BLOCK : Block.GRASS;
+            } else if (biome === BiomeType.CHERRY_GROVE || biome === BiomeType.JUNGLE || biome === BiomeType.SWAMP) {
+              data[TerrainGenerator.getIndex(x, y, z)] = mossPatchNoise > 0.36 ? Block.MOSS_BLOCK : Block.GRASS;
             } else {
               data[TerrainGenerator.getIndex(x, y, z)] = Block.GRASS;
             }
           } else if (y >= surfaceY - 3) {
             if (biome === BiomeType.BADLANDS) {
               data[TerrainGenerator.getIndex(x, y, z)] = y <= TerrainGenerator.SEA_LEVEL + 3 ? Block.RED_SAND : Block.TERRACOTTA;
-            } else if (isUnderwater || isBeach || biome === BiomeType.DESERT) {
+            } else if (isUnderwater || (isBeach && biome !== BiomeType.SWAMP) || biome === BiomeType.DESERT) {
               data[TerrainGenerator.getIndex(x, y, z)] = Block.SANDSTONE;
             } else if (biome === BiomeType.MOUNTAINS && surfaceY >= stoneThresh) {
               data[TerrainGenerator.getIndex(x, y, z)] = Block.STONE;
@@ -506,17 +544,23 @@ export class TerrainGenerator {
     return data;
   }
 
-  // Determine ore / stone / deepslate at depth
+  // Determine ore / stone / deepslate at depth + high-elevation alpine veins (W-2)
   private getOreBlock(x: number, y: number, z: number): Block {
     const oreNoise = this.detailNoise.noise3D(x * 0.2, y * 0.2, z * 0.2);
 
-    if (y <= 14 && oreNoise > 0.72) return Block.DIAMOND_ORE;
-    if (y <= 22 && oreNoise > 0.66) return Block.REDSTONE_ORE;
-    if (y <= 34 && oreNoise > 0.68) return Block.GOLD_ORE;
-    if (y <= 56 && oreNoise > 0.60) return Block.COPPER_ORE;
-    if (y <= 64 && oreNoise > 0.56) return Block.IRON_ORE;
-    if (y <= 82 && oreNoise > 0.52) return Block.COAL_ORE;
-    if (y <= 40 && oreNoise < -0.74) return Block.COBBLESTONE;
+    if (y >= 92 && y <= TerrainGenerator.CHUNK_HEIGHT - 8) {
+      if (y >= 120 && oreNoise > 0.72) return Block.GOLD_ORE;
+      if (y >= 100 && oreNoise > 0.64) return Block.IRON_ORE;
+      if (oreNoise > 0.56) return Block.COAL_ORE;
+    }
+
+    if (y <= 18 && oreNoise > 0.72) return Block.DIAMOND_ORE;
+    if (y <= 24 && oreNoise > 0.66) return Block.REDSTONE_ORE;
+    if (y <= 36 && oreNoise > 0.68) return Block.GOLD_ORE;
+    if (y <= 60 && oreNoise > 0.60) return Block.COPPER_ORE;
+    if (y <= 72 && oreNoise > 0.56) return Block.IRON_ORE;
+    if (y <= 92 && oreNoise > 0.52) return Block.COAL_ORE;
+    if (y <= 44 && oreNoise < -0.74) return Block.COBBLESTONE;
     if (oreNoise < -0.66) return Block.GRAVEL;
 
     // Deep slate layer below y=24 (with organic transition band y=20..24)
@@ -664,11 +708,16 @@ export class TerrainGenerator {
         const biome = indexToBiome(columnBiomes[z * 16 + x]);
 
         if (surfaceY < TerrainGenerator.SEA_LEVEL) {
-          // Lily pads on calm shallow lake/river surfaces
-          const isLilyBiome = biome === BiomeType.PLAINS || biome === BiomeType.FOREST || biome === BiomeType.CHERRY_GROVE;
+          // Lily pads on calm shallow lake/river/swamp surfaces
+          const isLilyBiome =
+            biome === BiomeType.PLAINS ||
+            biome === BiomeType.FOREST ||
+            biome === BiomeType.CHERRY_GROVE ||
+            biome === BiomeType.SWAMP ||
+            biome === BiomeType.JUNGLE;
           const isShallow = surfaceY >= TerrainGenerator.SEA_LEVEL - 8;
           const lilyNoise = this.detailNoise.noise2D(worldX * 0.22 + 400, worldZ * 0.22 + 400);
-          if (isLilyBiome && isShallow && lilyNoise > 0.36) {
+          if (isLilyBiome && isShallow && lilyNoise > (biome === BiomeType.SWAMP ? 0.14 : 0.36)) {
             if (
               data[TerrainGenerator.getIndex(x, TerrainGenerator.SEA_LEVEL, z)] === Block.WATER &&
               data[TerrainGenerator.getIndex(x, TerrainGenerator.SEA_LEVEL + 1, z)] === Block.AIR
@@ -779,6 +828,22 @@ export class TerrainGenerator {
             } else if (rand > 0.66) {
               data[TerrainGenerator.getIndex(x, surfaceY + 1, z)] = Block.TALL_GRASS;
             }
+          } else if (biome === BiomeType.JUNGLE) {
+            if (rand > 0.45) {
+              data[TerrainGenerator.getIndex(x, surfaceY + 1, z)] = Block.TALL_GRASS;
+            } else if (meadowPatch > 0.30 && rand > 0.30) {
+              data[TerrainGenerator.getIndex(x, surfaceY + 1, z)] = Block.BLUE_ORCHID;
+            }
+          } else if (biome === BiomeType.SAVANNA) {
+            if (rand > 0.58) {
+              data[TerrainGenerator.getIndex(x, surfaceY + 1, z)] = Block.TALL_GRASS;
+            }
+          } else if (biome === BiomeType.SWAMP) {
+            if (meadowPatch > 0.22 && rand > 0.68) {
+              data[TerrainGenerator.getIndex(x, surfaceY + 1, z)] = Block.BLUE_ORCHID;
+            } else if (rand > 0.76) {
+              data[TerrainGenerator.getIndex(x, surfaceY + 1, z)] = rand > 0.88 ? Block.BROWN_MUSHROOM : Block.TALL_GRASS;
+            }
           }
         }
 
@@ -808,13 +873,19 @@ export class TerrainGenerator {
         if (baseY <= TerrainGenerator.SEA_LEVEL || baseY >= TerrainGenerator.CHUNK_HEIGHT - 14) continue;
 
         const biome = sampled.biome;
-        if (biome === BiomeType.DESERT || biome === BiomeType.BADLANDS || biome === BiomeType.OCEAN) continue;
-        if (biome === BiomeType.MOUNTAINS && baseY >= 72) continue;
+        if (biome === BiomeType.DESERT || biome === BiomeType.BADLANDS || biome === BiomeType.OCEAN || biome === BiomeType.BEACH) continue;
+        if (biome === BiomeType.MOUNTAINS && baseY >= 90) continue;
 
         if (biome === BiomeType.CHERRY_GROVE) {
           this.stampCherryTree(data, startX, startZ, wx, baseY + 1, wz);
         } else if (biome === BiomeType.SNOWY_TAIGA) {
           this.stampSpruceTree(data, startX, startZ, wx, baseY + 1, wz);
+        } else if (biome === BiomeType.JUNGLE) {
+          this.stampJungleTree(data, startX, startZ, wx, baseY + 1, wz);
+        } else if (biome === BiomeType.SAVANNA) {
+          this.stampSavannaTree(data, startX, startZ, wx, baseY + 1, wz);
+        } else if (biome === BiomeType.SWAMP) {
+          this.stampSwampTree(data, startX, startZ, wx, baseY + 1, wz);
         } else {
           const isBirch = hash2D(wx, wz, this.seed + 2401) > 0.72;
           this.stampOakOrBirchTree(data, startX, startZ, wx, baseY + 1, wz, isBirch);
@@ -951,8 +1022,11 @@ export class TerrainGenerator {
     const biome = this.getBiome(wx, wz);
     let chance = 0.08;
     if (biome === BiomeType.FOREST) chance = 0.62;
+    else if (biome === BiomeType.JUNGLE) chance = 0.74;
     else if (biome === BiomeType.CHERRY_GROVE) chance = 0.45;
     else if (biome === BiomeType.SNOWY_TAIGA) chance = 0.52;
+    else if (biome === BiomeType.SWAMP) chance = 0.28;
+    else if (biome === BiomeType.SAVANNA) chance = 0.16;
     else if (biome === BiomeType.PLAINS) chance = 0.06;
     else if (biome === BiomeType.MOUNTAINS) chance = 0.14;
 
@@ -1059,6 +1133,89 @@ export class TerrainGenerator {
         for (let dz = -radius; dz <= radius; dz++) {
           if (radius >= 2 && Math.abs(dx) + Math.abs(dz) > radius + 1) continue;
           this.setChunkBlockIfInBounds(data, startX, startZ, wx + dx, cy, wz + dz, Block.SPRUCE_LEAVES, true);
+        }
+      }
+    }
+  }
+
+  private stampJungleTree(
+    data: Uint8Array,
+    startX: number,
+    startZ: number,
+    wx: number,
+    startY: number,
+    wz: number
+  ) {
+    const trunkHeight = 7 + Math.floor(hash2D(wx, wz, this.seed + 3601) * 4);
+    for (let ty = 0; ty < trunkHeight; ty++) {
+      this.setChunkBlockIfInBounds(data, startX, startZ, wx, startY + ty, wz, Block.OAK_LOG, false);
+    }
+    const topY = startY + trunkHeight;
+    for (let ly = -2; ly <= 1; ly++) {
+      const radius = ly === 1 ? 2 : 3;
+      for (let dx = -radius; dx <= radius; dx++) {
+        for (let dz = -radius; dz <= radius; dz++) {
+          if (Math.hypot(dx, dz) > radius + 0.35) continue;
+          this.setChunkBlockIfInBounds(data, startX, startZ, wx + dx, topY + ly, wz + dz, Block.OAK_LEAVES, true);
+        }
+      }
+    }
+  }
+
+  private stampSavannaTree(
+    data: Uint8Array,
+    startX: number,
+    startZ: number,
+    wx: number,
+    startY: number,
+    wz: number
+  ) {
+    const trunkHeight = 5 + Math.floor(hash2D(wx, wz, this.seed + 3701) * 2);
+    const leanX = hash2D(wx, wz, this.seed + 3702) > 0.5 ? 1 : -1;
+    for (let ty = 0; ty < trunkHeight; ty++) {
+      const ox = ty >= 3 ? leanX : 0;
+      this.setChunkBlockIfInBounds(data, startX, startZ, wx + ox, startY + ty, wz, Block.OAK_LOG, false);
+    }
+    const cx = wx + leanX;
+    const topY = startY + trunkHeight;
+    for (let dx = -3; dx <= 3; dx++) {
+      for (let dz = -3; dz <= 3; dz++) {
+        const d = Math.hypot(dx, dz);
+        if (d <= 3.1) {
+          this.setChunkBlockIfInBounds(data, startX, startZ, cx + dx, topY, wz + dz, Block.OAK_LEAVES, true);
+        }
+        if (d <= 1.8) {
+          this.setChunkBlockIfInBounds(data, startX, startZ, cx + dx, topY + 1, wz + dz, Block.OAK_LEAVES, true);
+        }
+      }
+    }
+  }
+
+  private stampSwampTree(
+    data: Uint8Array,
+    startX: number,
+    startZ: number,
+    wx: number,
+    startY: number,
+    wz: number
+  ) {
+    const trunkHeight = 5;
+    for (let ty = 0; ty < trunkHeight; ty++) {
+      this.setChunkBlockIfInBounds(data, startX, startZ, wx, startY + ty, wz, Block.OAK_LOG, false);
+    }
+    const topY = startY + trunkHeight - 1;
+    for (let ly = 0; ly <= 2; ly++) {
+      const radius = ly === 2 ? 1 : 2;
+      for (let dx = -radius; dx <= radius; dx++) {
+        for (let dz = -radius; dz <= radius; dz++) {
+          this.setChunkBlockIfInBounds(data, startX, startZ, wx + dx, topY + ly, wz + dz, Block.OAK_LEAVES, true);
+        }
+      }
+    }
+    for (let dx = -2; dx <= 2; dx++) {
+      for (let dz = -2; dz <= 2; dz++) {
+        if ((Math.abs(dx) === 2 || Math.abs(dz) === 2) && hash2D(wx + dx, wz + dz, this.seed + 3801) > 0.55) {
+          this.setChunkBlockIfInBounds(data, startX, startZ, wx + dx, topY - 1, wz + dz, Block.OAK_LEAVES, true);
         }
       }
     }
@@ -1492,7 +1649,7 @@ export class TerrainGenerator {
     return data;
   }
 
-  // Generate cavernous Nether dimension chunk (full 128 height with Basalt columns & Glowstone)
+  // Generate cavernous Nether dimension chunk (full CHUNK_HEIGHT height with Basalt columns & Glowstone)
   public generateNetherChunkData(chunkX: number, chunkZ: number): Uint8Array {
     const data = new Uint8Array(
       TerrainGenerator.CHUNK_WIDTH * TerrainGenerator.CHUNK_HEIGHT * TerrainGenerator.CHUNK_DEPTH
@@ -1502,6 +1659,9 @@ export class TerrainGenerator {
     const startZ = chunkZ * TerrainGenerator.CHUNK_DEPTH;
     const LAVA_LEVEL = 28;
     const TOP_BEDROCK = TerrainGenerator.CHUNK_HEIGHT - 1;
+    const midY = Math.min(84, TerrainGenerator.CHUNK_HEIGHT * 0.45);
+    const glowCeilingTop = TOP_BEDROCK - 12;
+    const glowCeilingMin = Math.max(48, TOP_BEDROCK - 36);
 
     for (let x = 0; x < TerrainGenerator.CHUNK_WIDTH; x++) {
       for (let z = 0; z < TerrainGenerator.CHUNK_DEPTH; z++) {
@@ -1514,8 +1674,8 @@ export class TerrainGenerator {
 
         for (let y = 1; y < TOP_BEDROCK - 1; y++) {
           const cavernNoise = this.caveNoise.fbm3D(worldX * 0.036, y * 0.045, worldZ * 0.036, 3);
-          const midDist = Math.abs(y - 60) / 60;
-          const openBias = (1.0 - midDist) * 0.42;
+          const midDist = Math.abs(y - midY) / midY;
+          const openBias = (1.0 - Math.min(1.0, midDist)) * 0.42;
           const isOpen = cavernNoise + openBias > 0.44;
 
           if (isOpen) {
@@ -1543,7 +1703,7 @@ export class TerrainGenerator {
         const worldZ = startZ + z;
         const clusterNoise = this.detailNoise.noise2D(worldX * 0.08, worldZ * 0.08);
         if (clusterNoise > 0.32) {
-          for (let gy = 114; gy >= 92; gy--) {
+          for (let gy = glowCeilingTop; gy >= glowCeilingMin; gy--) {
             if (data[TerrainGenerator.getIndex(x, gy + 1, z)] !== Block.AIR &&
                 data[TerrainGenerator.getIndex(x, gy, z)] === Block.AIR) {
               data[TerrainGenerator.getIndex(x, gy, z)] = Block.GLOWSTONE;

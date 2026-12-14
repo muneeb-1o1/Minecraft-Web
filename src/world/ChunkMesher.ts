@@ -39,7 +39,8 @@ export interface MeshGeometryBuffers {
 }
 
 export const SECTION_HEIGHT = 16;
-export const SECTIONS_PER_CHUNK = 8;
+export const SECTIONS_PER_CHUNK = TerrainGenerator.CHUNK_HEIGHT / SECTION_HEIGHT;
+export const ALL_SECTIONS_MASK = (1 << SECTIONS_PER_CHUNK) - 1;
 
 export interface ChunkMeshResult {
   solid: MeshGeometryBuffers | null;
@@ -49,7 +50,7 @@ export interface ChunkMeshResult {
 }
 
 export interface SectionMeshEntry {
-  sectionIndex: number; // 0..7
+  sectionIndex: number; // 0..15
   solid: MeshGeometryBuffers | null;
   cutout: MeshGeometryBuffers | null;
   water: MeshGeometryBuffers | null;
@@ -103,11 +104,11 @@ export interface ChunkMesherOptions {
 }
 
 const W = TerrainGenerator.CHUNK_WIDTH;  // 16
-const H = TerrainGenerator.CHUNK_HEIGHT; // 128
+const H = TerrainGenerator.CHUNK_HEIGHT; // 256
 const D = TerrainGenerator.CHUNK_DEPTH;  // 16
 const CHUNK_VOL = W * H * D;
-const X_EDGE_LEN = H * D; // 2048 ([z * H + y])
-const Z_EDGE_LEN = W * H; // 2048 ([x * H + y])
+const X_EDGE_LEN = H * D; // 4096 ([z * H + y])
+const Z_EDGE_LEN = W * H; // 4096 ([x * H + y])
 const BIOME_LEN = W * D;  // 256
 
 function extractXEdge(src: Uint8Array, colX: number): Uint8Array {
@@ -292,7 +293,7 @@ for (let i = 0; i < 256; i++) {
 }
 
 // Module-level scratch buffers (safe in both main thread and isolated Web Worker scope)
-const SLICE_SIZE = 16 * 128;
+const SLICE_SIZE = 16 * H;
 const maskKey = new Int32Array(SLICE_SIZE);
 const maskTex = new Int16Array(SLICE_SIZE);
 const maskAO0 = new Uint8Array(SLICE_SIZE);
@@ -333,6 +334,18 @@ function writeRawBiomeTint(biomeIdx: number) {
     case BiomeType.DESERT:
     case BiomeType.BADLANDS:
       scratchTint[0] = 1.05; scratchTint[1] = 0.94; scratchTint[2] = 0.72;
+      return;
+    case BiomeType.JUNGLE:
+      scratchTint[0] = 0.78; scratchTint[1] = 1.06; scratchTint[2] = 0.72;
+      return;
+    case BiomeType.SAVANNA:
+      scratchTint[0] = 1.06; scratchTint[1] = 0.98; scratchTint[2] = 0.70;
+      return;
+    case BiomeType.SWAMP:
+      scratchTint[0] = 0.72; scratchTint[1] = 0.86; scratchTint[2] = 0.70;
+      return;
+    case BiomeType.BEACH:
+      scratchTint[0] = 0.98; scratchTint[1] = 1.01; scratchTint[2] = 0.86;
       return;
     case BiomeType.OCEAN:
       scratchTint[0] = 0.90; scratchTint[1] = 1.0; scratchTint[2] = 0.90;
@@ -1893,7 +1906,7 @@ export function meshChunkData(
   neighbors?: NeighborMeshData,
   options?: ChunkMesherOptions
 ): ChunkMeshResult {
-  return meshChunkCore(chunkX, chunkZ, data, light, biomes, neighbors, options, 0xff, true).full;
+  return meshChunkCore(chunkX, chunkZ, data, light, biomes, neighbors, options, ALL_SECTIONS_MASK, true).full;
 }
 
 export function meshChunkSections(
@@ -1904,9 +1917,9 @@ export function meshChunkSections(
   biomes: Uint8Array,
   neighbors?: NeighborMeshData,
   options?: ChunkMesherOptions,
-  sectionMask: number = 0xff
+  sectionMask: number = ALL_SECTIONS_MASK
 ): ChunkSectionsMeshResult {
-  const masked = sectionMask & 0xff;
+  const masked = sectionMask & ALL_SECTIONS_MASK;
   const { sections } = meshChunkCore(chunkX, chunkZ, data, light, biomes, neighbors, options, masked, false);
   return { sectionMask: masked, sections };
 }

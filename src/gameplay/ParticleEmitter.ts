@@ -738,6 +738,7 @@ export class ParticleEmitterSystem {
     return (
       lower === BiomeType.PLAINS.toLowerCase() ||
       lower === BiomeType.FOREST.toLowerCase() ||
+      lower === BiomeType.JUNGLE.toLowerCase() ||
       lower.includes('meadow') ||
       lower.includes('cherry') ||
       lower.includes('swamp')
@@ -778,7 +779,7 @@ export class ParticleEmitterSystem {
         }
       }
 
-      if (!isNightTime && (biome === BiomeType.PLAINS || biome === BiomeType.FOREST || biome === BiomeType.CHERRY_GROVE) && playerPos.y >= 34) {
+      if (!isNightTime && (biome === BiomeType.PLAINS || biome === BiomeType.FOREST || biome === BiomeType.CHERRY_GROVE || biome === BiomeType.JUNGLE) && playerPos.y >= 34) {
         this.pollenTimer += dt;
         if (this.pollenTimer >= 0.14) {
           this.pollenTimer = 0;
@@ -786,7 +787,7 @@ export class ParticleEmitterSystem {
         }
       }
 
-      if ((biome === BiomeType.DESERT || biome === BiomeType.BADLANDS) && playerPos.y >= 34) {
+      if ((biome === BiomeType.DESERT || biome === BiomeType.BADLANDS || biome === BiomeType.SAVANNA) && playerPos.y >= 34) {
         this.sandTimer += dt;
         if (this.sandTimer >= 0.12) {
           this.sandTimer = 0;

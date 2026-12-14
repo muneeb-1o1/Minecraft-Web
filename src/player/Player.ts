@@ -4,6 +4,7 @@ import { AABB } from './AABB';
 import { Controls } from './Controls';
 import { SoundManager } from '../audio/SoundManager';
 import { Block, SoundGroup, BLOCK_DEFS, ItemId, ITEM_DEFS, TextureIndex } from '../world/BlockTypes';
+import { TerrainGenerator } from '../world/TerrainGenerator';
 import { TextureAtlas } from '../textures/TextureAtlas';
 import { FACES } from '../world/Chunk';
 import { Inventory, ItemStack } from '../gameplay/Inventory';
@@ -20,8 +21,8 @@ export enum CameraPerspective {
 
 export type MountedVehicle = BoatEntity | MinecartEntity;
 
-export const WORLD_SEA_LEVEL = 48;
-export const WORLD_CHUNK_HEIGHT = 128;
+export const WORLD_SEA_LEVEL = TerrainGenerator.SEA_LEVEL;
+export const WORLD_CHUNK_HEIGHT = TerrainGenerator.CHUNK_HEIGHT;
 
 export class Player {
   public camera: THREE.PerspectiveCamera;

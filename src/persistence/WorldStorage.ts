@@ -97,17 +97,56 @@ export interface PackedWorldArchive {
   state: SerializedWorldState;
 }
 
+export const CURRENT_SAVE_VERSION = 3;
+export const LEGACY_V2_CHUNK_VOLUME = 16 * 128 * 16; // 32768
+export const V3_CHUNK_VOLUME = 16 * 256 * 16; // 65536
+
+export function padLegacyChunkRle(
+  rle: number[],
+  fromVolume: number = LEGACY_V2_CHUNK_VOLUME,
+  toVolume: number = V3_CHUNK_VOLUME
+): number[] {
+  if (!Array.isArray(rle) || rle.length < 3) return [];
+  let totalRun = 0;
+  for (let i = 0; i + 2 < rle.length; i += 3) {
+    totalRun += ((rle[i] & 0xff) << 8) | (rle[i + 1] & 0xff);
+  }
+  if (totalRun >= toVolume) {
+    return rle.slice();
+  }
+  const padTarget = totalRun < fromVolume ? toVolume : Math.max(toVolume, fromVolume);
+  let remainingAir = Math.max(0, padTarget - totalRun);
+  const out = rle.slice();
+  while (remainingAir > 0) {
+    const run = Math.min(65535, remainingAir);
+    out.push((run >> 8) & 0xff, run & 0xff, 0);
+    remainingAir -= run;
+  }
+  return out;
+}
+
 export function migrateWorldState(raw: SerializedWorldState): SerializedWorldState {
+  const rawVersion = typeof raw.version === 'number' && Number.isFinite(raw.version) ? Math.trunc(raw.version) : 1;
   const brewingData = raw.brewingStands ?? raw.brewing ?? [];
   const defeated = Boolean(raw.endState?.dragonDefeated ?? raw.dragonDefeated);
+  const migrateChunks = (chunks: unknown): SerializedModifiedChunk[] => {
+    if (!Array.isArray(chunks)) return [];
+    if (rawVersion >= CURRENT_SAVE_VERSION) {
+      return chunks as SerializedModifiedChunk[];
+    }
+    return (chunks as SerializedModifiedChunk[]).map((entry) => ({
+      ...entry,
+      rle: padLegacyChunkRle(entry.rle, LEGACY_V2_CHUNK_VOLUME, V3_CHUNK_VOLUME)
+    }));
+  };
   return {
     ...raw,
-    version: 2,
+    version: CURRENT_SAVE_VERSION,
     dimension: raw.dimension || 'overworld',
     modifiedChunks: {
-      overworld: Array.isArray(raw.modifiedChunks?.overworld) ? raw.modifiedChunks.overworld : [],
-      nether: Array.isArray(raw.modifiedChunks?.nether) ? raw.modifiedChunks.nether : [],
-      end: Array.isArray(raw.modifiedChunks?.end) ? raw.modifiedChunks.end : []
+      overworld: migrateChunks(raw.modifiedChunks?.overworld),
+      nether: migrateChunks(raw.modifiedChunks?.nether),
+      end: migrateChunks(raw.modifiedChunks?.end)
     },
     chests: raw.chests ?? {},
     furnaces: raw.furnaces ?? [],
@@ -126,7 +165,7 @@ export function migrateWorldState(raw: SerializedWorldState): SerializedWorldSta
 
 /**
  * Pure RLE encoder using [countHigh, countLow, value] 3-byte tuples.
- * Supports run lengths up to 65535 per tuple (e.g. an entire 32768-byte chunk in 3 bytes).
+ * Supports run lengths up to 65535 per tuple (e.g. an entire 65536-byte chunk in 6 bytes).
  */
 export function rleEncode(data: Uint8Array): Uint8Array {
   if (!data || data.length === 0) {
@@ -181,7 +220,7 @@ const OPTIONS_STORAGE_KEY = 'minecraft_horizon_options';
 export const MAX_ARCHIVE_COMPRESSED_BYTES = 50 * 1024 * 1024; // 50 MB
 export const MAX_ARCHIVE_DECOMPRESSED_BYTES = 100 * 1024 * 1024; // 100 MB
 export const MAX_ARCHIVE_CHUNKS_PER_DIM = 4096;
-const MAX_RLE_ENTRY_LENGTH = 131072;
+const MAX_RLE_ENTRY_LENGTH = 262144;
 
 function isPlainObject(v: unknown): v is Record<string, any> {
   return Boolean(v) && typeof v === 'object' && !Array.isArray(v);
@@ -551,7 +590,7 @@ export class WorldStorage {
   ): Promise<Uint8Array> {
     const payload: PackedWorldArchive = {
       format: 'mcweb',
-      version: 2,
+      version: CURRENT_SAVE_VERSION,
       meta: { ...meta },
       state: migrateWorldState(state)
     };
