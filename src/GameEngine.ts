@@ -1995,7 +1995,15 @@ export class Game {
           } else {
             this.world.setHeldLight(false);
           }
-          this.world.updateAroundPlayer(this.player.position.x, this.player.position.z, dt, false);
+          this.tempLookDir.set(0, 0, -1).applyQuaternion(this.camera.quaternion);
+          this.world.updateAroundPlayer(
+            this.player.position.x,
+            this.player.position.z,
+            dt,
+            false,
+            this.tempLookDir.x,
+            this.tempLookDir.z
+          );
           this.interaction.enchantingManager.update(dt, this.player.position, this.world);
           this.hud.update();
 
@@ -2126,7 +2134,14 @@ export class Game {
         this.camera.position.set(camX, camY, camZ);
         this.camera.lookAt(this.titleCenter.x, this.titleCenter.y - 2, this.titleCenter.z);
 
-        this.world.updateAroundPlayer(this.titleCenter.x, this.titleCenter.z, dt);
+        this.world.updateAroundPlayer(
+          this.titleCenter.x,
+          this.titleCenter.z,
+          dt,
+          true,
+          this.titleCenter.x - camX,
+          this.titleCenter.z - camZ
+        );
         if (this.titleWarmupFrames >= 0) {
           this.titleWarmupFrames++;
           if (this.titleWarmupFrames >= 1) {

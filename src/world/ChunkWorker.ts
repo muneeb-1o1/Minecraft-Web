@@ -65,11 +65,17 @@ export interface GenerateLodTileRequest {
   worldType: WorkerWorldType;
 }
 
+export interface CancelChunkRequests {
+  type: 'cancel';
+  requestIds: number[];
+}
+
 export type ChunkWorkerRequest =
   | GenerateChunkRequest
   | MeshChunkRequest
   | MeshChunkSectionsRequest
-  | GenerateLodTileRequest;
+  | GenerateLodTileRequest
+  | CancelChunkRequests;
 
 export interface GenerateChunkResponse {
   type: 'generated';
@@ -156,9 +162,40 @@ const workerSelf = globalThis as unknown as {
   postMessage: (msg: ChunkWorkerResponse, transfer?: Transferable[]) => void;
 };
 
+const cancelledRequestIds = new Set<number>();
+
+export function markWorkerRequestsCancelled(requestIds: ReadonlyArray<number>): void {
+  for (let i = 0; i < requestIds.length; i++) {
+    const id = requestIds[i];
+    if (Number.isFinite(id)) {
+      cancelledRequestIds.add(id);
+    }
+  }
+  while (cancelledRequestIds.size > 4096) {
+    const oldest = cancelledRequestIds.values().next().value;
+    if (oldest === undefined) break;
+    cancelledRequestIds.delete(oldest);
+  }
+}
+
+export function consumeCancelledWorkerRequest(requestId: number): boolean {
+  if (!cancelledRequestIds.has(requestId)) return false;
+  cancelledRequestIds.delete(requestId);
+  return true;
+}
+
 if (typeof self !== 'undefined' && typeof workerSelf.postMessage === 'function') {
   workerSelf.onmessage = (event: MessageEvent<ChunkWorkerRequest>) => {
     const req = event.data;
+
+    if (req.type === 'cancel') {
+      markWorkerRequestsCancelled(req.requestIds);
+      return;
+    }
+
+    if (consumeCancelledWorkerRequest(req.requestId)) {
+      return;
+    }
 
     if (req.type === 'generate') {
       const gen = getGenerator(req.seed, req.worldType, req.dimension);

@@ -9,6 +9,7 @@ import {
   CHUNK_VOLUME,
   CHUNK_COLUMN_AREA,
   SECTION_HEIGHT,
+  SECTION_VOLUME,
   SECTIONS_PER_CHUNK,
   ALL_SECTIONS_MASK
 } from './WorldConstants';
@@ -38,22 +39,42 @@ export {
   CHUNK_VOLUME,
   CHUNK_COLUMN_AREA,
   SECTION_HEIGHT,
+  SECTION_VOLUME,
   SECTIONS_PER_CHUNK,
   ALL_SECTIONS_MASK
 } from './WorldConstants';
 
+const lightingDataScratch = new Uint8Array(CHUNK_VOLUME);
+const lightingOutScratch = new Uint8Array(CHUNK_VOLUME);
+const lightingRgbScratch = new Uint16Array(CHUNK_VOLUME);
+
+export interface ChunkSparseMemoryStats {
+  blockSections: number;
+  lightSections: number;
+  rgbLightSections: number;
+  allocatedBytes: number;
+  hasMaterializedFallback: boolean;
+}
+
 export class Chunk {
   public static readonly SECTION_HEIGHT = SECTION_HEIGHT;
+  public static readonly SECTION_VOLUME = SECTION_VOLUME;
   public static readonly SECTIONS_PER_CHUNK = SECTIONS_PER_CHUNK;
 
   public chunkX: number;
   public chunkZ: number;
   public worldX: number;
   public worldZ: number;
-  public data: Uint8Array;
-  public light: Uint8Array;
-  public rgbLight: Uint16Array;
   public biomes: Uint8Array;
+
+  private sectionBlocks: (Uint8Array | null)[] = new Array(SECTIONS_PER_CHUNK).fill(null);
+  private sectionLight: (Uint8Array | null)[] = new Array(SECTIONS_PER_CHUNK).fill(null);
+  private sectionDefaultLight: Uint8Array = new Uint8Array(SECTIONS_PER_CHUNK).fill(0xf0);
+  private sectionRgbLight: (Uint16Array | null)[] = new Array(SECTIONS_PER_CHUNK).fill(null);
+
+  private legacyData: Uint8Array | null = null;
+  private legacyLight: Uint8Array | null = null;
+  private legacyRgbLight: Uint16Array | null = null;
 
   public sectionSolidMeshes: (THREE.Mesh | null)[] = new Array(SECTIONS_PER_CHUNK).fill(null);
   public sectionCutoutMeshes: (THREE.Mesh | null)[] = new Array(SECTIONS_PER_CHUNK).fill(null);
@@ -82,17 +103,421 @@ export class Chunk {
     this.chunkZ = chunkZ;
     this.worldX = chunkX * CHUNK_WIDTH;
     this.worldZ = chunkZ * CHUNK_DEPTH;
-    this.data = data && data.length === CHUNK_VOLUME ? data : new Uint8Array(CHUNK_VOLUME);
     this.biomes = biomes && biomes.length === CHUNK_COLUMN_AREA ? biomes : new Uint8Array(CHUNK_COLUMN_AREA);
+    if (data && data.length === CHUNK_VOLUME) {
+      this.loadData(data);
+    }
     if (light && light.length === CHUNK_VOLUME) {
-      this.light = light;
+      this.loadLight(light);
       this.isLightDirty = false;
     } else {
-      this.light = new Uint8Array(CHUNK_VOLUME);
-      this.light.fill(0xf0);
+      this.sectionDefaultLight.fill(0xf0);
       this.isLightDirty = true;
     }
-    this.rgbLight = rgbLight && rgbLight.length === CHUNK_VOLUME ? rgbLight : new Uint16Array(CHUNK_VOLUME);
+    if (rgbLight && rgbLight.length === CHUNK_VOLUME) {
+      this.loadRgbLight(rgbLight);
+    }
+  }
+
+  /** Lazy flat-array compatibility view for legacy callers/tests; production paths use sparse helpers. */
+  public get data(): Uint8Array {
+    if (!this.legacyData) {
+      this.legacyData = this.copyData();
+    }
+    return this.legacyData;
+  }
+
+  public set data(arr: Uint8Array) {
+    if (arr && arr.length === CHUNK_VOLUME) {
+      this.loadData(arr);
+    }
+  }
+
+  public get light(): Uint8Array {
+    if (!this.legacyLight) {
+      this.legacyLight = this.copyLight();
+    }
+    return this.legacyLight;
+  }
+
+  public set light(arr: Uint8Array) {
+    if (arr && arr.length === CHUNK_VOLUME) {
+      this.loadLight(arr);
+    }
+  }
+
+  public get rgbLight(): Uint16Array {
+    if (!this.legacyRgbLight) {
+      this.legacyRgbLight = this.copyRgbLight();
+    }
+    return this.legacyRgbLight;
+  }
+
+  public set rgbLight(arr: Uint16Array) {
+    if (arr && arr.length === CHUNK_VOLUME) {
+      this.loadRgbLight(arr);
+    }
+  }
+
+  public loadData(src: Uint8Array): void {
+    if (src.length !== CHUNK_VOLUME) return;
+    this.legacyData = null;
+    this.spawnersDirty = true;
+    for (let s = 0; s < SECTIONS_PER_CHUNK; s++) {
+      const start = s * SECTION_VOLUME;
+      const end = start + SECTION_VOLUME;
+      let nonEmpty = false;
+      for (let i = start; i < end; i++) {
+        if (src[i] !== 0) {
+          nonEmpty = true;
+          break;
+        }
+      }
+      this.sectionBlocks[s] = nonEmpty ? src.slice(start, end) : null;
+    }
+  }
+
+  public loadLight(src: Uint8Array): void {
+    if (src.length !== CHUNK_VOLUME) return;
+    this.legacyLight = null;
+    for (let s = 0; s < SECTIONS_PER_CHUNK; s++) {
+      const start = s * SECTION_VOLUME;
+      const end = start + SECTION_VOLUME;
+      const first = src[start];
+      let uniform = true;
+      for (let i = start + 1; i < end; i++) {
+        if (src[i] !== first) {
+          uniform = false;
+          break;
+        }
+      }
+      this.sectionDefaultLight[s] = first;
+      this.sectionLight[s] = uniform ? null : src.slice(start, end);
+    }
+  }
+
+  public loadRgbLight(src: Uint16Array): void {
+    if (src.length !== CHUNK_VOLUME) return;
+    this.legacyRgbLight = null;
+    for (let s = 0; s < SECTIONS_PER_CHUNK; s++) {
+      const start = s * SECTION_VOLUME;
+      const end = start + SECTION_VOLUME;
+      let nonZero = false;
+      for (let i = start; i < end; i++) {
+        if (src[i] !== 0) {
+          nonZero = true;
+          break;
+        }
+      }
+      this.sectionRgbLight[s] = nonZero ? src.slice(start, end) : null;
+    }
+  }
+
+  public copyData(dst?: Uint8Array): Uint8Array {
+    const hasDst = Boolean(dst && dst.length === CHUNK_VOLUME);
+    const out = hasDst ? dst! : new Uint8Array(CHUNK_VOLUME);
+    if (this.legacyData) {
+      out.set(this.legacyData);
+      return out;
+    }
+    for (let s = 0; s < SECTIONS_PER_CHUNK; s++) {
+      const start = s * SECTION_VOLUME;
+      const sec = this.sectionBlocks[s];
+      if (sec) {
+        out.set(sec, start);
+      } else if (hasDst) {
+        out.fill(0, start, start + SECTION_VOLUME);
+      }
+    }
+    return out;
+  }
+
+  public copyLight(dst?: Uint8Array): Uint8Array {
+    const out = dst && dst.length === CHUNK_VOLUME ? dst : new Uint8Array(CHUNK_VOLUME);
+    if (this.legacyLight) {
+      out.set(this.legacyLight);
+      return out;
+    }
+    for (let s = 0; s < SECTIONS_PER_CHUNK; s++) {
+      const start = s * SECTION_VOLUME;
+      const sec = this.sectionLight[s];
+      if (sec) {
+        out.set(sec, start);
+      } else {
+        out.fill(this.sectionDefaultLight[s], start, start + SECTION_VOLUME);
+      }
+    }
+    return out;
+  }
+
+  public copyRgbLight(dst?: Uint16Array): Uint16Array {
+    const hasDst = Boolean(dst && dst.length === CHUNK_VOLUME);
+    const out = hasDst ? dst! : new Uint16Array(CHUNK_VOLUME);
+    if (this.legacyRgbLight) {
+      out.set(this.legacyRgbLight);
+      return out;
+    }
+    for (let s = 0; s < SECTIONS_PER_CHUNK; s++) {
+      const start = s * SECTION_VOLUME;
+      const sec = this.sectionRgbLight[s];
+      if (sec) {
+        out.set(sec, start);
+      } else if (hasDst) {
+        out.fill(0, start, start + SECTION_VOLUME);
+      }
+    }
+    return out;
+  }
+
+  public getBlockAtIndex(idx: number): Block {
+    if (idx < 0 || idx >= CHUNK_VOLUME) return Block.AIR;
+    if (this.legacyData) return this.legacyData[idx] as Block;
+    const sec = this.sectionBlocks[idx >> 12];
+    return sec ? (sec[idx & 0xfff] as Block) : Block.AIR;
+  }
+
+  public setBlockRawAtIndex(idx: number, block: Block): boolean {
+    if (idx < 0 || idx >= CHUNK_VOLUME) return false;
+    const prev = this.getBlockAtIndex(idx);
+    if (prev === block) return false;
+    if (prev === Block.SPAWNER || block === Block.SPAWNER) {
+      this.spawnersDirty = true;
+    }
+    if (this.legacyData) {
+      this.legacyData[idx] = block;
+    }
+    const s = idx >> 12;
+    let sec = this.sectionBlocks[s];
+    if (!sec) {
+      sec = new Uint8Array(SECTION_VOLUME);
+      this.sectionBlocks[s] = sec;
+    }
+    sec[idx & 0xfff] = block;
+    return true;
+  }
+
+  public isBlockSectionAllocated(sectionIndex: number): boolean {
+    if (sectionIndex < 0 || sectionIndex >= SECTIONS_PER_CHUNK) return false;
+    return this.legacyData !== null || this.sectionBlocks[sectionIndex] !== null;
+  }
+
+  public compactSections(): void {
+    if (this.legacyData) {
+      this.loadData(this.legacyData);
+    } else {
+      for (let s = 0; s < SECTIONS_PER_CHUNK; s++) {
+        const sec = this.sectionBlocks[s];
+        if (!sec) continue;
+        let nonZero = false;
+        for (let i = 0; i < sec.length; i++) {
+          if (sec[i] !== 0) {
+            nonZero = true;
+            break;
+          }
+        }
+        if (!nonZero) this.sectionBlocks[s] = null;
+      }
+    }
+    if (this.legacyLight) {
+      this.loadLight(this.legacyLight);
+    } else {
+      for (let s = 0; s < SECTIONS_PER_CHUNK; s++) {
+        const sec = this.sectionLight[s];
+        if (!sec) continue;
+        const first = sec[0];
+        let uniform = true;
+        for (let i = 1; i < sec.length; i++) {
+          if (sec[i] !== first) {
+            uniform = false;
+            break;
+          }
+        }
+        if (uniform) {
+          this.sectionDefaultLight[s] = first;
+          this.sectionLight[s] = null;
+        }
+      }
+    }
+    if (this.legacyRgbLight) {
+      this.loadRgbLight(this.legacyRgbLight);
+    } else {
+      for (let s = 0; s < SECTIONS_PER_CHUNK; s++) {
+        const sec = this.sectionRgbLight[s];
+        if (!sec) continue;
+        let nonZero = false;
+        for (let i = 0; i < sec.length; i++) {
+          if (sec[i] !== 0) {
+            nonZero = true;
+            break;
+          }
+        }
+        if (!nonZero) this.sectionRgbLight[s] = null;
+      }
+    }
+  }
+
+  public getSparseMemoryStats(): ChunkSparseMemoryStats {
+    let blockSections = 0;
+    let lightSections = 0;
+    let rgbLightSections = 0;
+    for (let s = 0; s < SECTIONS_PER_CHUNK; s++) {
+      if (this.sectionBlocks[s]) blockSections++;
+      if (this.sectionLight[s]) lightSections++;
+      if (this.sectionRgbLight[s]) rgbLightSections++;
+    }
+    const sparseBytes =
+      blockSections * SECTION_VOLUME +
+      lightSections * SECTION_VOLUME +
+      rgbLightSections * SECTION_VOLUME * 2;
+    const legacyBytes =
+      (this.legacyData ? CHUNK_VOLUME : 0) +
+      (this.legacyLight ? CHUNK_VOLUME : 0) +
+      (this.legacyRgbLight ? CHUNK_VOLUME * 2 : 0);
+    return {
+      blockSections,
+      lightSections,
+      rgbLightSections,
+      allocatedBytes: sparseBytes + legacyBytes,
+      hasMaterializedFallback: Boolean(this.legacyData || this.legacyLight || this.legacyRgbLight)
+    };
+  }
+
+  public extractNeighborEdgeInto(out: NeighborMeshData, dir: 'nx' | 'px' | 'nz' | 'pz'): void {
+    const isX = dir === 'nx' || dir === 'px';
+    const sliceCoord = dir === 'nx' || dir === 'nz' ? 15 : 0;
+    const edgeLen = CHUNK_HEIGHT * (isX ? CHUNK_DEPTH : CHUNK_WIDTH);
+
+    const blocksEdge = new Uint8Array(edgeLen);
+    const lightEdge = new Uint8Array(edgeLen);
+    const rgbEdge = new Uint16Array(edgeLen);
+    const biomeEdge = new Uint8Array(isX ? CHUNK_DEPTH : CHUNK_WIDTH);
+
+    if (isX) {
+      for (let z = 0; z < CHUNK_DEPTH; z++) {
+        biomeEdge[z] = this.biomes[z * CHUNK_WIDTH + sliceCoord];
+      }
+      for (let s = 0; s < SECTIONS_PER_CHUNK; s++) {
+        const yOff = s * SECTION_HEIGHT;
+        const bSec = this.sectionBlocks[s];
+        const lSec = this.sectionLight[s];
+        const rSec = this.sectionRgbLight[s];
+        const defLight = this.sectionDefaultLight[s];
+
+        if (this.legacyData || bSec) {
+          const src = this.legacyData ?? bSec!;
+          const baseOff = this.legacyData ? yOff * CHUNK_COLUMN_AREA : 0;
+          for (let ly = 0; ly < SECTION_HEIGHT; ly++) {
+            const y = yOff + ly;
+            const rowBase = baseOff + ly * CHUNK_COLUMN_AREA + sliceCoord;
+            for (let z = 0; z < CHUNK_DEPTH; z++) {
+              blocksEdge[z * CHUNK_HEIGHT + y] = src[rowBase + z * CHUNK_WIDTH];
+            }
+          }
+        }
+
+        if (this.legacyLight || lSec) {
+          const src = this.legacyLight ?? lSec!;
+          const baseOff = this.legacyLight ? yOff * CHUNK_COLUMN_AREA : 0;
+          for (let ly = 0; ly < SECTION_HEIGHT; ly++) {
+            const y = yOff + ly;
+            const rowBase = baseOff + ly * CHUNK_COLUMN_AREA + sliceCoord;
+            for (let z = 0; z < CHUNK_DEPTH; z++) {
+              lightEdge[z * CHUNK_HEIGHT + y] = src[rowBase + z * CHUNK_WIDTH];
+            }
+          }
+        } else {
+          for (let z = 0; z < CHUNK_DEPTH; z++) {
+            lightEdge.fill(defLight, z * CHUNK_HEIGHT + yOff, z * CHUNK_HEIGHT + yOff + SECTION_HEIGHT);
+          }
+        }
+
+        if (this.legacyRgbLight || rSec) {
+          const src = this.legacyRgbLight ?? rSec!;
+          const baseOff = this.legacyRgbLight ? yOff * CHUNK_COLUMN_AREA : 0;
+          for (let ly = 0; ly < SECTION_HEIGHT; ly++) {
+            const y = yOff + ly;
+            const rowBase = baseOff + ly * CHUNK_COLUMN_AREA + sliceCoord;
+            for (let z = 0; z < CHUNK_DEPTH; z++) {
+              rgbEdge[z * CHUNK_HEIGHT + y] = src[rowBase + z * CHUNK_WIDTH];
+            }
+          }
+        }
+      }
+    } else {
+      const rowOffset = sliceCoord * CHUNK_WIDTH;
+      for (let x = 0; x < CHUNK_WIDTH; x++) {
+        biomeEdge[x] = this.biomes[rowOffset + x];
+      }
+      for (let s = 0; s < SECTIONS_PER_CHUNK; s++) {
+        const yOff = s * SECTION_HEIGHT;
+        const bSec = this.sectionBlocks[s];
+        const lSec = this.sectionLight[s];
+        const rSec = this.sectionRgbLight[s];
+        const defLight = this.sectionDefaultLight[s];
+
+        if (this.legacyData || bSec) {
+          const src = this.legacyData ?? bSec!;
+          const baseOff = this.legacyData ? yOff * CHUNK_COLUMN_AREA : 0;
+          for (let ly = 0; ly < SECTION_HEIGHT; ly++) {
+            const y = yOff + ly;
+            const rowBase = baseOff + ly * CHUNK_COLUMN_AREA + rowOffset;
+            for (let x = 0; x < CHUNK_WIDTH; x++) {
+              blocksEdge[x * CHUNK_HEIGHT + y] = src[rowBase + x];
+            }
+          }
+        }
+
+        if (this.legacyLight || lSec) {
+          const src = this.legacyLight ?? lSec!;
+          const baseOff = this.legacyLight ? yOff * CHUNK_COLUMN_AREA : 0;
+          for (let ly = 0; ly < SECTION_HEIGHT; ly++) {
+            const y = yOff + ly;
+            const rowBase = baseOff + ly * CHUNK_COLUMN_AREA + rowOffset;
+            for (let x = 0; x < CHUNK_WIDTH; x++) {
+              lightEdge[x * CHUNK_HEIGHT + y] = src[rowBase + x];
+            }
+          }
+        } else {
+          for (let x = 0; x < CHUNK_WIDTH; x++) {
+            lightEdge.fill(defLight, x * CHUNK_HEIGHT + yOff, x * CHUNK_HEIGHT + yOff + SECTION_HEIGHT);
+          }
+        }
+
+        if (this.legacyRgbLight || rSec) {
+          const src = this.legacyRgbLight ?? rSec!;
+          const baseOff = this.legacyRgbLight ? yOff * CHUNK_COLUMN_AREA : 0;
+          for (let ly = 0; ly < SECTION_HEIGHT; ly++) {
+            const y = yOff + ly;
+            const rowBase = baseOff + ly * CHUNK_COLUMN_AREA + rowOffset;
+            for (let x = 0; x < CHUNK_WIDTH; x++) {
+              rgbEdge[x * CHUNK_HEIGHT + y] = src[rowBase + x];
+            }
+          }
+        }
+      }
+    }
+
+    if (dir === 'nx') {
+      out.nxEdge = blocksEdge;
+      out.nxEdgeLight = lightEdge;
+      out.nxEdgeRgbLight = rgbEdge;
+      out.nxEdgeBiomes = biomeEdge;
+    } else if (dir === 'px') {
+      out.pxEdge = blocksEdge;
+      out.pxEdgeLight = lightEdge;
+      out.pxEdgeRgbLight = rgbEdge;
+      out.pxEdgeBiomes = biomeEdge;
+    } else if (dir === 'nz') {
+      out.nzEdge = blocksEdge;
+      out.nzEdgeLight = lightEdge;
+      out.nzEdgeRgbLight = rgbEdge;
+      out.nzEdgeBiomes = biomeEdge;
+    } else {
+      out.pzEdge = blocksEdge;
+      out.pzEdgeLight = lightEdge;
+      out.pzEdgeRgbLight = rgbEdge;
+      out.pzEdgeBiomes = biomeEdge;
+    }
   }
 
   public get mesh(): THREE.Mesh | null {
@@ -188,7 +613,12 @@ export class Chunk {
     ) {
       return Block.AIR;
     }
-    return this.data[this.getIndex(x, y, z)] as Block;
+    if (this.legacyData) {
+      return this.legacyData[this.getIndex(x, y, z)] as Block;
+    }
+    const sec = this.sectionBlocks[y >> 4];
+    if (!sec) return Block.AIR;
+    return sec[((y & 15) * CHUNK_DEPTH + z) * CHUNK_WIDTH + x] as Block;
   }
 
   public setBlock(x: number, y: number, z: number, block: Block) {
@@ -203,11 +633,24 @@ export class Chunk {
       return;
     }
     const idx = this.getIndex(x, y, z);
-    const prev = this.data[idx];
+    const prev = this.getBlockAtIndex(idx);
     if (prev === Block.SPAWNER || block === Block.SPAWNER) {
       this.spawnersDirty = true;
     }
-    this.data[idx] = block;
+    if (this.legacyData) {
+      this.legacyData[idx] = block;
+    }
+    const s = y >> 4;
+    let sec = this.sectionBlocks[s];
+    if (!sec) {
+      if (block !== Block.AIR) {
+        sec = new Uint8Array(SECTION_VOLUME);
+        sec[idx & 0xfff] = block;
+        this.sectionBlocks[s] = sec;
+      }
+    } else {
+      sec[idx & 0xfff] = block;
+    }
     this.markSectionDirty(y);
     this.isLightDirty = true;
     this.isModified = true;
@@ -219,14 +662,22 @@ export class Chunk {
     this.spawnerCoords = [];
     const W = CHUNK_WIDTH;
     const D = CHUNK_DEPTH;
-    const H = CHUNK_HEIGHT;
-    for (let y = 1; y < H - 1; y++) {
-      const yBase = y * D * W;
-      for (let z = 0; z < D; z++) {
-        const zBase = yBase + z * W;
-        for (let x = 0; x < W; x++) {
-          if (this.data[zBase + x] === Block.SPAWNER) {
-            this.spawnerCoords.push([this.worldX + x, y, this.worldZ + z]);
+    for (let s = 0; s < SECTIONS_PER_CHUNK; s++) {
+      const sec = this.legacyData ? null : this.sectionBlocks[s];
+      if (!this.legacyData && !sec) continue;
+      const yMin = s === 0 ? 1 : 0;
+      const yMax = s === SECTIONS_PER_CHUNK - 1 ? SECTION_HEIGHT - 1 : SECTION_HEIGHT;
+      const yWorldBase = s * SECTION_HEIGHT;
+      for (let ly = yMin; ly < yMax; ly++) {
+        const wy = yWorldBase + ly;
+        const yBase = this.legacyData ? wy * D * W : ly * D * W;
+        const src = this.legacyData ?? sec!;
+        for (let z = 0; z < D; z++) {
+          const zBase = yBase + z * W;
+          for (let x = 0; x < W; x++) {
+            if (src[zBase + x] === Block.SPAWNER) {
+              this.spawnerCoords.push([this.worldX + x, wy, this.worldZ + z]);
+            }
           }
         }
       }
@@ -241,7 +692,13 @@ export class Chunk {
     if (x < 0 || x >= CHUNK_WIDTH || z < 0 || z >= CHUNK_DEPTH) {
       return 0xf0;
     }
-    return this.light[this.getIndex(x, y, z)];
+    if (this.legacyLight) {
+      return this.legacyLight[this.getIndex(x, y, z)];
+    }
+    const s = y >> 4;
+    const sec = this.sectionLight[s];
+    if (!sec) return this.sectionDefaultLight[s];
+    return sec[((y & 15) * CHUNK_DEPTH + z) * CHUNK_WIDTH + x];
   }
 
   public getSkyLight(x: number, y: number, z: number): number {
@@ -263,11 +720,21 @@ export class Chunk {
     ) {
       return 0;
     }
-    return this.rgbLight[this.getIndex(x, y, z)];
+    if (this.legacyRgbLight) {
+      return this.legacyRgbLight[this.getIndex(x, y, z)];
+    }
+    const sec = this.sectionRgbLight[y >> 4];
+    if (!sec) return 0;
+    return sec[((y & 15) * CHUNK_DEPTH + z) * CHUNK_WIDTH + x];
   }
 
   public computeLighting(neighborData?: NeighborChunkLightData, hasSkyLight: boolean = true) {
-    computeChunkLighting(this.data, neighborData, this.light, hasSkyLight, this.rgbLight);
+    this.copyData(lightingDataScratch);
+    this.copyLight(lightingOutScratch);
+    this.copyRgbLight(lightingRgbScratch);
+    computeChunkLighting(lightingDataScratch, neighborData, lightingOutScratch, hasSkyLight, lightingRgbScratch);
+    this.loadLight(lightingOutScratch);
+    this.loadRgbLight(lightingRgbScratch);
     this.isLightDirty = false;
   }
 
@@ -369,11 +836,11 @@ export class Chunk {
     updatedRgbLight?: Uint16Array
   ) {
     if (updatedLight && updatedLight.length === CHUNK_VOLUME) {
-      this.light.set(updatedLight);
+      this.loadLight(updatedLight);
       this.isLightDirty = false;
     }
     if (updatedRgbLight && updatedRgbLight.length === CHUNK_VOLUME) {
-      this.rgbLight.set(updatedRgbLight);
+      this.loadRgbLight(updatedRgbLight);
     }
 
     for (const entry of result.sections) {
@@ -455,11 +922,11 @@ export class Chunk {
     updatedRgbLight?: Uint16Array
   ): { solid: THREE.Mesh | null; cutout: THREE.Mesh | null; water: THREE.Mesh | null } {
     if (updatedLight && updatedLight.length === CHUNK_VOLUME) {
-      this.light.set(updatedLight);
+      this.loadLight(updatedLight);
       this.isLightDirty = false;
     }
     if (updatedRgbLight && updatedRgbLight.length === CHUNK_VOLUME) {
-      this.rgbLight.set(updatedRgbLight);
+      this.loadRgbLight(updatedRgbLight);
     }
 
     this.disposeMeshes();
@@ -567,15 +1034,18 @@ export class Chunk {
     }
 
     const maskToBuild = sectionMask ?? (this.dirtySectionsMask || ALL_SECTIONS_MASK);
+    const dataFlat = this.copyData(lightingDataScratch);
+    const lightFlat = this.copyLight(lightingOutScratch);
+    const rgbFlat = this.copyRgbLight(lightingRgbScratch);
     if (scene) {
       const secRes = meshChunkSections(
         this.chunkX,
         this.chunkZ,
-        this.data,
-        this.light,
+        dataFlat,
+        lightFlat,
         this.biomes,
         neighborData,
-        { smoothLighting, seaLevel: TerrainGenerator.SEA_LEVEL, rgbLight: this.rgbLight },
+        { smoothLighting, seaLevel: TerrainGenerator.SEA_LEVEL, rgbLight: rgbFlat },
         maskToBuild
       );
       this.applySectionMeshes(
@@ -593,11 +1063,11 @@ export class Chunk {
     const meshed = meshChunkData(
       this.chunkX,
       this.chunkZ,
-      this.data,
-      this.light,
+      dataFlat,
+      lightFlat,
       this.biomes,
       neighborData,
-      { smoothLighting, seaLevel: TerrainGenerator.SEA_LEVEL, rgbLight: this.rgbLight }
+      { smoothLighting, seaLevel: TerrainGenerator.SEA_LEVEL, rgbLight: rgbFlat }
     );
 
     return this.applyMeshedBuffers(
@@ -618,7 +1088,13 @@ export class Chunk {
     this.torchPositions = [];
   }
 
-  public dispose() {
-    this.disposeMeshes();
+  public dispose(scene?: THREE.Scene | null) {
+    this.disposeMeshes(scene);
+    this.sectionBlocks.fill(null);
+    this.sectionLight.fill(null);
+    this.sectionRgbLight.fill(null);
+    this.legacyData = null;
+    this.legacyLight = null;
+    this.legacyRgbLight = null;
   }
 }
