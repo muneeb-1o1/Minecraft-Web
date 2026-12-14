@@ -185,6 +185,9 @@ export class SessionManager {
   private helloBurstTimer: ReturnType<typeof setInterval> | null = null;
   private wasConnectedOnce: boolean = false;
   private lastWelcomeSentMs: Map<string, number> = new Map();
+  public maxSurvivalEditReach: number = 14;
+  public maxCreativeEditReach: number = 24;
+  private editViolations: Map<string, { count: number; windowStart: number }> = new Map();
 
   // Engine UI & Gameplay Callbacks
   public onChatMessage?: (sender: string, text: string, kind: 'chat' | 'system' | 'death') => void;
@@ -1045,11 +1048,47 @@ export class SessionManager {
     });
   }
 
+  private isRemoteEditAllowed(peerId: string, dim: WorkerDimension, x: number, y: number, z: number): boolean {
+    if (!this.isHost) return true;
+    if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) {
+      return false;
+    }
+    const pose = this.remotePoses.get(peerId);
+    if (!pose) {
+      return this.peers.has(peerId);
+    }
+    if (pose.dim !== dim) {
+      return false;
+    }
+    const maxReach = pose.gm === 'creative' ? this.maxCreativeEditReach : this.maxSurvivalEditReach;
+    const dx = x + 0.5 - pose.x;
+    const dy = y + 0.5 - (pose.y + 1.0);
+    const dz = z + 0.5 - pose.z;
+    return dx * dx + dy * dy + dz * dz <= maxReach * maxReach;
+  }
+
+  private recordEditViolation(peerId: string): boolean {
+    const now = Date.now();
+    let entry = this.editViolations.get(peerId);
+    if (!entry || now - entry.windowStart > 30_000) {
+      entry = { count: 0, windowStart: now };
+      this.editViolations.set(peerId, entry);
+    }
+    entry.count++;
+    if (this.isHost && entry.count >= 12) {
+      this.editViolations.delete(peerId);
+      this.kickPeer(peerId, 'Invalid block edit reach');
+      return true;
+    }
+    return false;
+  }
+
   private removePeerInternal(peerId: string, reason?: string, relayNewHostId?: string) {
     const existing = this.peers.get(peerId);
     this.peers.delete(peerId);
     this.remotePoses.delete(peerId);
     this.lastWelcomeSentMs.delete(peerId);
+    this.editViolations.delete(peerId);
 
     if (existing) {
       this.onChatMessage?.('Server', `§e${existing.name} left the game`, 'system');
@@ -1161,6 +1200,10 @@ export class SessionManager {
       }
       case 'block_set': {
         if (pkt.peerId === this.peerId) return;
+        if (this.isHost && !this.isRemoteEditAllowed(pkt.peerId, pkt.dim, pkt.x, pkt.y, pkt.z)) {
+          this.recordEditViolation(pkt.peerId);
+          return;
+        }
         const prev = adapter.world.getBlock(pkt.x, pkt.y, pkt.z);
         adapter.world.setBlockInDimension(pkt.dim, pkt.x, pkt.y, pkt.z, pkt.block, { isRemote: true });
         this.onRemoteBlockFx?.(pkt.dim, pkt.x, pkt.y, pkt.z, pkt.block, pkt.fx, pkt.prevBlock ?? prev);
@@ -1168,7 +1211,16 @@ export class SessionManager {
       }
       case 'block_batch': {
         if (pkt.peerId === this.peerId) return;
-        adapter.world.setBlocksBatchInDimension(pkt.dim, pkt.edits, { isRemote: true });
+        let edits = pkt.edits;
+        if (this.isHost) {
+          const valid = pkt.edits.filter((e) => this.isRemoteEditAllowed(pkt.peerId, pkt.dim, e.x, e.y, e.z));
+          if (valid.length < pkt.edits.length) {
+            this.recordEditViolation(pkt.peerId);
+          }
+          if (valid.length === 0) return;
+          edits = valid;
+        }
+        adapter.world.setBlocksBatchInDimension(pkt.dim, edits, { isRemote: true });
         return;
       }
       case 'time_weather': {
@@ -1260,6 +1312,7 @@ export class SessionManager {
     this.peers.clear();
     this.remotePoses.clear();
     this.lastWelcomeSentMs.clear();
+    this.editViolations.clear();
     this.wasConnectedOnce = false;
     this.isActive = false;
     this.isHost = false;

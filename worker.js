@@ -88,7 +88,7 @@ export class GameRoom {
   }
 
   async webSocketMessage(ws, message) {
-    if (typeof message !== 'string' || message.length > 512 * 1024) return;
+    if (typeof message !== 'string' || message.length > 1024 * 1024) return;
     const meta = ws.deserializeAttachment();
     if (!meta?.peerId) return;
 

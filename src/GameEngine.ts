@@ -551,6 +551,7 @@ export class Game {
     this.dayNight.setCloudQuality(cfg.cloudQuality);
     this.dayNight.setCloudSteps?.(cfg.cloudSteps);
     this.dayNight.setRealisticClouds(vCfg.realisticClouds && normalized !== 'potato' && normalized !== 'low');
+    this.mobManager?.setMobCapForPreset(normalized);
     if (this.isInGame) {
       this.world.renderDistance = cfg.renderDistance;
       this.world.pruneChunksOutsideRenderDistance?.(this.player?.position.x, this.player?.position.z);
@@ -1576,6 +1577,7 @@ export class Game {
     this.interaction.world = this.world;
     this.splashSystem.world = this.world;
     this.weatherSystem.world = this.world;
+    this.weatherSystem.setSeed(this.world.generator.seed);
     this.lastAtmosPx = Number.NaN;
     this.lastAtmosPz = Number.NaN;
     this.lastBiomeBlockX = Number.NaN;
@@ -1592,6 +1594,8 @@ export class Game {
     }
 
     this.mobManager = new MobManager(this.scene, this.world, this.sounds);
+    this.mobManager.setSeed(this.world.generator.seed);
+    this.mobManager.setMobCapForPreset(this.activeGraphicsPreset);
     this.mobManager.particleSystem = this.particleEmitter;
     this.mobManager.particleEmitter = (type, pos) => {
       if (type === 'explosion') {
@@ -1891,7 +1895,7 @@ export class Game {
           } else if (coopActive) {
             this.interaction.updatePassiveEntities(dt);
           }
-          this.mobManager.syncVisuals(this.simClock.alpha, dt);
+          this.mobManager.syncVisuals(this.simClock.alpha, dt, this.player.position);
           this.remotePlayers?.update(dt, this.world.currentDimension);
           this.tickMultiplayer(dt);
           const activeBoss = this.mobManager.getActiveBossInfo();

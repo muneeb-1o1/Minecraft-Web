@@ -3048,7 +3048,7 @@ export class Mob {
     }
   }
 
-  public syncVisuals(alpha: number, visualDt: number): void {
+  public syncVisuals(alpha: number, visualDt: number, animate: boolean = true): void {
     if (!this.isAlive) return;
     const a = THREE.MathUtils.clamp(alpha, 0, 1);
     if (this.prevPosition.distanceToSquared(this.position) > 16) {
@@ -3062,7 +3062,9 @@ export class Mob {
     while (rotDiff < -Math.PI) rotDiff += Math.PI * 2;
     this.group.rotation.y = this.prevRotationY + rotDiff * a;
 
-    this.updateAnimations(visualDt);
+    if (animate) {
+      this.updateAnimations(visualDt);
+    }
   }
 
   public update(

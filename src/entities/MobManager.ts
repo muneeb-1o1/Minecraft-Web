@@ -10,6 +10,13 @@ import { ArrowEntity } from './ArrowEntity';
 import type { WorkerDimension } from '../world/ChunkWorker';
 import type { SerializedMobSnapshotEntry } from '../multiplayer/Protocol';
 import type { PathfindBudget } from './MobPathfinder';
+import { SeededRng } from '../core/Rng';
+
+export function computeMobAnimLodStride(distSq: number): 1 | 2 | 4 {
+  if (distSq <= 24 * 24) return 1;
+  if (distSq <= 42 * 42) return 2;
+  return 4;
+}
 
 export class MobManager {
   public mobs: Mob[] = [];
@@ -25,8 +32,10 @@ export class MobManager {
   private world: World;
   private sounds: SoundManager;
 
-  // Max active mobs in simulation radius (sparse and natural)
-  private readonly MAX_MOBS = 16;
+  // Max active mobs in simulation radius (scaled by graphics preset)
+  public maxMobs: number = 16;
+  public rng: SeededRng;
+  private animTickCounter: number = 0;
   private spawnTimer: number = 8.0;
   private aquaticSpawnTimer: number = 1.0;
 
@@ -60,6 +69,8 @@ export class MobManager {
     this.scene = scene;
     this.world = world;
     this.sounds = sounds;
+    const worldSeed = (world as { generator?: { seed?: number } })?.generator?.seed ?? 2026;
+    this.rng = new SeededRng((worldSeed | 0) ^ 0x4d4f4253);
 
     this.particleGroup = new THREE.Group();
     this.scene.add(this.particleGroup);
@@ -89,6 +100,20 @@ export class MobManager {
       this.sharedExplosionGeo,
       this.sharedBurnGeo
     ]);
+  }
+
+  public setSeed(seed: number | string): void {
+    this.rng.reset(typeof seed === 'number' ? ((seed | 0) ^ 0x4d4f4253) : `${seed}:mobs`);
+  }
+
+  public setMobCapForPreset(preset: string): void {
+    const p = (preset || '').toLowerCase();
+    if (p === 'potato') this.maxMobs = 8;
+    else if (p === 'low') this.maxMobs = 12;
+    else if (p === 'high') this.maxMobs = 20;
+    else if (p === 'ultra') this.maxMobs = 24;
+    else if (p === 'cinematic') this.maxMobs = 28;
+    else this.maxMobs = 16;
   }
 
   public spawnMob(type: MobType, x: number, y: number, z: number, explicitId?: number): Mob {
@@ -197,7 +222,7 @@ export class MobManager {
       }
     }
 
-    if (this.mobs.length >= this.MAX_MOBS) return;
+    if (this.mobs.length >= this.maxMobs) return;
 
     const pChunkX = Math.floor(playerPos.x) >> 4;
     const pChunkZ = Math.floor(playerPos.z) >> 4;
@@ -209,7 +234,7 @@ export class MobManager {
 
         const spawners = chunk.getSpawnerPositions();
         for (let s = 0; s < spawners.length; s++) {
-          if (this.mobs.length >= this.MAX_MOBS) return;
+          if (this.mobs.length >= this.maxMobs) return;
           const [sx, sy, sz] = spawners[s];
           const dx = sx + 0.5 - playerPos.x;
           const dy = sy + 0.5 - playerPos.y;
@@ -246,8 +271,8 @@ export class MobManager {
           }
 
           for (let attempt = 0; attempt < 4; attempt++) {
-            const ox = sx + Math.floor((Math.random() - 0.5) * 5);
-            const oz = sz + Math.floor((Math.random() - 0.5) * 5);
+            const ox = sx + Math.floor((this.rng.next() - 0.5) * 5);
+            const oz = sz + Math.floor((this.rng.next() - 0.5) * 5);
             const b = this.world.getBlock(ox, sy, oz);
             const above = this.world.getBlock(ox, sy + 1, oz);
             if (b === Block.AIR && above === Block.AIR) {
@@ -297,16 +322,16 @@ export class MobManager {
   public spawnNaturalHerds(playerPos: THREE.Vector3) {
     // 1. Natural animal herd (2-3 cows/sheep/pigs/rabbits)
     const animalTypes = [MobType.COW, MobType.SHEEP, MobType.PIG, MobType.RABBIT];
-    const herdType = animalTypes[Math.floor(Math.random() * animalTypes.length)];
-    const herdAngle = Math.random() * Math.PI * 2;
-    const herdDist = 24 + Math.random() * 10;
+    const herdType = animalTypes[Math.floor(this.rng.next() * animalTypes.length)];
+    const herdAngle = this.rng.next() * Math.PI * 2;
+    const herdDist = 24 + this.rng.next() * 10;
     const centerX = Math.floor(playerPos.x + Math.sin(herdAngle) * herdDist);
     const centerZ = Math.floor(playerPos.z + Math.cos(herdAngle) * herdDist);
 
-    const herdCount = 2 + Math.floor(Math.random() * 2); // 2 or 3 animals
+    const herdCount = 2 + Math.floor(this.rng.next() * 2); // 2 or 3 animals
     for (let i = 0; i < herdCount; i++) {
-      const offsetX = centerX + Math.floor((Math.random() - 0.5) * 5);
-      const offsetZ = centerZ + Math.floor((Math.random() - 0.5) * 5);
+      const offsetX = centerX + Math.floor((this.rng.next() - 0.5) * 5);
+      const offsetZ = centerZ + Math.floor((this.rng.next() - 0.5) * 5);
       const y = this.world.getSafeSpawnHeight(offsetX, offsetZ);
       const blockBelow = this.world.getBlock(offsetX, y - 1, offsetZ);
       if (blockBelow === Block.GRASS || blockBelow === Block.MOSS_BLOCK) {
@@ -335,11 +360,11 @@ export class MobManager {
 
     // 3. Search nearby water to spawn swimming fish schools
     for (let search = 0; search < 32; search++) {
-      const fx = Math.floor(playerPos.x + (Math.random() - 0.5) * 48);
-      const fz = Math.floor(playerPos.z + (Math.random() - 0.5) * 48);
+      const fx = Math.floor(playerPos.x + (this.rng.next() - 0.5) * 48);
+      const fz = Math.floor(playerPos.z + (this.rng.next() - 0.5) * 48);
       for (let fy = 20; fy <= 48; fy++) {
         if (this.world.getBlock(fx, fy, fz) === Block.WATER) {
-          const fishType = Math.random() < 0.5 ? MobType.COD : MobType.SALMON;
+          const fishType = this.rng.next() < 0.5 ? MobType.COD : MobType.SALMON;
           this.spawnMob(fishType, fx + 0.5, fy + 0.5, fz + 0.5);
           this.spawnMob(fishType, fx + 1.2, fy + 0.5, fz + 0.8);
           this.spawnMob(fishType, fx - 0.8, fy + 0.5, fz + 1.1);
@@ -352,7 +377,7 @@ export class MobManager {
 
   public update(dt: number, playerPos: THREE.Vector3, dayNight: DayNightCycle, playerHeldItemId: number = 0) {
     if (this.remoteGuestMode) {
-      this.syncVisuals(1, dt);
+      this.syncVisuals(1, dt, playerPos);
       return;
     }
     this.stepSimulation(dt, playerPos, dayNight, playerHeldItemId, true);
@@ -368,6 +393,7 @@ export class MobManager {
   ) {
     if (this.remoteGuestMode) return;
 
+    this.animTickCounter = (this.animTickCounter + 1) | 0;
     const pathBudget: PathfindBudget = { remainingNodes: 256 };
 
     // Immediately manifest the Ender Dragon when entering The End
@@ -422,6 +448,13 @@ export class MobManager {
         mob.daylightBurnTimer = 0;
       }
 
+      const dx = mob.position.x - playerPos.x;
+      const dy = mob.position.y - playerPos.y;
+      const dz = mob.position.z - playerPos.z;
+      const distSqToPlayer = dx * dx + dy * dy + dz * dz;
+      const lodStride = computeMobAnimLodStride(distSqToPlayer);
+      const animateMob = runAnimations && (((this.animTickCounter + mob.id) % lodStride) === 0);
+
       mob.update(
         dt,
         this.world,
@@ -431,7 +464,7 @@ export class MobManager {
         this.mobs,
         playerHeldItemId,
         pathBudget,
-        runAnimations
+        animateMob
       );
 
       // If mob died, spawn death poof particles and valid item drops (count > 0)
@@ -505,7 +538,7 @@ export class MobManager {
     }
   }
 
-  public syncVisuals(alpha: number, dt: number) {
+  public syncVisuals(alpha: number, dt: number, playerPos?: THREE.Vector3) {
     if (this.remoteGuestMode) {
       const blend = 1 - Math.exp(-12.0 * dt);
       for (const mob of this.mobs) {
@@ -530,9 +563,20 @@ export class MobManager {
       return;
     }
 
+    if (playerPos) {
+      this.animTickCounter = (this.animTickCounter + 1) | 0;
+    }
     for (const mob of this.mobs) {
       if (!mob.isAlive) continue;
-      mob.syncVisuals(alpha, dt);
+      let animate = true;
+      if (playerPos) {
+        const dx = mob.position.x - playerPos.x;
+        const dy = mob.position.y - playerPos.y;
+        const dz = mob.position.z - playerPos.z;
+        const stride = computeMobAnimLodStride(dx * dx + dy * dy + dz * dz);
+        animate = ((this.animTickCounter + mob.id) % stride) === 0;
+      }
+      mob.syncVisuals(alpha, dt, animate);
     }
 
     // 4. Update particle effects (death poof, explosions, fire)
@@ -573,9 +617,9 @@ export class MobManager {
       if (!this.dragonDefeated && !this.mobs.some((m) => m.type === MobType.ENDER_DRAGON)) {
         this.spawnMob(MobType.ENDER_DRAGON, 0, 74, 0);
       }
-      if (this.mobs.length >= this.MAX_MOBS) return;
-      const angle = Math.random() * Math.PI * 2;
-      const dist = 12 + Math.random() * 24;
+      if (this.mobs.length >= this.maxMobs) return;
+      const angle = this.rng.next() * Math.PI * 2;
+      const dist = 12 + this.rng.next() * 24;
       const x = Math.floor(Math.sin(angle) * dist);
       const z = Math.floor(Math.cos(angle) * dist);
       if (!this.world.getChunk(x >> 4, z >> 4)) return;
@@ -588,20 +632,20 @@ export class MobManager {
       return;
     }
 
-    if (this.mobs.length >= this.MAX_MOBS) return;
+    if (this.mobs.length >= this.maxMobs) return;
 
     if (this.world.currentDimension === 'nether') {
       // Nether mob spawning algorithm (only inside already-loaded chunks)
-      const angle = Math.random() * Math.PI * 2;
-      const dist = 24 + Math.random() * 18;
+      const angle = this.rng.next() * Math.PI * 2;
+      const dist = 24 + this.rng.next() * 18;
       const x = Math.floor(playerPos.x + Math.sin(angle) * dist);
       const z = Math.floor(playerPos.z + Math.cos(angle) * dist);
       if (!this.world.getChunk(x >> 4, z >> 4)) return;
 
-      const roll = Math.random();
+      const roll = this.rng.next();
       if (roll < 0.28) {
         // Ghast spawn high up in open cavern (y = 26..46)
-        const ghastY = 26 + Math.floor(Math.random() * 18);
+        const ghastY = 26 + Math.floor(this.rng.next() * 18);
         if (this.world.getBlock(x, ghastY, z) === Block.AIR) {
           this.spawnMob(MobType.GHAST, x + 0.5, ghastY, z + 0.5);
         }
@@ -615,10 +659,10 @@ export class MobManager {
         // Zombie Pigman pack (1 to 3 pigmen)
         const safeY = this.world.getLoadedOrEstimatedHeight(x, z);
         if (safeY > 5 && safeY < 60) {
-          const packSize = 1 + Math.floor(Math.random() * 3);
+          const packSize = 1 + Math.floor(this.rng.next() * 3);
           for (let p = 0; p < packSize; p++) {
-            const px = x + Math.floor((Math.random() - 0.5) * 4);
-            const pz = z + Math.floor((Math.random() - 0.5) * 4);
+            const px = x + Math.floor((this.rng.next() - 0.5) * 4);
+            const pz = z + Math.floor((this.rng.next() - 0.5) * 4);
             if (!this.world.getChunk(px >> 4, pz >> 4)) continue;
             const py = this.world.getLoadedOrEstimatedHeight(px, pz);
             this.spawnMob(MobType.ZOMBIE_PIGMAN, px + 0.5, py + 0.1, pz + 0.5);
@@ -629,8 +673,8 @@ export class MobManager {
     }
 
     // 1. Underground Dark Cave monster spawning (only inside already-loaded chunks)
-    const caveAngle = Math.random() * Math.PI * 2;
-    const caveDist = 16 + Math.random() * 24;
+    const caveAngle = this.rng.next() * Math.PI * 2;
+    const caveDist = 16 + this.rng.next() * 24;
     const caveX = Math.floor(playerPos.x + Math.sin(caveAngle) * caveDist);
     const caveZ = Math.floor(playerPos.z + Math.cos(caveAngle) * caveDist);
     if (this.world.getChunk(caveX >> 4, caveZ >> 4)) {
@@ -639,8 +683,8 @@ export class MobManager {
         const floorBlock = this.world.getBlock(caveX, cy - 1, caveZ);
         if (block === Block.AIR && BLOCK_DEFS[floorBlock]?.solid && floorBlock !== Block.LAVA && floorBlock !== Block.WATER) {
           if (!this.isExposedToSky(caveX, cy, caveZ)) {
-            if (Math.random() < 0.45) {
-              const r = Math.random();
+            if (this.rng.next() < 0.45) {
+              const r = this.rng.next();
               const mob =
                 r < 0.30
                   ? MobType.ZOMBIE
@@ -660,15 +704,15 @@ export class MobManager {
     }
 
     // 2. Aquatic swimming fish spawning in oceans and rivers
-    if (Math.random() < 0.35) {
+    if (this.rng.next() < 0.35) {
       if (this.trySpawnAquaticFish(playerPos)) {
         return;
       }
     }
 
     // 3. Surface spawning (Plains, Forests, Mountains, Deserts, Villages) - loaded chunks only!
-    const angle = Math.random() * Math.PI * 2;
-    const dist = 24 + Math.random() * 18;
+    const angle = this.rng.next() * Math.PI * 2;
+    const dist = 24 + this.rng.next() * 18;
     const x = Math.floor(playerPos.x + Math.sin(angle) * dist);
     const z = Math.floor(playerPos.z + Math.cos(angle) * dist);
     if (!this.world.getChunk(x >> 4, z >> 4)) return;
@@ -681,7 +725,7 @@ export class MobManager {
     const distToVillage = Math.hypot(x - 23, z - 7);
     if (distToVillage < 18) {
       const villagerCount = this.mobs.filter(m => m.type === MobType.VILLAGER).length;
-      if (villagerCount < 3 && Math.random() < 0.4) {
+      if (villagerCount < 3 && this.rng.next() < 0.4) {
         this.spawnMob(MobType.VILLAGER, x + 0.5, y + 0.1, z + 0.5);
         return;
       }
@@ -689,8 +733,8 @@ export class MobManager {
 
     if (dayNight.isNight) {
       // Night-time: hostile mob on surface (35% chance)
-      if (Math.random() < 0.35) {
-        const r = Math.random();
+      if (this.rng.next() < 0.35) {
+        const r = this.rng.next();
         const hostileType =
           r < 0.28
             ? MobType.ZOMBIE
@@ -712,7 +756,7 @@ export class MobManager {
         surfaceBlock === Block.SNOW ||
         surfaceBlock === Block.SAND;
 
-      if (validSurface && Math.random() < 0.30) {
+      if (validSurface && this.rng.next() < 0.30) {
         let pool: MobType[];
         if (biome === BiomeType.FOREST) {
           pool = [MobType.WOLF, MobType.COW, MobType.SHEEP, MobType.RABBIT, MobType.BEE];
@@ -732,7 +776,7 @@ export class MobManager {
           pool = [MobType.COW, MobType.PIG, MobType.SHEEP, MobType.CHICKEN, MobType.RABBIT, MobType.BEE];
         }
         if (pool.length > 0) {
-          const chosen = pool[Math.floor(Math.random() * pool.length)];
+          const chosen = pool[Math.floor(this.rng.next() * pool.length)];
           const spawnY = chosen === MobType.BEE ? y + 1.3 : y + 0.1;
           this.spawnMob(chosen, x + 0.5, spawnY, z + 0.5);
         }
@@ -764,8 +808,8 @@ export class MobManager {
 
     // Scan loaded nearby chunks for water bodies within 28 blocks of player
     for (let attempts = 0; attempts < 14; attempts++) {
-      const angle = Math.random() * Math.PI * 2;
-      const dist = 8 + Math.random() * 20;
+      const angle = this.rng.next() * Math.PI * 2;
+      const dist = 8 + this.rng.next() * 20;
       const wx = Math.floor(playerPos.x + Math.sin(angle) * dist);
       const wz = Math.floor(playerPos.z + Math.cos(angle) * dist);
       if (!this.world.getChunk(wx >> 4, wz >> 4)) continue;
@@ -773,16 +817,16 @@ export class MobManager {
       for (let wy = 20; wy <= 48; wy++) {
         if (this.world.getBlock(wx, wy, wz) === Block.WATER) {
           const isDeepWater = wy <= 44 && this.world.getBlock(wx, wy + 2, wz) === Block.WATER;
-          if (isDeepWater && Math.random() < 0.28) {
+          if (isDeepWater && this.rng.next() < 0.28) {
             this.spawnMob(MobType.SQUID, wx + 0.5, wy + 0.4, wz + 0.5);
             return true;
           }
-          const schoolType = Math.random() < 0.5 ? MobType.COD : MobType.SALMON;
+          const schoolType = this.rng.next() < 0.5 ? MobType.COD : MobType.SALMON;
           this.spawnMob(schoolType, wx + 0.5, wy + 0.4, wz + 0.5);
-          if (Math.random() < 0.75) {
+          if (this.rng.next() < 0.75) {
             this.spawnMob(schoolType, wx + 0.9, wy + 0.4, wz + 0.8);
           }
-          if (Math.random() < 0.5) {
+          if (this.rng.next() < 0.5) {
             this.spawnMob(schoolType, wx - 0.6, wy + 0.5, wz + 0.3);
           }
           return true;
@@ -830,14 +874,14 @@ export class MobManager {
     for (let i = 0; i < count; i++) {
       const mesh = new THREE.Mesh(this.sharedHeartGeo, this.sharedHeartMat);
       mesh.position.set(
-        pos.x + (Math.random() - 0.5) * 0.6,
-        pos.y + 0.6 + Math.random() * 0.4,
-        pos.z + (Math.random() - 0.5) * 0.6
+        pos.x + (this.rng.next() - 0.5) * 0.6,
+        pos.y + 0.6 + this.rng.next() * 0.4,
+        pos.z + (this.rng.next() - 0.5) * 0.6
       );
       const vel = new THREE.Vector3(
-        (Math.random() - 0.5) * 0.5,
-        0.8 + Math.random() * 0.6,
-        (Math.random() - 0.5) * 0.5
+        (this.rng.next() - 0.5) * 0.5,
+        0.8 + this.rng.next() * 0.6,
+        (this.rng.next() - 0.5) * 0.5
       );
       this.particleGroup.add(mesh);
       mesh.userData = { vel, age: 0, maxAge: 0.8 };
@@ -852,14 +896,14 @@ export class MobManager {
     for (let i = 0; i < count; i++) {
       const mesh = new THREE.Mesh(this.sharedPoofGeo, this.sharedPoofMat);
       mesh.position.set(
-        pos.x + (Math.random() - 0.5) * 0.6,
-        pos.y + 0.5 + (Math.random() - 0.5) * 0.6,
-        pos.z + (Math.random() - 0.5) * 0.6
+        pos.x + (this.rng.next() - 0.5) * 0.6,
+        pos.y + 0.5 + (this.rng.next() - 0.5) * 0.6,
+        pos.z + (this.rng.next() - 0.5) * 0.6
       );
       const vel = new THREE.Vector3(
-        (Math.random() - 0.5) * 2.5,
-        1.0 + Math.random() * 1.5,
-        (Math.random() - 0.5) * 2.5
+        (this.rng.next() - 0.5) * 2.5,
+        1.0 + this.rng.next() * 1.5,
+        (this.rng.next() - 0.5) * 2.5
       );
       this.particleGroup.add(mesh);
       mesh.userData = { vel, age: 0, maxAge: 0.6 };
@@ -870,17 +914,17 @@ export class MobManager {
     this.particleEmitter?.('explosion', pos, radius);
     const count = 36;
     for (let i = 0; i < count; i++) {
-      const pMat = this.sharedExplosionMats[Math.floor(Math.random() * this.sharedExplosionMats.length)];
+      const pMat = this.sharedExplosionMats[Math.floor(this.rng.next() * this.sharedExplosionMats.length)];
       const mesh = new THREE.Mesh(this.sharedExplosionGeo, pMat);
       mesh.position.set(
-        pos.x + (Math.random() - 0.5) * 0.8,
-        pos.y + 0.5 + (Math.random() - 0.5) * 0.8,
-        pos.z + (Math.random() - 0.5) * 0.8
+        pos.x + (this.rng.next() - 0.5) * 0.8,
+        pos.y + 0.5 + (this.rng.next() - 0.5) * 0.8,
+        pos.z + (this.rng.next() - 0.5) * 0.8
       );
       const vel = new THREE.Vector3(
-        (Math.random() - 0.5) * 9.0,
-        2.0 + Math.random() * 6.0,
-        (Math.random() - 0.5) * 9.0
+        (this.rng.next() - 0.5) * 9.0,
+        2.0 + this.rng.next() * 6.0,
+        (this.rng.next() - 0.5) * 9.0
       );
       this.particleGroup.add(mesh);
       mesh.userData = { vel, age: 0, maxAge: 0.8 };
@@ -888,17 +932,17 @@ export class MobManager {
   }
 
   private spawnBurnParticles(pos: THREE.Vector3) {
-    if (Math.random() < 0.6) return;
+    if (this.rng.next() < 0.6) return;
     this.particleEmitter?.('burn', pos);
     const mesh = new THREE.Mesh(this.sharedBurnGeo, this.sharedBurnMat);
     mesh.position.set(
-      pos.x + (Math.random() - 0.5) * 0.4,
-      pos.y + 1.2 + Math.random() * 0.5,
-      pos.z + (Math.random() - 0.5) * 0.4
+      pos.x + (this.rng.next() - 0.5) * 0.4,
+      pos.y + 1.2 + this.rng.next() * 0.5,
+      pos.z + (this.rng.next() - 0.5) * 0.4
     );
     this.particleGroup.add(mesh);
     mesh.userData = {
-      vel: new THREE.Vector3((Math.random() - 0.5) * 0.5, 1.2 + Math.random() * 0.8, (Math.random() - 0.5) * 0.5),
+      vel: new THREE.Vector3((this.rng.next() - 0.5) * 0.5, 1.2 + this.rng.next() * 0.8, (this.rng.next() - 0.5) * 0.5),
       age: 0,
       maxAge: 0.35
     };

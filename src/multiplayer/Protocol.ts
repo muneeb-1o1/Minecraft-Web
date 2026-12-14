@@ -508,7 +508,7 @@ function clampBlockId(v: unknown): Block | null {
 export function parseNetPacket(raw: unknown): NetPacket | null {
   let obj: any = raw;
   if (typeof raw === 'string') {
-    if (raw.length > 512 * 1024) return null;
+    if (raw.length > 1024 * 1024) return null;
     try {
       obj = JSON.parse(raw);
     } catch {
