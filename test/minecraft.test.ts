@@ -52,7 +52,7 @@ import { MainMenu } from '../src/ui/MainMenu.ts';
 import { ArrowEntity, getSharedArrowAssets } from '../src/entities/ArrowEntity.ts';
 import { GhastFireball, getSharedFireballAssets } from '../src/entities/GhastFireball.ts';
 import { ExperienceOrb, getSharedExperienceOrbAssets } from '../src/gameplay/ExperienceOrb.ts';
-import { migrateWorldState } from '../src/persistence/WorldStorage.ts';
+import { CURRENT_SAVE_VERSION, migrateWorldState } from '../src/persistence/WorldStorage.ts';
 import { buildShareUrl, hashSeedString, parseLaunchParams } from '../src/config/ShareLink.ts';
 import { detectRenderCapabilities } from '../src/render/RenderBackend.ts';
 import { DebugScreen } from '../src/ui/DebugScreen.ts';
@@ -2152,7 +2152,7 @@ const getBlockLight = (v: number) => v & 0xf;
 
 // 57. Dual-Channel Voxel Lighting (Skylight + Blocklight BFS)
 test('VoxelLighting: propagates skylight from top and warm blocklight from torches into sealed caves', () => {
-  const data = new Uint8Array(16 * 128 * 16);
+  const data = new Uint8Array(CHUNK_VOLUME);
   const idx = (x: number, y: number, z: number) => (y * 16 + z) * 16 + x;
 
   // Build sealed stone roof at y=60
@@ -2173,7 +2173,7 @@ test('VoxelLighting: propagates skylight from top and warm blocklight from torch
 
 // 58. AO-Aware Greedy Mesher
 test('ChunkMesher: merges flat solid surfaces cleanly with greedy meshing', () => {
-  const data = new Uint8Array(16 * 128 * 16);
+  const data = new Uint8Array(CHUNK_VOLUME);
   const idx = (x: number, y: number, z: number) => (y * 16 + z) * 16 + x;
   for (let x = 0; x < 16; x++) {
     for (let z = 0; z < 16; z++) {
@@ -2190,7 +2190,7 @@ test('ChunkMesher: merges flat solid surfaces cleanly with greedy meshing', () =
 });
 
 // 59. WorldStorage RLE Compression & Persistence Roundtrip
-test('WorldStorage: RLE encodes/decodes 32768-byte chunks losslessly and saves/loads state', async () => {
+test('WorldStorage: RLE encodes/decodes full chunk volumes losslessly and saves/loads state', async () => {
   const gen = new TerrainGenerator(2026, 'default');
   const raw = gen.generateChunkData(0, 0);
   const encoded = rleEncode(raw);
@@ -3037,7 +3037,7 @@ test('ChunkMesher: compact boundary edge slabs match full neighbor mesh & biome 
   };
   const slabNeighbors = extractNeighborBoundarySlabs(fullNeighbors);
 
-  assert.equal(slabNeighbors.nxEdge?.length, 2048);
+  assert.equal(slabNeighbors.nxEdge?.length, TerrainGenerator.CHUNK_DEPTH * TerrainGenerator.CHUNK_HEIGHT);
   assert.equal(slabNeighbors.nxEdgeBiomes?.length, 16);
 
   const meshFull = meshChunkData(0, 0, center.data, center.light, center.biomes, fullNeighbors);
@@ -3378,9 +3378,9 @@ test('MainMenu: updates boot loading bar progress and dismisses boot splash clea
 });
 
 // 83. ChunkSubSections & ChunkMesher: 16x16x16 vertical sections, empty-section skip & border dirty mask propagation
-test('ChunkSubSections: splits 16x128x16 chunk into 8 sections, skips empty sections, and propagates border dirty masks', () => {
+test('ChunkSubSections: splits 16x256x16 chunk into 16 sections, skips empty sections, and propagates border dirty masks', () => {
   assert.equal(SECTION_HEIGHT, 16);
-  assert.equal(SECTIONS_PER_CHUNK, 8);
+  assert.equal(SECTIONS_PER_CHUNK, 16);
 
   const chunk = new Chunk(0, 0);
   chunk.dirtySectionsMask = 0;
@@ -3391,7 +3391,7 @@ test('ChunkSubSections: splits 16x128x16 chunk into 8 sections, skips empty sect
   chunk.markSectionDirty(47); // y%16 === 15 touches section 2 and section 3
   assert.equal(chunk.dirtySectionsMask & 0b00001100, 0b00001100, 'y%16===15 must dirty current and upper neighbor section');
 
-  // Populate only section 1 (y=20..21) leaving sections 0 and 2..7 empty
+  // Populate only section 1 (y=20..21) leaving sections 0 and 2..15 empty
   for (let x = 2; x <= 5; x++) {
     for (let z = 2; z <= 5; z++) {
       chunk.setBlock(x, 20, z, Block.STONE);
@@ -3903,7 +3903,7 @@ test('WorldStorageV2Migration: migrateWorldState upgrades legacy v1 saves withou
   };
 
   const migrated = migrateWorldState(legacyV1);
-  assert.equal(migrated.version, 2);
+  assert.equal(migrated.version, CURRENT_SAVE_VERSION);
   assert.equal(migrated.seed, 98765);
   assert.equal(migrated.modifiedChunks.overworld.length, 1);
   assert.equal(migrated.inventory.slots[0].count, 5);
@@ -3915,8 +3915,8 @@ test('WorldStorageV2Migration: migrateWorldState upgrades legacy v1 saves withou
   assert.deepEqual(migrated.endState, { dragonDefeated: false });
 });
 
-// 96. WorldStorageV2RoundTripAndArchive: persists v2 entities/potions/brewing and packs/unpacks gzip .mcweb archives
-test('WorldStorageV2RoundTripAndArchive: round-trips v2 state and packs/unpacks gzip .mcweb archive cleanly', async () => {
+// 96. WorldStorageV2RoundTripAndArchive: persists v2+ entities/potions/brewing and packs/unpacks gzip .mcweb archives
+test('WorldStorageV2RoundTripAndArchive: round-trips state and packs/unpacks gzip .mcweb archive cleanly', async () => {
   const id = 'test_v2_archive_world';
   const state = migrateWorldState({
     version: 2,
@@ -3958,7 +3958,7 @@ test('WorldStorageV2RoundTripAndArchive: round-trips v2 state and packs/unpacks 
   await WorldStorage.saveWorld(id, state);
   const loaded = await WorldStorage.loadWorld(id);
   assert.ok(loaded);
-  assert.equal(loaded!.version, 2);
+  assert.equal(loaded!.version, CURRENT_SAVE_VERSION);
   assert.equal(loaded!.mobs?.length, 1);
   assert.equal(loaded!.droppedItems?.[0]?.id, ItemId.ENDER_PEARL);
   assert.equal(loaded!.vehicles?.[0]?.kind, 'boat');
@@ -3980,7 +3980,7 @@ test('WorldStorageV2RoundTripAndArchive: round-trips v2 state and packs/unpacks 
   }
   const unpacked = await WorldStorage.unpackWorldArchive(archive);
   assert.equal(unpacked.meta.name, 'Horizon Archive Test');
-  assert.equal(unpacked.state.version, 2);
+  assert.equal(unpacked.state.version, CURRENT_SAVE_VERSION);
   assert.equal(unpacked.state.endState?.dragonDefeated, true);
   assert.equal(unpacked.state.mobs?.[0]?.type, MobType.VILLAGER);
   assert.equal(unpacked.state.droppedItems?.[0]?.count, 2);
@@ -4792,7 +4792,10 @@ test('131. M4.1: Colored RGB Blocklight differentiates Sea Lantern vs Redstone T
     nxRgbLight: west.rgbLight,
     nxBiomes: west.biomes
   });
-  assert.ok(slabs.nxEdgeRgbLight && slabs.nxEdgeRgbLight.length === 2048);
+  assert.ok(
+    slabs.nxEdgeRgbLight &&
+      slabs.nxEdgeRgbLight.length === TerrainGenerator.CHUNK_DEPTH * TerrainGenerator.CHUNK_HEIGHT
+  );
 
   east.computeLighting(
     {

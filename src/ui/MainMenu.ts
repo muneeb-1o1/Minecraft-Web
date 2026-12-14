@@ -1,6 +1,6 @@
 import { SoundManager } from '../audio/SoundManager';
 import { MILESTONE_V1_LIVE_URL, parseLaunchParams } from '../config/ShareLink';
-import { migrateWorldState, SerializedWorldState, WorldStorage } from '../persistence/WorldStorage';
+import { CURRENT_SAVE_VERSION, migrateWorldState, SerializedWorldState, WorldStorage } from '../persistence/WorldStorage';
 import {
   hasAmbiguousRoomCodeChars,
   normalizeRoomCode,
@@ -779,7 +779,7 @@ export class MainMenu {
     const baseState: SerializedWorldState =
       loaded ||
       migrateWorldState({
-        version: 2,
+        version: CURRENT_SAVE_VERSION,
         savedAt: Date.now(),
         seed: meta.seed,
         worldType: meta.worldType,

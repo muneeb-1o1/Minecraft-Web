@@ -198,6 +198,8 @@ export class FluidSimulator {
     }
   }
 
+  public maxTickMs: number = 4.0;
+
   public update(dt: number) {
     if (!this.enabled) return;
     this.waterTimer += dt;
@@ -215,8 +217,13 @@ export class FluidSimulator {
 
     const dirtyChunks = new Set<Chunk>();
     const processBudget = Math.min(pending, 36);
+    const nowMs = () => (typeof performance !== 'undefined' && typeof performance.now === 'function' ? performance.now() : Date.now());
+    const startMs = nowMs();
 
     for (let i = 0; i < processBudget; i++) {
+      if (i > 0 && nowMs() - startMs >= this.maxTickMs) {
+        break;
+      }
       const key = this.updateQueue[this.queueHead++];
       this.queuedKeys.delete(key);
 
