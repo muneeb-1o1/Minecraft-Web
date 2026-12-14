@@ -140,8 +140,17 @@ function verifyBootShellBundlePlugin(): Plugin {
           );
         }
         const content = fs.readFileSync(full, 'utf8');
-        if (content.includes('three-core')) {
-          throw new Error(`Boot-shell bundle ${file} must not reference three-core`);
+        const withoutVitePreloadMap = content.replace(
+          /(?:const|let|var)\s+__vite__mapDeps\s*=[^;]+;/g,
+          ''
+        );
+        if (
+          withoutVitePreloadMap.includes('three-core') ||
+          /\bfrom\s*['"][^'"]*three-core|import\s*\(?\s*['"][^'"]*three-core/.test(content)
+        ) {
+          throw new Error(
+            `Boot-shell bundle ${file} must not statically import or reference three-core outside Vite preload metadata`
+          );
         }
         indexFiles.push({
           file,

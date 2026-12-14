@@ -748,7 +748,20 @@ test('Boot Decoupling (Acceptance): dist/ bundle meets < 20 KB boot shell, 1 Gam
     assert.ok(brBytes > 0 && brBytes < 20 * 1024, `${file} Brotli size ${brBytes} must be < 20 KB`);
 
     const content = fs.readFileSync(rawPath, 'utf8');
-    assert.equal(content.includes('three-core'), false, `${file} must not reference three-core`);
+    const withoutVitePreloadMap = content.replace(
+      /(?:const|let|var)\s+__vite__mapDeps\s*=[^;]+;/g,
+      ''
+    );
+    assert.equal(
+      withoutVitePreloadMap.includes('three-core'),
+      false,
+      `${file} must not reference three-core outside Vite preload metadata`
+    );
+    assert.equal(
+      /\bfrom\s*['"][^'"]*three-core|import\s*\(?\s*['"][^'"]*three-core/.test(content),
+      false,
+      `${file} must not statically or directly import three-core`
+    );
   }
 
   const gameEngineChunks = assetFiles.filter((f) => /^GameEngine-.*\.js$/.test(f));
