@@ -1,4 +1,6 @@
 import { SoundGroup } from '../world/BlockTypes';
+import { AmbientMusicPlayer } from './AmbientMusicPlayer';
+import { AmbienceSynth } from './AmbienceSynth';
 
 export class SoundManager {
   private ctx: AudioContext | null = null;
@@ -13,17 +15,14 @@ export class SoundManager {
   private musicVolume: number = 0.4;
   private sfxVolume: number = 1.0;
   private ambienceVolume: number = 0.8;
-  private isMusicPlaying: boolean = false;
-  private musicTimer: number | null = null;
+  private readonly musicPlayer: AmbientMusicPlayer;
+  private readonly ambienceSynth: AmbienceSynth;
 
   // Pre-generated noise buffers (zero per-sound buffer allocations!)
   private noiseBuffer1s: AudioBuffer | null = null;
   private noiseBuffer3s: AudioBuffer | null = null;
   private pinkNoiseBuffer3s: AudioBuffer | null = null;
 
-  // Ambient music stereo reverb & delay bus
-  private musicReverbInput: GainNode | null = null;
-  private musicPhraseStep: number = 0;
 
   // Concurrent SFX voice limiter & anti-distortion cooldown tracking
   private readonly maxConcurrentVoices: number = 16;
@@ -31,6 +30,22 @@ export class SoundManager {
   private lastSoundTriggerMs: Map<string, number> = new Map();
 
   constructor() {
+    this.musicPlayer = new AmbientMusicPlayer({
+      hasWebAudio: () => this.hasWebAudio(),
+      ensureContext: () => this.ensureContext(),
+      getMusicGain: () => this.musicGain
+    });
+    this.ambienceSynth = new AmbienceSynth({
+      hasWebAudio: () => this.hasWebAudio(),
+      ensureContext: () => this.ensureContext(),
+      getContext: () => this.ctx,
+      getAmbienceGain: () => this.ambienceGain,
+      getMasterGain: () => this.masterGain,
+      getSfxGain: () => this.sfxGain,
+      getNoiseBuffer: (duration, pink) => this.getNoiseBuffer(duration, pink),
+      createNoiseSource: (duration, startTime, pink) => this.createNoiseSource(duration, startTime, pink),
+      tryAcquireVoice: (key, durationMs, minCooldownMs) => this.tryAcquireVoice(key, durationMs, minCooldownMs)
+    });
     // AudioContext will be initialized on first user interaction.
     // Include touchstart & pointerdown because touch controls call preventDefault() on touchstart,
     // which suppresses synthetic click events on mobile browsers.
@@ -122,7 +137,7 @@ export class SoundManager {
       this.ambienceGain.connect(this.masterGain);
 
       this.initCachedNoiseBuffers(this.ctx);
-      this.initMusicReverbBus(this.ctx);
+      this.musicPlayer.initReverbBus(this.ctx);
     }
 
     if (this.ctx.state === 'suspended') {
@@ -172,65 +187,6 @@ export class SoundManager {
       b6 = white * 0.115926;
       pinkOut[i] = Math.max(-1, Math.min(1, sample));
     }
-  }
-
-  private initMusicReverbBus(ctx: AudioContext) {
-    if (!this.musicGain) return;
-    this.musicReverbInput = ctx.createGain();
-    this.musicReverbInput.gain.setValueAtTime(1.0, ctx.currentTime);
-
-    // Algorithmic stereo impulse response + feedback delay tail for lush C418 spatial depth
-    const convolver = ctx.createConvolver();
-    const irSeconds = 2.6;
-    const irLength = Math.floor(ctx.sampleRate * irSeconds);
-    const irBuffer = ctx.createBuffer(2, irLength, ctx.sampleRate);
-    for (let ch = 0; ch < 2; ch++) {
-      const chData = irBuffer.getChannelData(ch);
-      let lp = 0;
-      for (let i = 0; i < irLength; i++) {
-        const decay = Math.pow(1 - i / irLength, 2.4);
-        const white = (Math.random() * 2 - 1) * decay;
-        lp = lp * 0.72 + white * 0.28;
-        chData[i] = lp * 0.45;
-      }
-    }
-    convolver.buffer = irBuffer;
-
-    const wetGain = ctx.createGain();
-    wetGain.gain.setValueAtTime(0.42, ctx.currentTime);
-
-    // Cross-delayed warm echo tail
-    const delayL = ctx.createDelay(1.0);
-    const delayR = ctx.createDelay(1.0);
-    delayL.delayTime.setValueAtTime(0.36, ctx.currentTime);
-    delayR.delayTime.setValueAtTime(0.51, ctx.currentTime);
-
-    const fbL = ctx.createGain();
-    const fbR = ctx.createGain();
-    fbL.gain.setValueAtTime(0.28, ctx.currentTime);
-    fbR.gain.setValueAtTime(0.26, ctx.currentTime);
-
-    const delayFilter = ctx.createBiquadFilter();
-    delayFilter.type = 'lowpass';
-    delayFilter.frequency.setValueAtTime(1600, ctx.currentTime);
-
-    const delayOutGain = ctx.createGain();
-    delayOutGain.gain.setValueAtTime(0.22, ctx.currentTime);
-
-    this.musicReverbInput.connect(convolver);
-    convolver.connect(wetGain);
-    wetGain.connect(this.musicGain);
-
-    this.musicReverbInput.connect(delayL);
-    delayL.connect(fbL);
-    fbL.connect(delayR);
-    delayR.connect(fbR);
-    fbR.connect(delayFilter);
-    delayFilter.connect(delayL);
-
-    delayL.connect(delayOutGain);
-    delayR.connect(delayOutGain);
-    delayOutGain.connect(this.musicGain);
   }
 
   private getNoiseBuffer(duration: number, pink: boolean = false): AudioBuffer {
@@ -1185,285 +1141,27 @@ export class SoundManager {
 
   // C418-inspired emotional generative ambient soundtrack (Rhodes harmonic tones + lush pad + stereo reverb/delay)
   public startAmbientMusic() {
-    if (!this.hasWebAudio()) return;
-    if (this.isMusicPlaying) return;
-    this.isMusicPlaying = true;
-    this.musicPhraseStep = 0;
-    this.scheduleNextMusicNote();
-  }
-
-  private scheduleNextMusicNote() {
-    if (!this.isMusicPlaying) return;
-
-    const ctx = this.ensureContext();
-    const now = ctx.currentTime;
-
-    // Warm F# Major / D# Minor pentatonic & Lydian-inspired C418 chord voicings
-    const progressions: { pad: number[]; melody: number[] }[] = [
-      // F#maj9 ("Sweden" / "Subwoofer Lullaby" warmth)
-      { pad: [92.5, 138.59, 185.0, 233.08, 277.18], melody: [369.99, 415.3, 466.16, 554.37, 622.25] },
-      // D#m9
-      { pad: [77.78, 116.54, 155.56, 233.08, 277.18], melody: [311.13, 369.99, 415.3, 466.16, 554.37] },
-      // Bmaj7
-      { pad: [123.47, 185.0, 233.08, 246.94, 311.13], melody: [369.99, 466.16, 493.88, 622.25, 739.99] },
-      // C#add9
-      { pad: [69.3, 138.59, 207.65, 277.18, 311.13], melody: [415.3, 466.16, 554.37, 622.25, 830.61] }
-    ];
-
-    const chord = progressions[this.musicPhraseStep % progressions.length];
-    this.musicPhraseStep++;
-
-    // Swell a soft low-passed pad chord on every other phrase
-    if (this.musicPhraseStep % 2 === 1) {
-      const padNotes = chord.pad.slice(0, 3);
-      padNotes.forEach((freq, idx) => {
-        this.playPadVoice(freq, now + idx * 0.25, 7.5, (idx - 1) * 0.35);
-      });
-    }
-
-    // Play a 2 to 4 note expressive electric-piano / Rhodes motif scheduled cleanly via ctx.currentTime
-    const motifLength = 2 + Math.floor(Math.random() * 3);
-    let cursor = 0.05;
-    for (let i = 0; i < motifLength; i++) {
-      const freq = chord.melody[Math.floor(Math.random() * chord.melody.length)];
-      const pan = (Math.random() * 2 - 1) * 0.55;
-      const duration = 2.8 + Math.random() * 1.6;
-      this.playRhodesTone(freq, now + cursor, duration, pan);
-      cursor += 0.65 + Math.random() * 1.1;
-    }
-
-    // Peaceful breathing space between phrases (5.5 to 9.5 seconds)
-    const nextMs = (cursor + 3.2 + Math.random() * 4.2) * 1000;
-    this.musicTimer = window.setTimeout(() => {
-      this.scheduleNextMusicNote();
-    }, nextMs);
-  }
-
-  private playRhodesTone(freq: number, startTime: number, duration: number, pan: number = 0) {
-    const ctx = this.ensureContext();
-    if (!this.musicGain) return;
-
-    // Fundamental + bell tine overtone + warm 2nd harmonic
-    const fund = ctx.createOscillator();
-    const harm2 = ctx.createOscillator();
-    const tine = ctx.createOscillator();
-
-    fund.type = 'sine';
-    fund.frequency.setValueAtTime(freq, startTime);
-
-    harm2.type = 'triangle';
-    harm2.frequency.setValueAtTime(freq * 2, startTime);
-
-    tine.type = 'sine';
-    tine.frequency.setValueAtTime(freq * 4, startTime);
-
-    const fundGain = ctx.createGain();
-    fundGain.gain.setValueAtTime(0.0001, startTime);
-    fundGain.gain.linearRampToValueAtTime(0.16, startTime + 0.035);
-    fundGain.gain.exponentialRampToValueAtTime(0.0008, startTime + duration);
-
-    const harm2Gain = ctx.createGain();
-    harm2Gain.gain.setValueAtTime(0.0001, startTime);
-    harm2Gain.gain.linearRampToValueAtTime(0.045, startTime + 0.02);
-    harm2Gain.gain.exponentialRampToValueAtTime(0.0005, startTime + duration * 0.55);
-
-    const tineGain = ctx.createGain();
-    tineGain.gain.setValueAtTime(0.0001, startTime);
-    tineGain.gain.linearRampToValueAtTime(0.035, startTime + 0.008);
-    tineGain.gain.exponentialRampToValueAtTime(0.0005, startTime + 0.25);
-
-    const lp = ctx.createBiquadFilter();
-    lp.type = 'lowpass';
-    lp.frequency.setValueAtTime(2400, startTime);
-    lp.frequency.exponentialRampToValueAtTime(750, startTime + duration);
-
-    const panner = ctx.createStereoPanner ? ctx.createStereoPanner() : null;
-    if (panner) {
-      panner.pan.setValueAtTime(pan, startTime);
-      fund.connect(fundGain);
-      harm2.connect(harm2Gain);
-      tine.connect(tineGain);
-      fundGain.connect(lp);
-      harm2Gain.connect(lp);
-      tineGain.connect(lp);
-      lp.connect(panner);
-      panner.connect(this.musicGain);
-      if (this.musicReverbInput) panner.connect(this.musicReverbInput);
-    } else {
-      fund.connect(fundGain);
-      harm2.connect(harm2Gain);
-      tine.connect(tineGain);
-      fundGain.connect(lp);
-      harm2Gain.connect(lp);
-      tineGain.connect(lp);
-      lp.connect(this.musicGain);
-      if (this.musicReverbInput) lp.connect(this.musicReverbInput);
-    }
-
-    fund.start(startTime);
-    harm2.start(startTime);
-    tine.start(startTime);
-    fund.stop(startTime + duration + 0.05);
-    harm2.stop(startTime + duration + 0.05);
-    tine.stop(startTime + 0.3);
-  }
-
-  private playPadVoice(freq: number, startTime: number, duration: number, pan: number = 0) {
-    const ctx = this.ensureContext();
-    if (!this.musicGain) return;
-
-    const oscA = ctx.createOscillator();
-    const oscB = ctx.createOscillator();
-    oscA.type = 'sawtooth';
-    oscB.type = 'triangle';
-    oscA.frequency.setValueAtTime(freq, startTime);
-    oscB.frequency.setValueAtTime(freq * 1.003, startTime); // Gentle chorus detune
-
-    const lp = ctx.createBiquadFilter();
-    lp.type = 'lowpass';
-    lp.frequency.setValueAtTime(380, startTime);
-    lp.frequency.linearRampToValueAtTime(640, startTime + duration * 0.45);
-    lp.frequency.exponentialRampToValueAtTime(280, startTime + duration);
-    lp.Q.setValueAtTime(0.7, startTime);
-
-    const gain = ctx.createGain();
-    gain.gain.setValueAtTime(0.0001, startTime);
-    gain.gain.linearRampToValueAtTime(0.055, startTime + 1.8);
-    gain.gain.exponentialRampToValueAtTime(0.0005, startTime + duration);
-
-    oscA.connect(lp);
-    oscB.connect(lp);
-    lp.connect(gain);
-
-    if (ctx.createStereoPanner) {
-      const panner = ctx.createStereoPanner();
-      panner.pan.setValueAtTime(pan, startTime);
-      gain.connect(panner);
-      panner.connect(this.musicGain);
-      if (this.musicReverbInput) panner.connect(this.musicReverbInput);
-    } else {
-      gain.connect(this.musicGain);
-      if (this.musicReverbInput) gain.connect(this.musicReverbInput);
-    }
-
-    oscA.start(startTime);
-    oscB.start(startTime);
-    oscA.stop(startTime + duration + 0.05);
-    oscB.stop(startTime + duration + 0.05);
+    this.musicPlayer.start();
   }
 
   public stopAmbientMusic() {
-    this.isMusicPlaying = false;
-    if (this.musicTimer !== null) {
-      clearTimeout(this.musicTimer);
-      this.musicTimer = null;
-    }
+    this.musicPlayer.stop();
   }
 
-  // --- Dynamic Weather Sounds ---
-  private rainSource: AudioBufferSourceNode | null = null;
-  private rainGain: GainNode | null = null;
-  private isRainPlaying: boolean = false;
-
   public startRainSound(intensity: number = 1.0) {
-    if (typeof window === 'undefined') return;
-    if (this.isRainPlaying) {
-      this.setRainIntensity(intensity);
-      return;
-    }
-    const ctx = this.ensureContext();
-    this.isRainPlaying = true;
-
-    const noise = ctx.createBufferSource();
-    noise.buffer = this.getNoiseBuffer(3.0, true);
-    noise.loop = true;
-
-    const filter = ctx.createBiquadFilter();
-    filter.type = 'lowpass';
-    filter.frequency.setValueAtTime(1400, ctx.currentTime);
-
-    this.rainGain = ctx.createGain();
-    this.rainGain.gain.setValueAtTime(0.01, ctx.currentTime);
-    this.rainGain.gain.linearRampToValueAtTime(0.22 * Math.min(1.0, intensity), ctx.currentTime + 1.5);
-
-    noise.connect(filter);
-    filter.connect(this.rainGain);
-    this.rainGain.connect(this.ambienceGain || this.masterGain!);
-
-    noise.start();
-    this.rainSource = noise;
+    this.ambienceSynth.startRainSound(intensity);
   }
 
   public setRainIntensity(intensity: number) {
-    if (!this.rainGain || !this.ctx) return;
-    const targetVol = 0.22 * Math.min(1.0, Math.max(0, intensity));
-    this.rainGain.gain.setTargetAtTime(targetVol, this.ctx.currentTime, 0.5);
+    this.ambienceSynth.setRainIntensity(intensity);
   }
 
   public stopRainSound() {
-    if (!this.isRainPlaying) return;
-    this.isRainPlaying = false;
-    if (this.rainGain && this.ctx) {
-      this.rainGain.gain.linearRampToValueAtTime(0.001, this.ctx.currentTime + 1.0);
-      setTimeout(() => {
-        if (this.rainSource) {
-          try { this.rainSource.stop(); } catch (_) {}
-          this.rainSource.disconnect();
-          this.rainSource = null;
-        }
-      }, 1100);
-    }
+    this.ambienceSynth.stopRainSound();
   }
 
-  // Deep booming thunder strike accompanied by sharp lightning crack
   public playThunderSound() {
-    if (!this.tryAcquireVoice('thunder', 850)) return;
-    if (!this.hasWebAudio()) return;
-    const ctx = this.ensureContext();
-    const now = ctx.currentTime;
-
-    const crack = this.createNoiseSource(0.25, now, false);
-    const crackFilter = ctx.createBiquadFilter();
-    crackFilter.type = 'bandpass';
-    crackFilter.frequency.setValueAtTime(2400, now);
-    crackFilter.Q.setValueAtTime(2.2, now);
-
-    const crackGain = ctx.createGain();
-    crackGain.gain.setValueAtTime(0.9, now);
-    crackGain.gain.exponentialRampToValueAtTime(0.01, now + 0.25);
-
-    crack.connect(crackFilter);
-    crackFilter.connect(crackGain);
-    crackGain.connect(this.sfxGain!);
-
-    const osc = ctx.createOscillator();
-    const oscGain = ctx.createGain();
-    osc.type = 'triangle';
-    osc.frequency.setValueAtTime(95, now);
-    osc.frequency.exponentialRampToValueAtTime(28, now + 1.8);
-
-    oscGain.gain.setValueAtTime(0.85, now);
-    oscGain.gain.exponentialRampToValueAtTime(0.01, now + 1.8);
-
-    osc.connect(oscGain);
-    oscGain.connect(this.sfxGain!);
-
-    const noise = this.createNoiseSource(2.6, now, true);
-    const filter = ctx.createBiquadFilter();
-    filter.type = 'lowpass';
-    filter.frequency.setValueAtTime(480, now);
-    filter.frequency.exponentialRampToValueAtTime(110, now + 2.6);
-
-    const noiseGain = ctx.createGain();
-    noiseGain.gain.setValueAtTime(0.75, now);
-    noiseGain.gain.exponentialRampToValueAtTime(0.01, now + 2.6);
-
-    noise.connect(filter);
-    filter.connect(noiseGain);
-    noiseGain.connect(this.sfxGain!);
-
-    osc.start(now);
-    osc.stop(now + 1.8);
+    this.ambienceSynth.playThunderSound();
   }
 
   // Critical hit impact sparks sound
@@ -2228,195 +1926,22 @@ export class SoundManager {
 
   // --- Subterranean Spooky Cave Ambience Drone ---
   public playCaveDrone() {
-    if (!this.tryAcquireVoice('ambience:cave', 900, 500)) return;
-    if (!this.hasWebAudio()) return;
-    const ctx = this.ensureContext();
-    const now = ctx.currentTime;
-
-    // Dark resonant drone (sweeps low frequencies)
-    const osc = ctx.createOscillator();
-    const lfo = ctx.createOscillator();
-    const lfoGain = ctx.createGain();
-    const gain = ctx.createGain();
-
-    osc.type = 'sawtooth';
-    osc.frequency.setValueAtTime(58.27, now); // A#1
-    osc.frequency.linearRampToValueAtTime(43.65, now + 3.8); // F1
-
-    lfo.type = 'sine';
-    lfo.frequency.setValueAtTime(1.5, now);
-    lfoGain.gain.setValueAtTime(8.0, now);
-    lfo.connect(osc.frequency);
-
-    const filter = ctx.createBiquadFilter();
-    filter.type = 'bandpass';
-    filter.frequency.setValueAtTime(220, now);
-    filter.frequency.linearRampToValueAtTime(540, now + 2.0);
-    filter.frequency.exponentialRampToValueAtTime(120, now + 4.2);
-    filter.Q.setValueAtTime(4.0, now);
-
-    // Envelope swells slowly, lingers, then fades out
-    gain.gain.setValueAtTime(0, now);
-    gain.gain.linearRampToValueAtTime(0.28, now + 1.2);
-    gain.gain.exponentialRampToValueAtTime(0.001, now + 4.5);
-
-    osc.connect(filter);
-    filter.connect(gain);
-    gain.connect(this.ambienceGain || this.masterGain!);
-
-    lfo.start(now);
-    osc.start(now);
-    lfo.stop(now + 4.5);
-    osc.stop(now + 4.5);
+    this.ambienceSynth.playCaveDrone();
   }
 
-  // --- High Altitude / Mountain Wind Ambience ---
   public playWindAmbience() {
-    if (!this.tryAcquireVoice('ambience:wind', 900, 500)) return;
-    if (!this.hasWebAudio()) return;
-    const ctx = this.ensureContext();
-    const now = ctx.currentTime;
-    const duration = 4.8;
-
-    const noise = this.createNoiseSource(duration, now, true);
-
-    const filter = ctx.createBiquadFilter();
-    filter.type = 'bandpass';
-    filter.frequency.setValueAtTime(320, now);
-    filter.frequency.linearRampToValueAtTime(560, now + 2.0);
-    filter.frequency.exponentialRampToValueAtTime(280, now + duration);
-    filter.Q.setValueAtTime(2.5, now);
-
-    // LFO for wind gust oscillation
-    const lfo = ctx.createOscillator();
-    const lfoGain = ctx.createGain();
-    lfo.type = 'sine';
-    lfo.frequency.setValueAtTime(0.4, now);
-    lfoGain.gain.setValueAtTime(120, now);
-    lfo.connect(filter.frequency);
-
-    const gain = ctx.createGain();
-    gain.gain.setValueAtTime(0.001, now);
-    gain.gain.linearRampToValueAtTime(0.24, now + 1.6);
-    gain.gain.linearRampToValueAtTime(0.20, now + 3.0);
-    gain.gain.exponentialRampToValueAtTime(0.001, now + duration);
-
-    noise.connect(filter);
-    filter.connect(gain);
-    gain.connect(this.ambienceGain || this.masterGain!);
-
-    lfo.start(now);
-    lfo.stop(now + duration);
+    this.ambienceSynth.playWindAmbience();
   }
 
-  // --- Ocean Coast & Water Lapping Ambience ---
   public playWaterLapping() {
-    if (!this.tryAcquireVoice('ambience:water', 900, 500)) return;
-    if (!this.hasWebAudio()) return;
-    const ctx = this.ensureContext();
-    const now = ctx.currentTime;
-    const duration = 3.6;
-
-    // Gentle wave swell noise
-    const noise = this.createNoiseSource(duration, now, true);
-
-    const filter = ctx.createBiquadFilter();
-    filter.type = 'lowpass';
-    filter.frequency.setValueAtTime(260, now);
-    filter.frequency.linearRampToValueAtTime(780, now + 1.2);
-    filter.frequency.exponentialRampToValueAtTime(220, now + duration);
-    filter.Q.setValueAtTime(1.5, now);
-
-    const gain = ctx.createGain();
-    gain.gain.setValueAtTime(0.001, now);
-    gain.gain.linearRampToValueAtTime(0.22, now + 1.1);
-    gain.gain.exponentialRampToValueAtTime(0.001, now + duration);
-
-    noise.connect(filter);
-    filter.connect(gain);
-    gain.connect(this.ambienceGain || this.masterGain!);
-
-    // Subtle gentle ripple harmonic resonance
-    const osc = ctx.createOscillator();
-    const oscGain = ctx.createGain();
-    osc.type = 'sine';
-    osc.frequency.setValueAtTime(540, now + 1.0);
-    osc.frequency.exponentialRampToValueAtTime(720, now + 1.25);
-    oscGain.gain.setValueAtTime(0.001, now + 1.0);
-    oscGain.gain.linearRampToValueAtTime(0.05, now + 1.1);
-    oscGain.gain.exponentialRampToValueAtTime(0.001, now + 1.5);
-
-    osc.connect(oscGain);
-    oscGain.connect(this.ambienceGain || this.masterGain!);
-    osc.start(now + 1.0);
-    osc.stop(now + 1.5);
+    this.ambienceSynth.playWaterLapping();
   }
 
-  // --- Peaceful Forest Breeze with Bird Chirps ---
   public playForestBreeze() {
-    if (!this.tryAcquireVoice('ambience:forest', 900, 500)) return;
-    if (!this.hasWebAudio()) return;
-    const ctx = this.ensureContext();
-    const now = ctx.currentTime;
-    const duration = 4.2;
-
-    // Rustling foliage noise
-    const noise = this.createNoiseSource(duration, now, true);
-
-    const filter = ctx.createBiquadFilter();
-    filter.type = 'bandpass';
-    filter.frequency.setValueAtTime(1400, now);
-    filter.frequency.linearRampToValueAtTime(1900, now + 1.8);
-    filter.frequency.exponentialRampToValueAtTime(1100, now + duration);
-    filter.Q.setValueAtTime(1.8, now);
-
-    const gain = ctx.createGain();
-    gain.gain.setValueAtTime(0.001, now);
-    gain.gain.linearRampToValueAtTime(0.14, now + 1.2);
-    gain.gain.linearRampToValueAtTime(0.12, now + 2.5);
-    gain.gain.exponentialRampToValueAtTime(0.001, now + duration);
-
-    noise.connect(filter);
-    filter.connect(gain);
-    gain.connect(this.ambienceGain || this.masterGain!);
-
-    // Delicate synthetic bird chirps
-    const playChirp = (delay: number, startFreq: number, peakFreq: number, endFreq: number) => {
-      const birdOsc = ctx.createOscillator();
-      const birdGain = ctx.createGain();
-      const chirpTime = now + delay;
-
-      birdOsc.type = 'sine';
-      birdOsc.frequency.setValueAtTime(startFreq, chirpTime);
-      birdOsc.frequency.linearRampToValueAtTime(peakFreq, chirpTime + 0.05);
-      birdOsc.frequency.exponentialRampToValueAtTime(endFreq, chirpTime + 0.12);
-
-      birdGain.gain.setValueAtTime(0.001, chirpTime);
-      birdGain.gain.linearRampToValueAtTime(0.06, chirpTime + 0.03);
-      birdGain.gain.exponentialRampToValueAtTime(0.001, chirpTime + 0.14);
-
-      birdOsc.connect(birdGain);
-      birdGain.connect(this.ambienceGain || this.masterGain!);
-
-      birdOsc.start(chirpTime);
-      birdOsc.stop(chirpTime + 0.15);
-    };
-
-    playChirp(0.7, 2800, 3600, 3100);
-    playChirp(0.9, 3200, 4100, 3400);
+    this.ambienceSynth.playForestBreeze();
   }
 
-  // --- Biome Ambience Dispatcher ---
   public playBiomeAmbience(biome: string, altitude: number, isNearWater: boolean = false) {
-    if (altitude > 48 || biome === 'Mountains') {
-      this.playWindAmbience();
-    } else if (biome === 'Ocean' || isNearWater) {
-      this.playWaterLapping();
-    } else if (biome === 'Forest') {
-      this.playForestBreeze();
-    } else {
-      // Default / Plains
-      this.playWindAmbience();
-    }
+    this.ambienceSynth.playBiomeAmbience(biome, altitude, isNearWater);
   }
 }
