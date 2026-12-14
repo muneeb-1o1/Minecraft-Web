@@ -30,6 +30,7 @@ import { BrewingManager } from './BrewingManager';
 import { BoatEntity } from '../entities/BoatEntity';
 import { MinecartEntity } from '../entities/MinecartEntity';
 import { TerrainGenerator } from '../world/TerrainGenerator';
+import { PortalHost, tryActivateEndPortal as activateEndPortal, tryIgniteNetherPortal as igniteNetherPortal } from './PortalHelper';
 
 type EnchantedItemStack = ItemStack & {
   enchantments?: ItemEnchantment[];
@@ -515,619 +516,590 @@ export class BlockInteraction {
   }
 
   private initControls() {
-    this.controls.onLeftClick = () => {
-      this.player.triggerSwing();
+    this.controls.onLeftClick = () => this.handleLeftClick();
+    this.controls.onRightClick = () => this.handleRightClick();
+    this.controls.onRightClickUp = () => this.handleRightClickUp();
+  }
 
-      const rayOrigin = this.player.camera.position.clone();
-      const rayDir = new THREE.Vector3(0, 0, -1).applyQuaternion(this.player.camera.quaternion).normalize();
-      const ray = new THREE.Ray(rayOrigin, rayDir);
+  private handleLeftClick() {
+    this.player.triggerSwing();
 
-      // Check breaking a Boat / Minecart
-      const hitVehicle = this.raycastVehicle(ray, 4.5);
-      if (hitVehicle && this.player.mountedVehicle !== hitVehicle.vehicle) {
-        const dropId = hitVehicle.kind === 'boat' ? ItemId.BOAT : ItemId.MINECART;
-        const dropPos = hitVehicle.vehicle.position.clone().add(new THREE.Vector3(0, 0.3, 0));
-        hitVehicle.vehicle.dispose();
-        if (hitVehicle.kind === 'boat') {
-          this.boats = this.boats.filter((b) => b !== hitVehicle.vehicle);
-        } else {
-          this.minecarts = this.minecarts.filter((m) => m !== hitVehicle.vehicle);
-        }
-        this.sounds.playBreak('wood');
-        if (this.player.gameMode === 'survival') {
-          this.spawnDroppedItem(dropId, 1, dropPos);
-        }
+    const rayOrigin = this.player.camera.position.clone();
+    const rayDir = new THREE.Vector3(0, 0, -1).applyQuaternion(this.player.camera.quaternion).normalize();
+    const ray = new THREE.Ray(rayOrigin, rayDir);
+
+    // Check breaking a Boat / Minecart
+    const hitVehicle = this.raycastVehicle(ray, 4.5);
+    if (hitVehicle && this.player.mountedVehicle !== hitVehicle.vehicle) {
+      const dropId = hitVehicle.kind === 'boat' ? ItemId.BOAT : ItemId.MINECART;
+      const dropPos = hitVehicle.vehicle.position.clone().add(new THREE.Vector3(0, 0.3, 0));
+      hitVehicle.vehicle.dispose();
+      if (hitVehicle.kind === 'boat') {
+        this.boats = this.boats.filter((b) => b !== hitVehicle.vehicle);
+      } else {
+        this.minecarts = this.minecarts.filter((m) => m !== hitVehicle.vehicle);
+      }
+      this.sounds.playBreak('wood');
+      if (this.player.gameMode === 'survival') {
+        this.spawnDroppedItem(dropId, 1, dropPos);
+      }
+      return;
+    }
+
+    // Check if striking a remote player (PvP) or a mob first
+    if (this.onAttackRemotePlayer) {
+      const dmg = this.getAttackDamage();
+      if (this.onAttackRemotePlayer(rayOrigin, rayDir, 3.8, dmg)) {
+        this.sounds.playCritHit();
+        this.player.triggerSwing();
+        return;
+      }
+    }
+
+    if (this.mobManager) {
+      // Deflect incoming Ghast fireball on swing!
+      if (this.mobManager.deflectFireball(this.player.position, rayDir)) {
+        this.sounds.playCritHit();
         return;
       }
 
-      // Check if striking a remote player (PvP) or a mob first
-      if (this.onAttackRemotePlayer) {
+      const hitMob = this.mobManager.raycastMob(rayOrigin, rayDir, 3.8);
+      if (hitMob) {
         const dmg = this.getAttackDamage();
-        if (this.onAttackRemotePlayer(rayOrigin, rayDir, 3.8, dmg)) {
-          this.sounds.playCritHit();
-          this.player.triggerSwing();
-          return;
-        }
-      }
-
-      if (this.mobManager) {
-        // Deflect incoming Ghast fireball on swing!
-        if (this.mobManager.deflectFireball(this.player.position, rayDir)) {
-          this.sounds.playCritHit();
-          return;
-        }
-
-        const hitMob = this.mobManager.raycastMob(rayOrigin, rayDir, 3.8);
-        if (hitMob) {
-          const dmg = this.getAttackDamage();
-          const knockback = rayDir.clone().setY(0.3).normalize();
-          if (this.isMultiplayerGuest && this.onNetworkMobHit) {
-            this.onNetworkMobHit(hitMob.id, dmg, knockback);
-          } else {
-            hitMob.takeDamage(dmg, knockback);
-          }
-
-          const held = this.inventory.getSelectedItem();
-          const fireAspectLevel = this.getEnchantmentLevel(held, 'fire_aspect');
-          if (fireAspectLevel > 0) {
-            hitMob.setOnFire(4 * fireAspectLevel);
-          }
-
-          this.sounds.playCritHit();
-          this.spawnCritParticles(hitMob.position);
-          if (hitMob.type === MobType.ZOMBIE || hitMob.type === MobType.CREEPER) {
-            this.advancements?.award('monster_hunter');
-          }
-          return;
-        }
-      }
-
-      if (this.currentHit && this.currentHit.hit) {
-        // Creative mode instant break
-        if (this.player.gameMode === 'creative') {
-          const hitPos = this.miningTargetScratch.copy(this.currentHit.pos);
-          this.miningTarget = hitPos;
-          this.creativeBreakTimer = -0.15; // delay before continuous breaking begins
-          this.breakBlock(hitPos, this.currentHit.block);
-        }
-      }
-    };
-
-    this.controls.onRightClick = () => {
-      const rayOrigin = this.player.camera.position.clone();
-      const rayDir = new THREE.Vector3(0, 0, -1).applyQuaternion(this.player.camera.quaternion).normalize();
-      const ray = new THREE.Ray(rayOrigin, rayDir);
-
-      // 0. Right-click Boat / Minecart to mount or dismount
-      const hitVehicle = this.raycastVehicle(ray, 4.5);
-      if (hitVehicle) {
-        if (this.player.mountedVehicle === hitVehicle.vehicle) {
-          hitVehicle.vehicle.dismount();
-        } else if (!hitVehicle.vehicle.passenger) {
-          if (this.player.mountedVehicle) {
-            this.player.mountedVehicle.dismount();
-          }
-          hitVehicle.vehicle.mount(this.player);
-        }
-        return;
-      }
-
-      // Check Mob right click interaction (Villager trading or Cow milking)
-      if (this.mobManager) {
-        const hitMob = this.mobManager.raycastMob(rayOrigin, rayDir, 3.8);
-        if (hitMob && hitMob.type === MobType.VILLAGER) {
-          this.onOpenTrading?.();
-          return;
-        }
-
-        const heldItem = this.inventory.getSelectedItem();
-        if (hitMob && hitMob.type === MobType.COW && heldItem && heldItem.id === ItemId.BUCKET) {
-          this.sounds.playCowMoo();
-          this.player.triggerSwing();
-          if (this.player.gameMode === 'survival') {
-            const slot = this.inventory.getSelectedSlot();
-            if (heldItem.count <= 1) {
-              this.inventory.setSlot(slot, { id: ItemId.MILK_BUCKET, count: 1 });
-            } else {
-              this.inventory.removeFromSlot(slot, 1);
-              this.inventory.addItem(ItemId.MILK_BUCKET, 1);
-            }
-          }
-          return;
-        }
-
-        // Shear Sheep with Shears -> drops 1-3 Wool & leaves naked sheared coat
-        if (hitMob && hitMob.type === MobType.SHEEP && heldItem && heldItem.id === ItemId.SHEARS && !hitMob.isSheared && !hitMob.isBaby) {
-          const woolCount = hitMob.shear();
-          if (woolCount > 0) {
-            this.player.triggerSwing();
-            this.spawnDroppedItem(
-              ItemId.WOOL,
-              woolCount,
-              this.dropPosScratch.set(hitMob.position.x, hitMob.position.y + 0.9, hitMob.position.z)
-            );
-            if (this.player.gameMode === 'survival' && heldItem.durability !== undefined) {
-              heldItem.durability -= 1;
-              if (heldItem.durability <= 0) {
-                this.inventory.setSlot(this.inventory.getSelectedSlot(), null);
-                this.sounds.playBreak();
-              }
-            }
-            return;
-          }
-        }
-
-        // Tame wild Wolf with Bone, or toggle sit/stand on tamed Wolf
-        if (hitMob && hitMob.type === MobType.WOLF) {
-          if (!hitMob.isTamed && heldItem && heldItem.id === ItemId.BONE) {
-            this.player.triggerSwing();
-            if (this.player.gameMode === 'survival') {
-              this.inventory.removeFromSlot(this.inventory.getSelectedSlot(), 1);
-            }
-            hitMob.tameWithBone();
-            return;
-          }
-          if (hitMob.isTamed && (!heldItem || !hitMob.isFavoredFood(heldItem.id))) {
-            this.player.triggerSwing();
-            hitMob.toggleSitting();
-            return;
-          }
-        }
-
-        // Animal feeding & breeding with favored food
-        if (hitMob && heldItem && hitMob.isFavoredFood(heldItem.id) && !hitMob.isBaby && hitMob.inLove <= 0) {
-          this.sounds.playEat();
-          this.player.triggerSwing();
-          if (this.player.gameMode === 'survival') {
-            const slot = this.inventory.getSelectedSlot();
-            this.inventory.removeFromSlot(slot, 1);
-          }
-          hitMob.feed();
-          const bred = this.mobManager.checkBreeding(hitMob);
-          if (bred) {
-            this.advancements?.award('the_parrots_and_the_bats');
-          }
-          return;
-        }
-      }
-
-      const held = this.inventory.getSelectedItem();
-
-      // 1. Bow Charging
-      if (held && held.id === ItemId.BOW) {
-        const hasArrow = this.player.gameMode === 'creative' || this.inventory.countItem(ItemId.ARROW) > 0;
-        if (hasArrow) {
-          this.player.isChargingBow = true;
-          this.player.bowCharge = 0;
-          this.sounds.playBowPull();
+        const knockback = rayDir.clone().setY(0.3).normalize();
+        if (this.isMultiplayerGuest && this.onNetworkMobHit) {
+          this.onNetworkMobHit(hitMob.id, dmg, knockback);
         } else {
-          this.sounds.playClick();
+          hitMob.takeDamage(dmg, knockback);
+        }
+
+        const held = this.inventory.getSelectedItem();
+        const fireAspectLevel = this.getEnchantmentLevel(held, 'fire_aspect');
+        if (fireAspectLevel > 0) {
+          hitMob.setOnFire(4 * fireAspectLevel);
+        }
+
+        this.sounds.playCritHit();
+        this.spawnCritParticles(hitMob.position);
+        if (hitMob.type === MobType.ZOMBIE || hitMob.type === MobType.CREEPER) {
+          this.advancements?.award('monster_hunter');
         }
         return;
       }
+    }
 
-      // 2. Armor Quick Equip
-      if (held && ITEM_DEFS[held.id]?.armorSlot) {
-        const replaced = this.inventory.equipArmor(held);
-        this.inventory.setSlot(this.inventory.getSelectedSlot(), replaced);
-        this.sounds.playArmorEquip();
-        return;
-      }
+    if (this.currentHit && this.currentHit.hit && this.player.gameMode === 'creative') {
+      const hitPos = this.miningTargetScratch.copy(this.currentHit.pos);
+      this.miningTarget = hitPos;
+      this.creativeBreakTimer = -0.15; // delay before continuous breaking begins
+      this.breakBlock(hitPos, this.currentHit.block);
+    }
+  }
 
-      // 3. Food Eating (Apple, Bread, Meats) - start eating hold timer
-      if (held && this.isFoodItem(held.id)) {
-        if (this.player.hunger < 20 || this.player.health < 20) {
-          this.isEating = true;
-          this.eatingTimer = 0;
-          this.eatingItemId = held.id;
-          this.eatSoundTimer = 0;
+  private handleRightClick() {
+    const rayOrigin = this.player.camera.position.clone();
+    const rayDir = new THREE.Vector3(0, 0, -1).applyQuaternion(this.player.camera.quaternion).normalize();
+    const ray = new THREE.Ray(rayOrigin, rayDir);
+
+    // 0. Right-click Boat / Minecart to mount or dismount
+    const hitVehicle = this.raycastVehicle(ray, 4.5);
+    if (hitVehicle) {
+      if (this.player.mountedVehicle === hitVehicle.vehicle) {
+        hitVehicle.vehicle.dismount();
+      } else if (!hitVehicle.vehicle.passenger) {
+        if (this.player.mountedVehicle) {
+          this.player.mountedVehicle.dismount();
         }
-        return;
+        hitVehicle.vehicle.mount(this.player);
       }
+      return;
+    }
 
-      // 4. Potion & Milk Drinking - start drinking hold timer
-      if (held && (this.isPotionItem(held.id) || held.id === ItemId.MILK_BUCKET)) {
+    if (this.tryInteractWithMob(rayOrigin, rayDir)) return;
+
+    const held = this.inventory.getSelectedItem();
+    if (this.tryUseHeldConsumableOrTool(held, rayOrigin, rayDir)) return;
+
+    if (!this.currentHit || !this.currentHit.hit) return;
+
+    const hitPos = this.currentHit.pos;
+    const hitBlock = this.currentHit.block;
+
+    if (this.tryInteractWithTargetBlock(hitPos, hitBlock, held)) return;
+    if (!held) return;
+
+    this.tryPlaceHeldBlock(hitPos, held);
+  }
+
+  private tryInteractWithMob(rayOrigin: THREE.Vector3, rayDir: THREE.Vector3): boolean {
+    if (!this.mobManager) return false;
+
+    const hitMob = this.mobManager.raycastMob(rayOrigin, rayDir, 3.8);
+    if (hitMob && hitMob.type === MobType.VILLAGER) {
+      this.onOpenTrading?.();
+      return true;
+    }
+
+    const heldItem = this.inventory.getSelectedItem();
+    if (hitMob && hitMob.type === MobType.COW && heldItem && heldItem.id === ItemId.BUCKET) {
+      this.sounds.playCowMoo();
+      this.player.triggerSwing();
+      if (this.player.gameMode === 'survival') {
+        const slot = this.inventory.getSelectedSlot();
+        if (heldItem.count <= 1) {
+          this.inventory.setSlot(slot, { id: ItemId.MILK_BUCKET, count: 1 });
+        } else {
+          this.inventory.removeFromSlot(slot, 1);
+          this.inventory.addItem(ItemId.MILK_BUCKET, 1);
+        }
+      }
+      return true;
+    }
+
+    // Shear Sheep with Shears -> drops 1-3 Wool & leaves naked sheared coat
+    if (hitMob && hitMob.type === MobType.SHEEP && heldItem && heldItem.id === ItemId.SHEARS && !hitMob.isSheared && !hitMob.isBaby) {
+      const woolCount = hitMob.shear();
+      if (woolCount > 0) {
+        this.player.triggerSwing();
+        this.spawnDroppedItem(
+          ItemId.WOOL,
+          woolCount,
+          this.dropPosScratch.set(hitMob.position.x, hitMob.position.y + 0.9, hitMob.position.z)
+        );
+        if (this.player.gameMode === 'survival' && heldItem.durability !== undefined) {
+          heldItem.durability -= 1;
+          if (heldItem.durability <= 0) {
+            this.inventory.setSlot(this.inventory.getSelectedSlot(), null);
+            this.sounds.playBreak();
+          }
+        }
+        return true;
+      }
+    }
+
+    // Tame wild Wolf with Bone, or toggle sit/stand on tamed Wolf
+    if (hitMob && hitMob.type === MobType.WOLF) {
+      if (!hitMob.isTamed && heldItem && heldItem.id === ItemId.BONE) {
+        this.player.triggerSwing();
+        if (this.player.gameMode === 'survival') {
+          this.inventory.removeFromSlot(this.inventory.getSelectedSlot(), 1);
+        }
+        hitMob.tameWithBone();
+        return true;
+      }
+      if (hitMob.isTamed && (!heldItem || !hitMob.isFavoredFood(heldItem.id))) {
+        this.player.triggerSwing();
+        hitMob.toggleSitting();
+        return true;
+      }
+    }
+
+    // Animal feeding & breeding with favored food
+    if (hitMob && heldItem && hitMob.isFavoredFood(heldItem.id) && !hitMob.isBaby && hitMob.inLove <= 0) {
+      this.sounds.playEat();
+      this.player.triggerSwing();
+      if (this.player.gameMode === 'survival') {
+        const slot = this.inventory.getSelectedSlot();
+        this.inventory.removeFromSlot(slot, 1);
+      }
+      hitMob.feed();
+      const bred = this.mobManager.checkBreeding(hitMob);
+      if (bred) {
+        this.advancements?.award('the_parrots_and_the_bats');
+      }
+      return true;
+    }
+
+    return false;
+  }
+
+  private tryUseHeldConsumableOrTool(
+    held: ItemStack | null,
+    rayOrigin: THREE.Vector3,
+    rayDir: THREE.Vector3
+  ): boolean {
+    if (!held) return false;
+
+    // 1. Bow Charging
+    if (held.id === ItemId.BOW) {
+      const hasArrow = this.player.gameMode === 'creative' || this.inventory.countItem(ItemId.ARROW) > 0;
+      if (hasArrow) {
+        this.player.isChargingBow = true;
+        this.player.bowCharge = 0;
+        this.sounds.playBowPull();
+      } else {
+        this.sounds.playClick();
+      }
+      return true;
+    }
+
+    // 2. Armor Quick Equip
+    if (ITEM_DEFS[held.id]?.armorSlot) {
+      const replaced = this.inventory.equipArmor(held);
+      this.inventory.setSlot(this.inventory.getSelectedSlot(), replaced);
+      this.sounds.playArmorEquip();
+      return true;
+    }
+
+    // 3. Food Eating (Apple, Bread, Meats) - start eating hold timer
+    if (this.isFoodItem(held.id)) {
+      if (this.player.hunger < 20 || this.player.health < 20) {
         this.isEating = true;
         this.eatingTimer = 0;
         this.eatingItemId = held.id;
         this.eatSoundTimer = 0;
-        return;
       }
+      return true;
+    }
 
-      // 5. Bucket & Glass Bottle Fluid Scooping (Raycast targeting water/lava blocks)
-      if (held && held.id === ItemId.GLASS_BOTTLE) {
-        const isIso = this.player.perspective === CameraPerspective.THIRD_PERSON_ISOMETRIC;
-        const maxRayDist = isIso ? (this.player.isoDistance + 6.0) : 5.5;
-        const fluidHit = this.world.raycast(rayOrigin, rayDir, maxRayDist, true, this.secondaryRayHitScratch);
+    // 4. Potion & Milk Drinking - start drinking hold timer
+    if (this.isPotionItem(held.id) || held.id === ItemId.MILK_BUCKET) {
+      this.isEating = true;
+      this.eatingTimer = 0;
+      this.eatingItemId = held.id;
+      this.eatSoundTimer = 0;
+      return true;
+    }
 
-        if (fluidHit.hit && fluidHit.block === Block.WATER) {
-          this.sounds.playSplash();
-          this.player.triggerSwing();
-          if (this.player.gameMode === 'survival') {
-            const slot = this.inventory.getSelectedSlot();
-            if (held.count <= 1) {
-              this.inventory.setSlot(slot, { id: ItemId.WATER_BOTTLE, count: 1 });
-            } else {
-              this.inventory.removeFromSlot(slot, 1);
-              this.inventory.addItem(ItemId.WATER_BOTTLE, 1);
-            }
+    // 5. Bucket & Glass Bottle Fluid Scooping (Raycast targeting water/lava blocks)
+    if (held.id === ItemId.GLASS_BOTTLE) {
+      const isIso = this.player.perspective === CameraPerspective.THIRD_PERSON_ISOMETRIC;
+      const maxRayDist = isIso ? (this.player.isoDistance + 6.0) : 5.5;
+      const fluidHit = this.world.raycast(rayOrigin, rayDir, maxRayDist, true, this.secondaryRayHitScratch);
+
+      if (fluidHit.hit && fluidHit.block === Block.WATER) {
+        this.sounds.playSplash();
+        this.player.triggerSwing();
+        if (this.player.gameMode === 'survival') {
+          const slot = this.inventory.getSelectedSlot();
+          if (held.count <= 1) {
+            this.inventory.setSlot(slot, { id: ItemId.WATER_BOTTLE, count: 1 });
           } else {
+            this.inventory.removeFromSlot(slot, 1);
             this.inventory.addItem(ItemId.WATER_BOTTLE, 1);
           }
-          return;
+        } else {
+          this.inventory.addItem(ItemId.WATER_BOTTLE, 1);
         }
+        return true;
       }
+    }
 
-      if (held && held.id === ItemId.BUCKET) {
-        const isIso = this.player.perspective === CameraPerspective.THIRD_PERSON_ISOMETRIC;
-        const maxRayDist = isIso ? (this.player.isoDistance + 6.0) : 5.5;
-        const fluidHit = this.world.raycast(rayOrigin, rayDir, maxRayDist, true, this.secondaryRayHitScratch);
+    if (held.id === ItemId.BUCKET) {
+      const isIso = this.player.perspective === CameraPerspective.THIRD_PERSON_ISOMETRIC;
+      const maxRayDist = isIso ? (this.player.isoDistance + 6.0) : 5.5;
+      const fluidHit = this.world.raycast(rayOrigin, rayDir, maxRayDist, true, this.secondaryRayHitScratch);
 
-        if (fluidHit.hit && (fluidHit.block === Block.WATER || fluidHit.block === Block.LAVA)) {
-          const isWater = fluidHit.block === Block.WATER;
-          const bucketResult = isWater ? ItemId.WATER_BUCKET : ItemId.LAVA_BUCKET;
-          this.world.setBlock(fluidHit.pos.x, fluidHit.pos.y, fluidHit.pos.z, Block.AIR);
+      if (fluidHit.hit && (fluidHit.block === Block.WATER || fluidHit.block === Block.LAVA)) {
+        const isWater = fluidHit.block === Block.WATER;
+        const bucketResult = isWater ? ItemId.WATER_BUCKET : ItemId.LAVA_BUCKET;
+        this.world.setBlock(fluidHit.pos.x, fluidHit.pos.y, fluidHit.pos.z, Block.AIR);
+        this.sounds.playSplash();
+        this.player.triggerSwing();
+        if (this.player.gameMode === 'survival') {
+          const slot = this.inventory.getSelectedSlot();
+          if (held.count <= 1) {
+            this.inventory.setSlot(slot, { id: bucketResult, count: 1 });
+          } else {
+            this.inventory.removeFromSlot(slot, 1);
+            this.inventory.addItem(bucketResult, 1);
+          }
+        }
+        return true;
+      }
+    }
+
+    // 5b. Boat Placement on water or ground
+    if (held.id === ItemId.BOAT) {
+      const isIso = this.player.perspective === CameraPerspective.THIRD_PERSON_ISOMETRIC;
+      const maxRayDist = isIso ? (this.player.isoDistance + 6.0) : 5.5;
+      const boatHit = this.world.raycast(rayOrigin, rayDir, maxRayDist, true, this.secondaryRayHitScratch);
+      if (boatHit.hit) {
+        const placePos = boatHit.block === Block.WATER
+          ? new THREE.Vector3(boatHit.pos.x + 0.5, boatHit.pos.y + 0.25, boatHit.pos.z + 0.5)
+          : new THREE.Vector3(
+              boatHit.pos.x + boatHit.normal.x + 0.5,
+              boatHit.pos.y + boatHit.normal.y + 0.1,
+              boatHit.pos.z + boatHit.normal.z + 0.5
+            );
+        const boat = new BoatEntity(this.nextVehicleId++, placePos, this.scene, this.sounds);
+        boat.rotationY = this.player.yaw;
+        this.boats.push(boat);
+        this.sounds.playPlace('wood');
+        this.player.triggerSwing();
+        if (this.player.gameMode === 'survival') {
+          this.inventory.removeFromSlot(this.inventory.getSelectedSlot(), 1);
+        }
+        return true;
+      }
+    }
+
+    // 6. Water Bucket & Lava Bucket Placement
+    if (held.id === ItemId.WATER_BUCKET || held.id === ItemId.LAVA_BUCKET) {
+      if (this.currentHit && this.currentHit.hit) {
+        const placePos = this.currentHit.pos.clone().add(this.currentHit.normal);
+        if (placePos.y >= 0 && placePos.y < TerrainGenerator.CHUNK_HEIGHT) {
+          const fluidBlock = held.id === ItemId.WATER_BUCKET ? Block.WATER : Block.LAVA;
+          this.world.setBlock(placePos.x, placePos.y, placePos.z, fluidBlock);
+          this.world.fluidSimulator.registerSource(placePos.x, placePos.y, placePos.z, fluidBlock);
           this.sounds.playSplash();
           this.player.triggerSwing();
           if (this.player.gameMode === 'survival') {
-            const slot = this.inventory.getSelectedSlot();
-            if (held.count <= 1) {
-              this.inventory.setSlot(slot, { id: bucketResult, count: 1 });
-            } else {
-              this.inventory.removeFromSlot(slot, 1);
-              this.inventory.addItem(bucketResult, 1);
-            }
+            this.inventory.setSlot(this.inventory.getSelectedSlot(), { id: ItemId.BUCKET, count: 1 });
           }
-          return;
+          return true;
         }
       }
+    }
 
-      // 5b. Boat Placement on water or ground
-      if (held && held.id === ItemId.BOAT) {
-        const isIso = this.player.perspective === CameraPerspective.THIRD_PERSON_ISOMETRIC;
-        const maxRayDist = isIso ? (this.player.isoDistance + 6.0) : 5.5;
-        const boatHit = this.world.raycast(rayOrigin, rayDir, maxRayDist, true, this.secondaryRayHitScratch);
-        if (boatHit.hit) {
-          const placePos = boatHit.block === Block.WATER
-            ? new THREE.Vector3(boatHit.pos.x + 0.5, boatHit.pos.y + 0.25, boatHit.pos.z + 0.5)
-            : new THREE.Vector3(
-                boatHit.pos.x + boatHit.normal.x + 0.5,
-                boatHit.pos.y + boatHit.normal.y + 0.1,
-                boatHit.pos.z + boatHit.normal.z + 0.5
-              );
-          const boat = new BoatEntity(this.nextVehicleId++, placePos, this.scene, this.sounds);
-          boat.rotationY = this.player.yaw;
-          this.boats.push(boat);
-          this.sounds.playPlace('wood');
-          this.player.triggerSwing();
-          if (this.player.gameMode === 'survival') {
-            this.inventory.removeFromSlot(this.inventory.getSelectedSlot(), 1);
-          }
-          return;
-        }
-      }
-
-      // 6. Water Bucket & Lava Bucket Placement
-      if (held && (held.id === ItemId.WATER_BUCKET || held.id === ItemId.LAVA_BUCKET)) {
-        if (this.currentHit && this.currentHit.hit) {
-          const placePos = this.currentHit.pos.clone().add(this.currentHit.normal);
-          if (placePos.y >= 0 && placePos.y < TerrainGenerator.CHUNK_HEIGHT) {
-            const fluidBlock = held.id === ItemId.WATER_BUCKET ? Block.WATER : Block.LAVA;
-            this.world.setBlock(placePos.x, placePos.y, placePos.z, fluidBlock);
-            this.world.fluidSimulator.registerSource(placePos.x, placePos.y, placePos.z, fluidBlock);
-            this.sounds.playSplash();
-            this.player.triggerSwing();
-            if (this.player.gameMode === 'survival') {
-              this.inventory.setSlot(this.inventory.getSelectedSlot(), { id: ItemId.BUCKET, count: 1 });
-            }
-            return;
-          }
-        }
-      }
-
-      // 7. Hoe Tilling (Turn Grass / Dirt into Farmland)
-      const isHoe = held && (
-        held.id === ItemId.WOODEN_HOE ||
-        held.id === ItemId.STONE_HOE ||
-        held.id === ItemId.IRON_HOE ||
-        held.id === ItemId.DIAMOND_HOE
-      );
-      if (isHoe && this.currentHit && this.currentHit.hit) {
-        const hitBlock = this.currentHit.block;
-        const hitPos = this.currentHit.pos;
-        if (hitBlock === Block.GRASS || hitBlock === Block.DIRT) {
-          const aboveBlock = this.world.getBlock(hitPos.x, hitPos.y + 1, hitPos.z);
-          if (aboveBlock === Block.AIR || !BLOCK_DEFS[aboveBlock]?.solid) {
-            this.world.setBlock(hitPos.x, hitPos.y, hitPos.z, Block.FARMLAND);
-            this.sounds.playDig('gravel');
-            this.player.triggerSwing();
-            if (this.player.gameMode === 'survival') {
-              const broke = this.inventory.damageHeldItem(1);
-              if (broke) {
-                this.sounds.playItemBreak();
-                this.spawnToolBreakParticles();
-              }
-            }
-            return;
-          }
-        }
-      }
-
-      // 8. Wheat Seeds Planting (On Farmland with Air above)
-      if (held && held.id === ItemId.WHEAT_SEEDS && this.currentHit && this.currentHit.hit) {
-        const hitBlock = this.currentHit.block;
-        const hitPos = this.currentHit.pos;
-        if (hitBlock === Block.FARMLAND) {
-          const plantY = hitPos.y + 1;
-          const aboveBlock = this.world.getBlock(hitPos.x, plantY, hitPos.z);
-          if (aboveBlock === Block.AIR) {
-            this.world.setBlock(hitPos.x, plantY, hitPos.z, Block.WHEAT_CROP);
-            this.sounds.playPlace('grass');
-            this.player.triggerSwing();
-            if (this.player.gameMode === 'survival') {
-              this.inventory.removeFromSlot(this.inventory.getSelectedSlot(), 1);
-            }
-            return;
-          }
-        }
-      }
-
-      if (!this.currentHit || !this.currentHit.hit) return;
-
-      const hitPos = this.currentHit.pos;
+    // 7. Hoe Tilling (Turn Grass / Dirt into Farmland)
+    const isHoe =
+      held.id === ItemId.WOODEN_HOE ||
+      held.id === ItemId.STONE_HOE ||
+      held.id === ItemId.IRON_HOE ||
+      held.id === ItemId.DIAMOND_HOE;
+    if (isHoe && this.currentHit && this.currentHit.hit) {
       const hitBlock = this.currentHit.block;
-
-      // Minecart Placement on Rail
-      if (held && held.id === ItemId.MINECART && hitBlock === Block.RAIL) {
-        const cartPos = new THREE.Vector3(hitPos.x + 0.5, hitPos.y + 0.08, hitPos.z + 0.5);
-        const cart = new MinecartEntity(this.nextVehicleId++, cartPos, this.scene, this.sounds);
-        this.minecarts.push(cart);
-        this.sounds.playPlace('stone');
-        this.player.triggerSwing();
-        if (this.player.gameMode === 'survival') {
-          this.inventory.removeFromSlot(this.inventory.getSelectedSlot(), 1);
-        }
-        return;
-      }
-
-      // Eye of Ender placed in End Portal Frame
-      if (held && held.id === ItemId.EYE_OF_ENDER && hitBlock === Block.END_PORTAL_FRAME) {
-        this.world.setBlock(hitPos.x, hitPos.y, hitPos.z, Block.END_PORTAL_FRAME_FILLED);
-        this.sounds.playEnchant();
-        this.player.triggerSwing();
-        if (this.player.gameMode === 'survival') {
-          this.inventory.removeFromSlot(this.inventory.getSelectedSlot(), 1);
-        }
-        this.tryActivateEndPortal(hitPos);
-        return;
-      }
-
-      // Obsidian Portal Frame Ignition
-      if (hitBlock === Block.OBSIDIAN) {
-        const ignited = this.tryIgnitePortal(hitPos);
-        if (ignited) {
-          this.sounds.playPortalHum();
-          return;
-        }
-      }
-
-      // Right-click Crafting Table
-      if (hitBlock === Block.CRAFTING_TABLE) {
-        this.sounds.playClick();
-        this.onOpenCraftingTable?.();
-        return;
-      }
-
-      // Right-click Furnace
-      if (hitBlock === Block.FURNACE) {
-        this.sounds.playClick();
-        this.onOpenFurnace?.(hitPos);
-        return;
-      }
-
-      // Right-click Chest
-      if (hitBlock === Block.CHEST) {
-        this.sounds.playClick();
-        this.onOpenChest?.(hitPos);
-        return;
-      }
-
-      // Right-click Bed
-      if (hitBlock === Block.BED) {
-        this.onOpenBed?.(hitPos);
-        return;
-      }
-
-      // Right-click Lever
-      if (hitBlock === Block.LEVER) {
-        this.redstoneManager?.toggleLever(hitPos.x, hitPos.y, hitPos.z);
-        this.player.triggerSwing();
-        return;
-      }
-
-      // Right-click TNT
-      if (hitBlock === Block.TNT) {
-        this.redstoneManager?.primeTNT(hitPos.x, hitPos.y, hitPos.z);
-        this.player.triggerSwing();
-        return;
-      }
-
-      // Right-click Enchanting Table
-      if (hitBlock === Block.ENCHANTING_TABLE) {
-        this.sounds.playClick();
-        if (this.onOpenEnchanting) {
-          this.onOpenEnchanting(hitPos);
-        } else {
-          this.enchantingManager.applyEnchantment(0, hitPos);
-        }
-        return;
-      }
-
-      // Right-click Brewing Stand
-      if (hitBlock === Block.BREWING_STAND) {
-        this.sounds.playClick();
-        this.onOpenBrewing?.(hitPos);
-        return;
-      }
-
-      // Right-click Oak Door (toggle open/closed)
-      if (hitBlock === Block.OAK_DOOR_CLOSED || hitBlock === Block.OAK_DOOR_OPEN) {
-        const nextDoor = hitBlock === Block.OAK_DOOR_CLOSED ? Block.OAK_DOOR_OPEN : Block.OAK_DOOR_CLOSED;
-        this.world.setBlock(hitPos.x, hitPos.y, hitPos.z, nextDoor);
-        this.sounds.playPlace('wood');
-        this.player.triggerSwing();
-        return;
-      }
-
-      if (!held) return;
-
-      // Check if held item is a placeable block or Redstone Dust
-      const blockToPlace = (held.id === ItemId.REDSTONE_DUST) ? Block.REDSTONE_WIRE : (isBlockItem(held.id) ? (held.id as Block) : null);
-      if (blockToPlace !== null) {
-        const placePos = hitPos.clone().add(this.currentHit.normal);
-        if (placePos.y < 0 || placePos.y >= TerrainGenerator.CHUNK_HEIGHT) return;
-
-        // Verify that placing block does not collide with player's bounding box
-        const blockAABB = new THREE.Box3(
-          placePos,
-          new THREE.Vector3(placePos.x + 1, placePos.y + 1, placePos.z + 1)
-        );
-
-        const playerBox3 = new THREE.Box3(
-          this.player.aabb.min,
-          this.player.aabb.max
-        );
-
-        const def = BLOCK_DEFS[blockToPlace];
-        if (def?.solid && blockAABB.intersectsBox(playerBox3)) {
-          return; // Cannot place inside player
-        }
-
-        // Place block
-        const success = this.world.setBlock(placePos.x, placePos.y, placePos.z, blockToPlace);
-        if (success) {
-          if (blockToPlace === Block.ENCHANTING_TABLE) {
-            this.enchantingManager.registerTable(placePos.x, placePos.y, placePos.z);
-          }
-          if (blockToPlace === Block.CHEST) {
-            this.chestManager?.registerPlayerChest(placePos);
-          }
-          if (this.redstoneManager?.isRedstoneComponent(blockToPlace)) {
-            this.redstoneManager.updateNetworkAround(placePos.x, placePos.y, placePos.z);
-          }
-          this.sounds.playPlace(def?.soundType || 'stone');
-          this.controls.triggerHaptic?.(10);
+      const hitPos = this.currentHit.pos;
+      if (hitBlock === Block.GRASS || hitBlock === Block.DIRT) {
+        const aboveBlock = this.world.getBlock(hitPos.x, hitPos.y + 1, hitPos.z);
+        if (aboveBlock === Block.AIR || !BLOCK_DEFS[aboveBlock]?.solid) {
+          this.world.setBlock(hitPos.x, hitPos.y, hitPos.z, Block.FARMLAND);
+          this.sounds.playDig('gravel');
           this.player.triggerSwing();
-
           if (this.player.gameMode === 'survival') {
-            this.inventory.removeFromSlot(this.inventory.getSelectedSlot(), 1);
-          }
-        }
-      }
-    };
-
-    // Release right click
-    this.controls.onRightClickUp = () => {
-      this.isEating = false;
-      this.eatingTimer = 0;
-
-      if (this.player.isChargingBow) {
-        const charge = this.player.bowCharge;
-        this.player.isChargingBow = false;
-        this.player.bowCharge = 0;
-
-        if (charge >= 0.15) {
-          const held = this.inventory.getSelectedItem();
-          const powerLevel = this.getEnchantmentLevel(held, 'power');
-          const punchLevel = this.getEnchantmentLevel(held, 'punch' as EnchantmentType);
-          const hasFlame = this.getEnchantmentLevel(held, 'flame' as EnchantmentType) > 0 ||
-            this.getEnchantmentLevel(held, 'fire_aspect') > 0;
-
-          const rayOrigin = this.player.camera.position.clone().add(
-            new THREE.Vector3(0.1, -0.12, -0.4).applyQuaternion(this.player.camera.quaternion)
-          );
-          const rayDir = new THREE.Vector3(0, 0, -1).applyQuaternion(this.player.camera.quaternion).normalize();
-          const arrow = new ArrowEntity(this.scene, this.sounds, rayOrigin, rayDir, charge, {
-            powerLevel,
-            punchLevel,
-            flame: hasFlame
-          });
-          this.arrows.push(arrow);
-          this.sounds.playBowShoot();
-
-          if (this.player.gameMode === 'survival') {
-            this.inventory.removeItem(ItemId.ARROW, 1);
             const broke = this.inventory.damageHeldItem(1);
             if (broke) {
               this.sounds.playItemBreak();
               this.spawnToolBreakParticles();
             }
           }
-        }
-      }
-    };
-  }
-
-  private tryActivateEndPortal(centerPos: THREE.Vector3): boolean {
-    const fx = Math.floor(centerPos.x);
-    const fy = Math.floor(centerPos.y);
-    const fz = Math.floor(centerPos.z);
-
-    // Search for a 3x3 interior framed by END_PORTAL_FRAME_FILLED around the filled frame block
-    for (let ox = fx - 4; ox <= fx + 1; ox++) {
-      for (let oz = fz - 4; oz <= fz + 1; oz++) {
-        let allFilled = true;
-        for (let i = 0; i < 3 && allFilled; i++) {
-          if (this.world.getBlock(ox + i, fy, oz - 1) !== Block.END_PORTAL_FRAME_FILLED) allFilled = false;
-          if (this.world.getBlock(ox + i, fy, oz + 3) !== Block.END_PORTAL_FRAME_FILLED) allFilled = false;
-          if (this.world.getBlock(ox - 1, fy, oz + i) !== Block.END_PORTAL_FRAME_FILLED) allFilled = false;
-          if (this.world.getBlock(ox + 3, fy, oz + i) !== Block.END_PORTAL_FRAME_FILLED) allFilled = false;
-        }
-        if (allFilled) {
-          const portalEdits: { x: number; y: number; z: number; block: Block }[] = [];
-          for (let dx = 0; dx < 3; dx++) {
-            for (let dz = 0; dz < 3; dz++) {
-              const cur = this.world.getBlock(ox + dx, fy, oz + dz);
-              if (cur === Block.AIR || cur === Block.END_PORTAL) {
-                portalEdits.push({ x: ox + dx, y: fy, z: oz + dz, block: Block.END_PORTAL });
-              }
-            }
-          }
-          if (portalEdits.length > 0) {
-            this.applyWorldBatch(portalEdits);
-          }
-          this.sounds.playPortalWarp();
           return true;
         }
       }
     }
 
-    // Fallback: if 3+ filled frames exist nearby within 3 blocks, activate adjacent air cavity up to 3x3
-    let filledCount = 0;
-    for (let dx = -3; dx <= 3; dx++) {
-      for (let dz = -3; dz <= 3; dz++) {
-        if (this.world.getBlock(fx + dx, fy, fz + dz) === Block.END_PORTAL_FRAME_FILLED) {
-          filledCount++;
+    // 8. Wheat Seeds Planting (On Farmland with Air above)
+    if (held.id === ItemId.WHEAT_SEEDS && this.currentHit && this.currentHit.hit) {
+      const hitBlock = this.currentHit.block;
+      const hitPos = this.currentHit.pos;
+      if (hitBlock === Block.FARMLAND) {
+        const plantY = hitPos.y + 1;
+        const aboveBlock = this.world.getBlock(hitPos.x, plantY, hitPos.z);
+        if (aboveBlock === Block.AIR) {
+          this.world.setBlock(hitPos.x, plantY, hitPos.z, Block.WHEAT_CROP);
+          this.sounds.playPlace('grass');
+          this.player.triggerSwing();
+          if (this.player.gameMode === 'survival') {
+            this.inventory.removeFromSlot(this.inventory.getSelectedSlot(), 1);
+          }
+          return true;
         }
       }
     }
-    if (filledCount >= 12) {
-      const portalEdits: { x: number; y: number; z: number; block: Block }[] = [];
-      for (let dx = -2; dx <= 2; dx++) {
-        for (let dz = -2; dz <= 2; dz++) {
-          if (this.world.getBlock(fx + dx, fy, fz + dz) === Block.AIR) {
-            portalEdits.push({ x: fx + dx, y: fy, z: fz + dz, block: Block.END_PORTAL });
-          }
-        }
+
+    return false;
+  }
+
+  private tryInteractWithTargetBlock(
+    hitPos: THREE.Vector3,
+    hitBlock: Block,
+    held: ItemStack | null
+  ): boolean {
+    // Minecart Placement on Rail
+    if (held && held.id === ItemId.MINECART && hitBlock === Block.RAIL) {
+      const cartPos = new THREE.Vector3(hitPos.x + 0.5, hitPos.y + 0.08, hitPos.z + 0.5);
+      const cart = new MinecartEntity(this.nextVehicleId++, cartPos, this.scene, this.sounds);
+      this.minecarts.push(cart);
+      this.sounds.playPlace('stone');
+      this.player.triggerSwing();
+      if (this.player.gameMode === 'survival') {
+        this.inventory.removeFromSlot(this.inventory.getSelectedSlot(), 1);
       }
-      if (portalEdits.length > 0) {
-        this.applyWorldBatch(portalEdits);
+      return true;
+    }
+
+    // Eye of Ender placed in End Portal Frame
+    if (held && held.id === ItemId.EYE_OF_ENDER && hitBlock === Block.END_PORTAL_FRAME) {
+      this.world.setBlock(hitPos.x, hitPos.y, hitPos.z, Block.END_PORTAL_FRAME_FILLED);
+      this.sounds.playEnchant();
+      this.player.triggerSwing();
+      if (this.player.gameMode === 'survival') {
+        this.inventory.removeFromSlot(this.inventory.getSelectedSlot(), 1);
       }
-      this.sounds.playPortalWarp();
+      this.tryActivateEndPortal(hitPos);
+      return true;
+    }
+
+    // Obsidian Portal Frame Ignition
+    if (hitBlock === Block.OBSIDIAN) {
+      const ignited = this.tryIgnitePortal(hitPos);
+      if (ignited) {
+        this.sounds.playPortalHum();
+        return true;
+      }
+    }
+
+    // Right-click Crafting Table
+    if (hitBlock === Block.CRAFTING_TABLE) {
+      this.sounds.playClick();
+      this.onOpenCraftingTable?.();
+      return true;
+    }
+
+    // Right-click Furnace
+    if (hitBlock === Block.FURNACE) {
+      this.sounds.playClick();
+      this.onOpenFurnace?.(hitPos);
+      return true;
+    }
+
+    // Right-click Chest
+    if (hitBlock === Block.CHEST) {
+      this.sounds.playClick();
+      this.onOpenChest?.(hitPos);
+      return true;
+    }
+
+    // Right-click Bed
+    if (hitBlock === Block.BED) {
+      this.onOpenBed?.(hitPos);
+      return true;
+    }
+
+    // Right-click Lever
+    if (hitBlock === Block.LEVER) {
+      this.redstoneManager?.toggleLever(hitPos.x, hitPos.y, hitPos.z);
+      this.player.triggerSwing();
+      return true;
+    }
+
+    // Right-click TNT
+    if (hitBlock === Block.TNT) {
+      this.redstoneManager?.primeTNT(hitPos.x, hitPos.y, hitPos.z);
+      this.player.triggerSwing();
+      return true;
+    }
+
+    // Right-click Enchanting Table
+    if (hitBlock === Block.ENCHANTING_TABLE) {
+      this.sounds.playClick();
+      if (this.onOpenEnchanting) {
+        this.onOpenEnchanting(hitPos);
+      } else {
+        this.enchantingManager.applyEnchantment(0, hitPos);
+      }
+      return true;
+    }
+
+    // Right-click Brewing Stand
+    if (hitBlock === Block.BREWING_STAND) {
+      this.sounds.playClick();
+      this.onOpenBrewing?.(hitPos);
+      return true;
+    }
+
+    // Right-click Oak Door (toggle open/closed)
+    if (hitBlock === Block.OAK_DOOR_CLOSED || hitBlock === Block.OAK_DOOR_OPEN) {
+      const nextDoor = hitBlock === Block.OAK_DOOR_CLOSED ? Block.OAK_DOOR_OPEN : Block.OAK_DOOR_CLOSED;
+      this.world.setBlock(hitPos.x, hitPos.y, hitPos.z, nextDoor);
+      this.sounds.playPlace('wood');
+      this.player.triggerSwing();
       return true;
     }
 
     return false;
+  }
+
+  private tryPlaceHeldBlock(hitPos: THREE.Vector3, held: ItemStack) {
+    if (!this.currentHit) return;
+
+    // Check if held item is a placeable block or Redstone Dust
+    const blockToPlace = (held.id === ItemId.REDSTONE_DUST) ? Block.REDSTONE_WIRE : (isBlockItem(held.id) ? (held.id as Block) : null);
+    if (blockToPlace === null) return;
+
+    const placePos = hitPos.clone().add(this.currentHit.normal);
+    if (placePos.y < 0 || placePos.y >= TerrainGenerator.CHUNK_HEIGHT) return;
+
+    // Verify that placing block does not collide with player's bounding box
+    const blockAABB = new THREE.Box3(
+      placePos,
+      new THREE.Vector3(placePos.x + 1, placePos.y + 1, placePos.z + 1)
+    );
+
+    const playerBox3 = new THREE.Box3(
+      this.player.aabb.min,
+      this.player.aabb.max
+    );
+
+    const def = BLOCK_DEFS[blockToPlace];
+    if (def?.solid && blockAABB.intersectsBox(playerBox3)) {
+      return; // Cannot place inside player
+    }
+
+    const success = this.world.setBlock(placePos.x, placePos.y, placePos.z, blockToPlace);
+    if (success) {
+      if (blockToPlace === Block.ENCHANTING_TABLE) {
+        this.enchantingManager.registerTable(placePos.x, placePos.y, placePos.z);
+      }
+      if (blockToPlace === Block.CHEST) {
+        this.chestManager?.registerPlayerChest(placePos);
+      }
+      if (this.redstoneManager?.isRedstoneComponent(blockToPlace)) {
+        this.redstoneManager.updateNetworkAround(placePos.x, placePos.y, placePos.z);
+      }
+      this.sounds.playPlace(def?.soundType || 'stone');
+      this.controls.triggerHaptic?.(10);
+      this.player.triggerSwing();
+
+      if (this.player.gameMode === 'survival') {
+        this.inventory.removeFromSlot(this.inventory.getSelectedSlot(), 1);
+      }
+    }
+  }
+
+  private handleRightClickUp() {
+    this.isEating = false;
+    this.eatingTimer = 0;
+
+    if (this.player.isChargingBow) {
+      const charge = this.player.bowCharge;
+      this.player.isChargingBow = false;
+      this.player.bowCharge = 0;
+
+      if (charge >= 0.15) {
+        const held = this.inventory.getSelectedItem();
+        const powerLevel = this.getEnchantmentLevel(held, 'power');
+        const punchLevel = this.getEnchantmentLevel(held, 'punch' as EnchantmentType);
+        const hasFlame = this.getEnchantmentLevel(held, 'flame' as EnchantmentType) > 0 ||
+          this.getEnchantmentLevel(held, 'fire_aspect') > 0;
+
+        const rayOrigin = this.player.camera.position.clone().add(
+          new THREE.Vector3(0.1, -0.12, -0.4).applyQuaternion(this.player.camera.quaternion)
+        );
+        const rayDir = new THREE.Vector3(0, 0, -1).applyQuaternion(this.player.camera.quaternion).normalize();
+        const arrow = new ArrowEntity(this.scene, this.sounds, rayOrigin, rayDir, charge, {
+          powerLevel,
+          punchLevel,
+          flame: hasFlame
+        });
+        this.arrows.push(arrow);
+        this.sounds.playBowShoot();
+
+        if (this.player.gameMode === 'survival') {
+          this.inventory.removeItem(ItemId.ARROW, 1);
+          const broke = this.inventory.damageHeldItem(1);
+          if (broke) {
+            this.sounds.playItemBreak();
+            this.spawnToolBreakParticles();
+          }
+        }
+      }
+    }
+  }
+
+  private tryActivateEndPortal(centerPos: THREE.Vector3): boolean {
+    return activateEndPortal(this.getPortalHost(), centerPos);
   }
 
   public update(dt: number) {
@@ -1497,76 +1469,17 @@ export class BlockInteraction {
   }
 
   // Check if an obsidian portal frame exists around clicked block and fill interior with portal blocks
+  private getPortalHost(): PortalHost {
+    return {
+      world: this.world,
+      sounds: this.sounds,
+      advancements: this.advancements,
+      applyWorldBatch: (edits) => this.applyWorldBatch(edits)
+    };
+  }
+
   private tryIgnitePortal(pos: THREE.Vector3): boolean {
-    const x = Math.floor(pos.x);
-    const y = Math.floor(pos.y);
-    const z = Math.floor(pos.z);
-
-    const checkFrameX = (ox: number, oy: number, oz: number) => {
-      for (let dx = 0; dx < 2; dx++) {
-        for (let dy = 1; dy <= 3; dy++) {
-          const b = this.world.getBlock(ox + dx, oy + dy, oz);
-          if (b !== Block.AIR && b !== Block.PORTAL) return false;
-        }
-      }
-      if (this.world.getBlock(ox, oy, oz) !== Block.OBSIDIAN || this.world.getBlock(ox + 1, oy, oz) !== Block.OBSIDIAN) return false;
-      if (this.world.getBlock(ox, oy + 4, oz) !== Block.OBSIDIAN || this.world.getBlock(ox + 1, oy + 4, oz) !== Block.OBSIDIAN) return false;
-      for (let dy = 1; dy <= 3; dy++) {
-        if (this.world.getBlock(ox - 1, oy + dy, oz) !== Block.OBSIDIAN) return false;
-        if (this.world.getBlock(ox + 2, oy + dy, oz) !== Block.OBSIDIAN) return false;
-      }
-      return true;
-    };
-
-    const checkFrameZ = (ox: number, oy: number, oz: number) => {
-      for (let dz = 0; dz < 2; dz++) {
-        for (let dy = 1; dy <= 3; dy++) {
-          const b = this.world.getBlock(ox, oy + dy, oz + dz);
-          if (b !== Block.AIR && b !== Block.PORTAL) return false;
-        }
-      }
-      if (this.world.getBlock(ox, oy, oz) !== Block.OBSIDIAN || this.world.getBlock(ox, oy, oz + 1) !== Block.OBSIDIAN) return false;
-      if (this.world.getBlock(ox, oy + 4, oz) !== Block.OBSIDIAN || this.world.getBlock(ox, oy + 4, oz + 1) !== Block.OBSIDIAN) return false;
-      for (let dy = 1; dy <= 3; dy++) {
-        if (this.world.getBlock(ox, oy + dy, oz - 1) !== Block.OBSIDIAN) return false;
-        if (this.world.getBlock(ox, oy + dy, oz + 2) !== Block.OBSIDIAN) return false;
-      }
-      return true;
-    };
-
-    for (let testX = x - 2; testX <= x + 1; testX++) {
-      for (let testY = y - 4; testY <= y; testY++) {
-        if (checkFrameX(testX, testY, z)) {
-          const portalEdits: { x: number; y: number; z: number; block: Block }[] = [];
-          for (let dx = 0; dx < 2; dx++) {
-            for (let dy = 1; dy <= 3; dy++) {
-              portalEdits.push({ x: testX + dx, y: testY + dy, z, block: Block.PORTAL });
-            }
-          }
-          this.applyWorldBatch(portalEdits);
-          this.advancements?.award('into_the_nether');
-          return true;
-        }
-      }
-    }
-
-    for (let testZ = z - 2; testZ <= z + 1; testZ++) {
-      for (let testY = y - 4; testY <= y; testY++) {
-        if (checkFrameZ(x, testY, testZ)) {
-          const portalEdits: { x: number; y: number; z: number; block: Block }[] = [];
-          for (let dz = 0; dz < 2; dz++) {
-            for (let dy = 1; dy <= 3; dy++) {
-              portalEdits.push({ x, y: testY + dy, z: testZ + dz, block: Block.PORTAL });
-            }
-          }
-          this.applyWorldBatch(portalEdits);
-          this.advancements?.award('into_the_nether');
-          return true;
-        }
-      }
-    }
-
-    return false;
+    return igniteNetherPortal(this.getPortalHost(), pos);
   }
 
   private stopMining() {
