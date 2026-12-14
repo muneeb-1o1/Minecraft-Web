@@ -111,8 +111,112 @@ function stampServiceWorkerPlugin(): Plugin {
   };
 }
 
+function verifyBootShellBundlePlugin(): Plugin {
+  return {
+    name: 'verify-boot-shell-bundle',
+    apply: 'build',
+    closeBundle() {
+      const outDir = path.resolve(process.cwd(), 'dist');
+      const assetsDir = path.join(outDir, 'assets');
+      if (!fs.existsSync(assetsDir)) {
+        throw new Error(`Missing dist/assets directory at ${assetsDir}`);
+      }
+
+      const assetFiles = fs.readdirSync(assetsDir);
+      const indexEntryNames = assetFiles.filter((f) => /^index-.*\.js$/.test(f));
+      if (indexEntryNames.length === 0) {
+        throw new Error('Boot-shell bundle check failed: no dist/assets/index-*.js chunk found');
+      }
+
+      const indexFiles: Array<{ file: string; rawBytes: number; brBytes: number; brKB: string }> = [];
+      for (const file of indexEntryNames) {
+        const full = path.join(assetsDir, file);
+        const rawBytes = fs.statSync(full).size;
+        const brPath = `${full}.br`;
+        const brBytes = fs.existsSync(brPath) ? fs.statSync(brPath).size : rawBytes;
+        if (brBytes <= 0 || brBytes >= 20 * 1024) {
+          throw new Error(
+            `Boot-shell bundle ${file} Brotli size ${brBytes} bytes violates (0, ${20 * 1024}) budget`
+          );
+        }
+        const content = fs.readFileSync(full, 'utf8');
+        if (content.includes('three-core')) {
+          throw new Error(`Boot-shell bundle ${file} must not reference three-core`);
+        }
+        indexFiles.push({
+          file,
+          rawBytes,
+          brBytes,
+          brKB: (brBytes / 1024).toFixed(2)
+        });
+      }
+
+      const gameEngineFiles = assetFiles.filter((f) => /^GameEngine-.*\.js$/.test(f));
+      if (gameEngineFiles.length !== 1) {
+        throw new Error(
+          `Expected exactly 1 dist/assets/GameEngine-*.js chunk, found ${gameEngineFiles.length}: ${gameEngineFiles.join(', ')}`
+        );
+      }
+
+      const swPath = path.join(outDir, 'sw.js');
+      if (!fs.existsSync(swPath)) {
+        throw new Error(`Missing dist/sw.js at ${swPath}`);
+      }
+      const swContent = fs.readFileSync(swPath, 'utf8');
+      if (swContent.includes('__MC_WEB_CACHE_VERSION__')) {
+        throw new Error('dist/sw.js still contains unstamped __MC_WEB_CACHE_VERSION__ placeholder');
+      }
+
+      const headersPath = path.join(outDir, '_headers');
+      if (!fs.existsSync(headersPath)) {
+        throw new Error(`Missing dist/_headers at ${headersPath}`);
+      }
+
+      let totalRaw = 0;
+      let totalGz = 0;
+      let totalBr = 0;
+      const walk = (dir: string) => {
+        for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+          const full = path.join(dir, entry.name);
+          if (entry.isDirectory()) {
+            walk(full);
+          } else if (entry.name.endsWith('.br')) {
+            totalBr += fs.statSync(full).size;
+          } else if (entry.name.endsWith('.gz')) {
+            totalGz += fs.statSync(full).size;
+          } else {
+            totalRaw += fs.statSync(full).size;
+          }
+        }
+      };
+      walk(outDir);
+
+      const totalRawKB = (totalRaw / 1024).toFixed(2);
+      const totalGzKB = (totalGz / 1024).toFixed(2);
+      const totalBrKB = (totalBr / 1024).toFixed(2);
+
+      console.log(
+        '[bundle-budget]',
+        JSON.stringify({ indexFiles, gameEngineFiles, totalRawKB, totalGzKB, totalBrKB })
+      );
+
+      if (totalBr <= 0 || totalBr >= 512 * 1024) {
+        throw new Error(
+          `Total dist/ Brotli size ${totalBr} bytes violates (0, ${512 * 1024}) budget`
+        );
+      }
+    }
+  };
+}
+
 export default defineConfig({
-  plugins: [wsRoomRelayPlugin(), injectCriticalPreloadsPlugin(), stampServiceWorkerPlugin(), precompressAssetsPlugin()],
+  plugins: [
+    wsRoomRelayPlugin(),
+    injectCriticalPreloadsPlugin(),
+    stampServiceWorkerPlugin(),
+    precompressAssetsPlugin(),
+    verifyBootShellBundlePlugin()
+  ],
   server: {
     port: 5173,
     host: true
