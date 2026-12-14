@@ -76,6 +76,30 @@ export class TextureAtlas {
       return;
     }
 
+    const canMeasurePerf =
+      typeof document !== 'undefined' &&
+      typeof performance !== 'undefined' &&
+      typeof performance.mark === 'function' &&
+      typeof performance.measure === 'function';
+    const markPerf = (name: string) => {
+      if (!canMeasurePerf) return;
+      try {
+        performance.mark(name);
+      } catch {
+        // Ignore Performance API errors
+      }
+    };
+    const measurePerf = (name: string, startMark: string, endMark: string) => {
+      if (!canMeasurePerf) return;
+      try {
+        performance.measure(name, startMark, endMark);
+      } catch {
+        // Ignore Performance API errors
+      }
+    };
+
+    markPerf('mc:texture-atlas:start');
+
     const size = TextureAtlas.ATLAS_SIZE;
     this.canvas = document.createElement('canvas');
     this.canvas.width = size;
@@ -112,8 +136,15 @@ export class TextureAtlas {
     this.metalnessBuffer.fill(0.0);
     this.emissiveBuffer.fill(0);
 
+    markPerf('mc:texture-atlas:albedo:start');
     this.generateAllTextures();
+    markPerf('mc:texture-atlas:albedo:end');
+    measurePerf('mc:texture-atlas:albedo', 'mc:texture-atlas:albedo:start', 'mc:texture-atlas:albedo:end');
+
+    markPerf('mc:texture-atlas:pbr:start');
     this.buildNormalRoughnessEmissiveMaps();
+    markPerf('mc:texture-atlas:pbr:end');
+    measurePerf('mc:texture-atlas:pbr', 'mc:texture-atlas:pbr:start', 'mc:texture-atlas:pbr:end');
 
     this.texture = new THREE.CanvasTexture(this.canvas);
     this.texture.magFilter = THREE.NearestFilter;
@@ -151,6 +182,9 @@ export class TextureAtlas {
     this.metalnessTexture.needsUpdate = true;
 
     this.crackTexture = this.createCrackTexture();
+
+    markPerf('mc:texture-atlas:end');
+    measurePerf('mc:texture-atlas', 'mc:texture-atlas:start', 'mc:texture-atlas:end');
   }
 
   public setAnisotropy(anisotropy: number) {

@@ -380,6 +380,24 @@ async function main() {
     }
     const enterWorldMs = Date.now() - enterStart;
 
+    const textureAtlasTimings = await cdp.evaluate(`(() => {
+      const readMeasure = (name) => {
+        if (typeof performance === 'undefined' || typeof performance.getEntriesByName !== 'function') {
+          return null;
+        }
+        const entries = performance.getEntriesByName(name, 'measure');
+        if (!entries || entries.length === 0) return null;
+        const latest = entries[entries.length - 1];
+        const d = Number(latest?.duration);
+        return Number.isFinite(d) ? Math.round(d * 10) / 10 : null;
+      };
+      return {
+        textureAtlasMs: readMeasure('mc:texture-atlas'),
+        textureAtlasAlbedoMs: readMeasure('mc:texture-atlas:albedo'),
+        textureAtlasPbrMs: readMeasure('mc:texture-atlas:pbr'),
+      };
+    })()`);
+
     const rafStats = await cdp.evaluate(`new Promise((resolve) => {
       const warmupStart = performance.now();
       let warmupLeft = 3;
@@ -425,6 +443,9 @@ async function main() {
       bootMs,
       enterWorldMs,
       warmupMs,
+      textureAtlasMs: textureAtlasTimings?.textureAtlasMs ?? null,
+      textureAtlasAlbedoMs: textureAtlasTimings?.textureAtlasAlbedoMs ?? null,
+      textureAtlasPbrMs: textureAtlasTimings?.textureAtlasPbrMs ?? null,
       frames,
       avgFps,
       errors,
