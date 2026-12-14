@@ -5,7 +5,7 @@ import {
   normalizeGraphicsPreset,
   normalizeGraphicsVariant
 } from './GraphicsSettings';
-import { normalizeRoomCode } from '../multiplayer/Protocol';
+import { normalizeRoomCode } from '../multiplayer/RoomCode';
 
 export const MILESTONE_V1_LIVE_URL = 'https://a28f8a04.minecraft-web-2nn.pages.dev/';
 export const MILESTONE_V1_RELEASE_URL = 'https://github.com/muneeb-1o1/Minecraft-Web/releases/tag/v1.0.0-horizon-wildlife';

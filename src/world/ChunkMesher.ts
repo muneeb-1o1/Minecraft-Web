@@ -1,5 +1,15 @@
 import { Block, BLOCK_DEFS, TextureIndex, resolveStairHighSide, resolveDoorAlignedX } from './BlockTypes';
 import { TerrainGenerator, BiomeType, indexToBiome } from './TerrainGenerator';
+import {
+  CHUNK_WIDTH,
+  CHUNK_HEIGHT,
+  CHUNK_DEPTH,
+  CHUNK_VOLUME,
+  CHUNK_COLUMN_AREA,
+  SECTION_HEIGHT,
+  SECTIONS_PER_CHUNK,
+  ALL_SECTIONS_MASK
+} from './WorldConstants';
 
 export const ATLAS_TILES_PER_ROW = 16;
 export const ATLAS_SIZE = 512;
@@ -38,9 +48,16 @@ export interface MeshGeometryBuffers {
   indices: Uint32Array;
 }
 
-export const SECTION_HEIGHT = 16;
-export const SECTIONS_PER_CHUNK = TerrainGenerator.CHUNK_HEIGHT / SECTION_HEIGHT;
-export const ALL_SECTIONS_MASK = (1 << SECTIONS_PER_CHUNK) - 1;
+export {
+  SECTION_HEIGHT,
+  SECTIONS_PER_CHUNK,
+  ALL_SECTIONS_MASK,
+  CHUNK_WIDTH,
+  CHUNK_HEIGHT,
+  CHUNK_DEPTH,
+  CHUNK_VOLUME,
+  CHUNK_COLUMN_AREA
+} from './WorldConstants';
 
 export interface ChunkMeshResult {
   solid: MeshGeometryBuffers | null;
@@ -103,13 +120,13 @@ export interface ChunkMesherOptions {
   rgbLight?: Uint16Array;
 }
 
-const W = TerrainGenerator.CHUNK_WIDTH;  // 16
-const H = TerrainGenerator.CHUNK_HEIGHT; // 256
-const D = TerrainGenerator.CHUNK_DEPTH;  // 16
-const CHUNK_VOL = W * H * D;
+const W = CHUNK_WIDTH;  // 16
+const H = CHUNK_HEIGHT; // 256
+const D = CHUNK_DEPTH;  // 16
+const CHUNK_VOL = CHUNK_VOLUME;
 const X_EDGE_LEN = H * D; // 4096 ([z * H + y])
 const Z_EDGE_LEN = W * H; // 4096 ([x * H + y])
-const BIOME_LEN = W * D;  // 256
+const BIOME_LEN = CHUNK_COLUMN_AREA;  // 256
 
 function extractXEdge(src: Uint8Array, colX: number): Uint8Array {
   const edge = new Uint8Array(X_EDGE_LEN);
