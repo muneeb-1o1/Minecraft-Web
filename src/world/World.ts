@@ -10,7 +10,6 @@ import {
   ChunkSectionsMeshResult,
   SECTIONS_PER_CHUNK,
   ALL_SECTIONS_MASK,
-  extractNeighborBoundarySlabs,
   meshChunkSections
 } from './ChunkMesher';
 import {
@@ -67,6 +66,42 @@ export interface WorldPerfStats {
   meshQueue: number;
   priorityQueue: number;
   pendingWorkers: number;
+  workerCount?: number;
+  cancelledRequests?: number;
+}
+
+export function computeChunkWorkerPoolSize(hardwareConcurrency?: number): number {
+  const cores =
+    typeof hardwareConcurrency === 'number' && Number.isFinite(hardwareConcurrency) && hardwareConcurrency > 0
+      ? Math.floor(hardwareConcurrency)
+      : 2;
+  if (cores <= 1) return 1;
+  if (cores === 2) return 2;
+  return Math.min(6, cores - 1);
+}
+
+export function computeChunkPriorityScore(
+  cx: number,
+  cz: number,
+  centerCX: number,
+  centerCZ: number,
+  lookDirX: number = 0,
+  lookDirZ: number = 0
+): number {
+  const dx = cx - centerCX;
+  const dz = cz - centerCZ;
+  const distSq = dx * dx + dz * dz;
+  if (distSq <= 2) return distSq;
+
+  const lookLen = Math.hypot(lookDirX, lookDirZ);
+  if (!Number.isFinite(lookLen) || lookLen <= 1e-4) {
+    return distSq;
+  }
+
+  const invLook = 1 / lookLen;
+  const dot = (dx * lookDirX * invLook + dz * lookDirZ * invLook) / Math.sqrt(distSq);
+  const bias = dot >= 0 ? 1 - 0.45 * dot : 1 + 0.15 * -dot;
+  return distSq * bias;
 }
 
 export class World {
@@ -114,14 +149,23 @@ export class World {
   private pendingGenKeys: Set<string> = new Set();
 
   private workers: Worker[] = [];
+  private workerInFlightCounts: number[] = [];
   private workerRoundRobin: number = 0;
   private nextRequestId: number = 1;
-  private pendingGenRequests: Map<number, { dimension: WorkerDimension; cx: number; cz: number }> = new Map();
-  private pendingMeshRequests: Map<number, { dimension: WorkerDimension; cx: number; cz: number; meshVersion: number; priority: boolean }> = new Map();
-  private pendingLodRequests: Map<number, { tx: number; tz: number; dimension: WorkerDimension }> = new Map();
+  private cancelledRequestCount: number = 0;
+  private pendingGenRequests: Map<number, { dimension: WorkerDimension; cx: number; cz: number; workerIndex: number }> = new Map();
+  private pendingMeshRequests: Map<number, { dimension: WorkerDimension; cx: number; cz: number; meshVersion: number; priority: boolean; workerIndex: number }> = new Map();
+  private pendingLodRequests: Map<number, { tx: number; tz: number; dimension: WorkerDimension; workerIndex: number }> = new Map();
   private lastLodCenterX: number = 0;
   private lastLodCenterZ: number = 0;
+  private lastPlayerX: number = NaN;
+  private lastPlayerZ: number = NaN;
+  private lookDirX: number = 0;
+  private lookDirZ: number = 0;
   private readyMeshQueue: { chunk: Chunk; mesh?: ChunkMeshResult; sectionsResult?: ChunkSectionsMeshResult; light: Uint8Array; rgbLight?: Uint16Array; meshVersion: number; priority: boolean }[] = [];
+  private syncDataScratch = new Uint8Array(CHUNK_VOLUME);
+  private syncLightScratch = new Uint8Array(CHUNK_VOLUME);
+  private syncRgbScratch = new Uint16Array(CHUNK_VOLUME);
 
   // 1-entry chunk cache & zero-GC scratch state for hot block/raycast lookups
   private lastChunkCX: number = 999999;
@@ -375,7 +419,7 @@ export class World {
       const concurrency = typeof navigator !== 'undefined' && navigator.hardwareConcurrency
         ? navigator.hardwareConcurrency
         : 2;
-      const count = Math.max(1, Math.min(3, concurrency));
+      const count = computeChunkWorkerPoolSize(concurrency);
       for (let i = 0; i < count; i++) {
         const w = new Worker(new URL('./ChunkWorker.ts', import.meta.url), { type: 'module' });
         w.onmessage = (event: MessageEvent<ChunkWorkerResponse>) => this.handleWorkerMessage(event.data);
@@ -383,9 +427,164 @@ export class World {
           // Graceful fallback: pending requests clear so sync path can recover if needed
         };
         this.workers.push(w);
+        this.workerInFlightCounts.push(0);
       }
     } catch {
       this.workers = [];
+      this.workerInFlightCounts = [];
+    }
+  }
+
+  private pickWorkerIndex(): number {
+    const count = this.workers.length;
+    if (count <= 1) return 0;
+    const start = this.workerRoundRobin % count;
+    let bestIdx = start;
+    let bestLoad = this.workerInFlightCounts[start] ?? 0;
+    for (let offset = 1; offset < count; offset++) {
+      const idx = (start + offset) % count;
+      const load = this.workerInFlightCounts[idx] ?? 0;
+      if (load < bestLoad) {
+        bestLoad = load;
+        bestIdx = idx;
+      }
+    }
+    this.workerRoundRobin = (bestIdx + 1) % count;
+    return bestIdx;
+  }
+
+  private releaseWorkerSlot(workerIndex: number): void {
+    if (workerIndex >= 0 && workerIndex < this.workerInFlightCounts.length) {
+      this.workerInFlightCounts[workerIndex] = Math.max(0, this.workerInFlightCounts[workerIndex] - 1);
+    }
+  }
+
+  private sendCancelRequests(cancelledByWorker: Map<number, number[]>): void {
+    for (const [workerIndex, requestIds] of cancelledByWorker.entries()) {
+      if (requestIds.length === 0) continue;
+      const worker = this.workers[workerIndex];
+      if (worker) {
+        worker.postMessage({ type: 'cancel', requestIds } satisfies ChunkWorkerRequest);
+      }
+    }
+  }
+
+  private pruneAndCancelStaleWork(
+    centerCX: number,
+    centerCZ: number,
+    maxDistSq: number,
+    cancelAllDimensions: boolean = false
+  ): void {
+    const cancelledByWorker = new Map<number, number[]>();
+    const queueCancel = (workerIndex: number, requestId: number) => {
+      this.releaseWorkerSlot(workerIndex);
+      this.cancelledRequestCount++;
+      let list = cancelledByWorker.get(workerIndex);
+      if (!list) {
+        list = [];
+        cancelledByWorker.set(workerIndex, list);
+      }
+      list.push(requestId);
+    };
+
+    for (const [requestId, meta] of this.pendingGenRequests.entries()) {
+      const dx = meta.cx - centerCX;
+      const dz = meta.cz - centerCZ;
+      const outOfRange =
+        cancelAllDimensions ||
+        meta.dimension !== this.currentDimension ||
+        dx * dx + dz * dz > maxDistSq;
+      if (outOfRange) {
+        this.pendingGenRequests.delete(requestId);
+        this.pendingGenKeys.delete(this.getChunkKey(meta.cx, meta.cz));
+        queueCancel(meta.workerIndex, requestId);
+      }
+    }
+
+    for (const [requestId, meta] of this.pendingMeshRequests.entries()) {
+      const dimMap = this.getChunkMapForDimension(meta.dimension);
+      const chunk = dimMap.get(this.getChunkKey(meta.cx, meta.cz));
+      const dx = meta.cx - centerCX;
+      const dz = meta.cz - centerCZ;
+      const stale =
+        cancelAllDimensions ||
+        meta.dimension !== this.currentDimension ||
+        !chunk ||
+        dx * dx + dz * dz > maxDistSq ||
+        chunk.meshVersion !== meta.meshVersion;
+      if (stale) {
+        this.pendingMeshRequests.delete(requestId);
+        if (chunk) {
+          chunk.isMeshing = false;
+          if (
+            !cancelAllDimensions &&
+            meta.dimension === this.currentDimension &&
+            dx * dx + dz * dz <= maxDistSq &&
+            chunk.meshVersion !== meta.meshVersion
+          ) {
+            chunk.isDirty = true;
+            if (meta.priority) {
+              this.enqueuePriorityMesh(chunk);
+            } else {
+              this.enqueueChunkMesh(chunk);
+            }
+          }
+        }
+        queueCancel(meta.workerIndex, requestId);
+      }
+    }
+
+    if (cancelAllDimensions) {
+      for (const [requestId, meta] of this.pendingLodRequests.entries()) {
+        this.pendingLodRequests.delete(requestId);
+        this.lodManager.clearPendingWorker(meta.tx, meta.tz);
+        queueCancel(meta.workerIndex, requestId);
+      }
+    }
+
+    this.sendCancelRequests(cancelledByWorker);
+
+    if (this.meshQueue.length > 0) {
+      this.meshQueue = this.meshQueue.filter((chunk) => {
+        const key = this.getChunkKey(chunk.chunkX, chunk.chunkZ);
+        if (!this.chunks.has(key)) {
+          this.queuedKeys.delete(key);
+          return false;
+        }
+        return true;
+      });
+    }
+
+    if (this.priorityMeshQueue.length > 0) {
+      this.priorityMeshQueue = this.priorityMeshQueue.filter((chunk) => {
+        const key = this.getChunkKey(chunk.chunkX, chunk.chunkZ);
+        if (!this.chunks.has(key)) {
+          this.priorityQueuedKeys.delete(key);
+          return false;
+        }
+        return true;
+      });
+    }
+
+    if (this.readyMeshQueue.length > 0) {
+      this.readyMeshQueue = this.readyMeshQueue.filter((entry) => {
+        const key = this.getChunkKey(entry.chunk.chunkX, entry.chunk.chunkZ);
+        if (!this.chunks.has(key)) {
+          entry.chunk.isMeshing = false;
+          return false;
+        }
+        if (entry.chunk.meshVersion !== entry.meshVersion) {
+          entry.chunk.isMeshing = false;
+          entry.chunk.isDirty = true;
+          if (entry.priority) {
+            this.enqueuePriorityMesh(entry.chunk);
+          } else {
+            this.enqueueChunkMesh(entry.chunk);
+          }
+          return false;
+        }
+        return true;
+      });
     }
   }
 
@@ -400,13 +599,12 @@ export class World {
 
     if (dx !== 0) {
       for (let y = 0; y < H; y++) {
-        const rowBase = y * D * W;
         for (let z = 0; z < D; z++) {
-          const cIdx = rowBase + z * W + chunkEdgeX;
-          const nIdx = rowBase + z * W + nbEdgeX;
-          if ((chunk.light[cIdx] & 0xf) > 1 || (nb.light[nIdx] & 0xf) > 1) return true;
-          const cb = chunk.data[cIdx];
-          const nbb = nb.data[nIdx];
+          if ((chunk.getLightByte(chunkEdgeX, y, z) & 0xf) > 1 || (nb.getLightByte(nbEdgeX, y, z) & 0xf) > 1) {
+            return true;
+          }
+          const cb = chunk.getBlock(chunkEdgeX, y, z);
+          const nbb = nb.getBlock(nbEdgeX, y, z);
           if ((cb !== Block.AIR && (BLOCK_DEFS[cb]?.luminance ?? 0) > 0) ||
               (nbb !== Block.AIR && (BLOCK_DEFS[nbb]?.luminance ?? 0) > 0)) {
             return true;
@@ -415,14 +613,12 @@ export class World {
       }
     } else {
       for (let y = 0; y < H; y++) {
-        const chunkRow = (y * D + chunkEdgeZ) * W;
-        const nbRow = (y * D + nbEdgeZ) * W;
         for (let x = 0; x < W; x++) {
-          const cIdx = chunkRow + x;
-          const nIdx = nbRow + x;
-          if ((chunk.light[cIdx] & 0xf) > 1 || (nb.light[nIdx] & 0xf) > 1) return true;
-          const cb = chunk.data[cIdx];
-          const nbb = nb.data[nIdx];
+          if ((chunk.getLightByte(x, y, chunkEdgeZ) & 0xf) > 1 || (nb.getLightByte(x, y, nbEdgeZ) & 0xf) > 1) {
+            return true;
+          }
+          const cb = chunk.getBlock(x, y, chunkEdgeZ);
+          const nbb = nb.getBlock(x, y, nbEdgeZ);
           if ((cb !== Block.AIR && (BLOCK_DEFS[cb]?.luminance ?? 0) > 0) ||
               (nbb !== Block.AIR && (BLOCK_DEFS[nbb]?.luminance ?? 0) > 0)) {
             return true;
@@ -438,6 +634,7 @@ export class World {
       const meta = this.pendingGenRequests.get(msg.requestId);
       this.pendingGenRequests.delete(msg.requestId);
       if (!meta) return;
+      this.releaseWorkerSlot(meta.workerIndex);
 
       const key = this.getChunkKey(meta.cx, meta.cz);
       this.pendingGenKeys.delete(key);
@@ -489,6 +686,7 @@ export class World {
       const meta = this.pendingMeshRequests.get(msg.requestId);
       this.pendingMeshRequests.delete(msg.requestId);
       if (!meta) return;
+      this.releaseWorkerSlot(meta.workerIndex);
 
       const dimMap = this.getChunkMapForDimension(meta.dimension);
       const chunk = dimMap.get(this.getChunkKey(meta.cx, meta.cz));
@@ -547,6 +745,7 @@ export class World {
       const meta = this.pendingLodRequests.get(msg.requestId);
       this.pendingLodRequests.delete(msg.requestId);
       if (!meta) return;
+      this.releaseWorkerSlot(meta.workerIndex);
       if (meta.dimension === this.currentDimension && this.currentDimension === 'overworld') {
         this.lodManager.applyTileBuffers(msg.buffers);
       } else {
@@ -603,7 +802,9 @@ export class World {
       pendingWorkers:
         this.pendingGenRequests.size +
         this.pendingMeshRequests.size +
-        this.pendingLodRequests.size
+        this.pendingLodRequests.size,
+      workerCount: this.workers.length,
+      cancelledRequests: this.cancelledRequestCount
     };
   }
 
@@ -851,11 +1052,10 @@ export class World {
             continue;
           }
 
-          const cIdx = (wy * D + lz) * W + lx;
-          const lByte = chunk.light[cIdx];
+          const lByte = chunk.getLightByte(lx, wy, lz);
           const sky = (lByte >> 4) & 0xf;
           const blk = lByte & 0xf;
-          const rgb16 = chunk.rgbLight[cIdx];
+          const rgb16 = chunk.getRgbLightWord(lx, wy, lz);
           let r4 = (rgb16 >> 8) & 0xf;
           let g4 = (rgb16 >> 4) & 0xf;
           let b4 = rgb16 & 0xf;
@@ -1105,28 +1305,12 @@ export class World {
   }
 
   private gatherNeighborLightData(cx: number, cz: number): NeighborMeshData {
-    const nx = this.getChunk(cx - 1, cz);
-    const px = this.getChunk(cx + 1, cz);
-    const nz = this.getChunk(cx, cz - 1);
-    const pz = this.getChunk(cx, cz + 1);
-    return {
-      nx: nx?.data,
-      px: px?.data,
-      nz: nz?.data,
-      pz: pz?.data,
-      nxLight: nx?.light,
-      pxLight: px?.light,
-      nzLight: nz?.light,
-      pzLight: pz?.light,
-      nxRgbLight: nx?.rgbLight,
-      pxRgbLight: px?.rgbLight,
-      nzRgbLight: nz?.rgbLight,
-      pzRgbLight: pz?.rgbLight,
-      nxBiomes: nx?.biomes,
-      pxBiomes: px?.biomes,
-      nzBiomes: nz?.biomes,
-      pzBiomes: pz?.biomes
-    };
+    const out: NeighborMeshData = {};
+    this.getChunk(cx - 1, cz)?.extractNeighborEdgeInto(out, 'nx');
+    this.getChunk(cx + 1, cz)?.extractNeighborEdgeInto(out, 'px');
+    this.getChunk(cx, cz - 1)?.extractNeighborEdgeInto(out, 'nz');
+    this.getChunk(cx, cz + 1)?.extractNeighborEdgeInto(out, 'pz');
+    return out;
   }
 
   public worldToChunkCoords(wx: number, wz: number): { cx: number; cz: number; lx: number; lz: number } {
@@ -1463,15 +1647,17 @@ export class World {
     const key = this.getChunkKey(cx, cz);
     if (this.pendingGenKeys.has(key)) return true;
 
-    const worker = this.workers[this.workerRoundRobin % this.workers.length];
-    this.workerRoundRobin++;
+    const workerIndex = this.pickWorkerIndex();
+    const worker = this.workers[workerIndex];
     const requestId = this.nextRequestId++;
 
+    this.workerInFlightCounts[workerIndex]++;
     this.pendingGenKeys.add(key);
     this.pendingGenRequests.set(requestId, {
       dimension: this.currentDimension,
       cx,
-      cz
+      cz,
+      workerIndex
     });
 
     const req: ChunkWorkerRequest = {
@@ -1491,49 +1677,33 @@ export class World {
   private dispatchChunkMeshWorker(chunk: Chunk, priority: boolean = false): boolean {
     if (this.workers.length === 0 || chunk.isMeshing) return false;
 
-    const worker = this.workers[this.workerRoundRobin % this.workers.length];
-    this.workerRoundRobin++;
+    const workerIndex = this.pickWorkerIndex();
+    const worker = this.workers[workerIndex];
     const requestId = this.nextRequestId++;
 
     const sectionMask = chunk.dirtySectionsMask || ALL_SECTIONS_MASK;
     chunk.isMeshing = true;
+    this.workerInFlightCounts[workerIndex]++;
     this.pendingMeshRequests.set(requestId, {
       dimension: this.currentDimension,
       cx: chunk.chunkX,
       cz: chunk.chunkZ,
       meshVersion: chunk.meshVersion,
-      priority
+      priority,
+      workerIndex
     });
 
-    // Clone Uint8Arrays & rgbLight so main-thread world arrays stay intact while worker builds meshes zero-copy
-    const dataCopy = chunk.data.slice();
-    const lightCopy = chunk.light.slice();
-    const rgbLightCopy = chunk.rgbLight.slice();
+    // Copy sparse sections into fresh transferable buffers without materializing full flat buffers on Chunk
+    const dataCopy = chunk.copyData();
+    const lightCopy = chunk.copyLight();
+    const rgbLightCopy = chunk.copyRgbLight();
     const biomesCopy = chunk.biomes.slice();
 
-    const nx = this.getChunk(chunk.chunkX - 1, chunk.chunkZ);
-    const px = this.getChunk(chunk.chunkX + 1, chunk.chunkZ);
-    const nz = this.getChunk(chunk.chunkX, chunk.chunkZ - 1);
-    const pz = this.getChunk(chunk.chunkX, chunk.chunkZ + 1);
-
-    const neighbors = extractNeighborBoundarySlabs({
-      nx: nx?.data,
-      px: px?.data,
-      nz: nz?.data,
-      pz: pz?.data,
-      nxLight: nx?.light,
-      pxLight: px?.light,
-      nzLight: nz?.light,
-      pzLight: pz?.light,
-      nxRgbLight: nx?.rgbLight,
-      pxRgbLight: px?.rgbLight,
-      nzRgbLight: nz?.rgbLight,
-      pzRgbLight: pz?.rgbLight,
-      nxBiomes: nx?.biomes,
-      pxBiomes: px?.biomes,
-      nzBiomes: nz?.biomes,
-      pzBiomes: pz?.biomes
-    });
+    const neighbors: NeighborMeshData = {};
+    this.getChunk(chunk.chunkX - 1, chunk.chunkZ)?.extractNeighborEdgeInto(neighbors, 'nx');
+    this.getChunk(chunk.chunkX + 1, chunk.chunkZ)?.extractNeighborEdgeInto(neighbors, 'px');
+    this.getChunk(chunk.chunkX, chunk.chunkZ - 1)?.extractNeighborEdgeInto(neighbors, 'nz');
+    this.getChunk(chunk.chunkX, chunk.chunkZ + 1)?.extractNeighborEdgeInto(neighbors, 'pz');
 
     const transfers: Transferable[] = [dataCopy.buffer, lightCopy.buffer, rgbLightCopy.buffer, biomesCopy.buffer];
     if (neighbors.nxEdge) transfers.push(neighbors.nxEdge.buffer);
@@ -1613,14 +1783,41 @@ export class World {
       });
     }
 
+    this.pruneAndCancelStaleWork(centerCX, centerCZ, unloadDistSq);
     this.chunkScanTimer = 0;
   }
 
-  public updateAroundPlayer(playerX: number, playerZ: number, dt: number = 0.016, tickFluids: boolean = true) {
+  public updateAroundPlayer(
+    playerX: number,
+    playerZ: number,
+    dt: number = 0.016,
+    tickFluids: boolean = true,
+    lookDirX?: number,
+    lookDirZ?: number
+  ) {
     this.update(dt);
     if (tickFluids) {
       this.fluidSimulator.update(dt);
     }
+
+    if (
+      typeof lookDirX === 'number' &&
+      typeof lookDirZ === 'number' &&
+      Number.isFinite(lookDirX) &&
+      Number.isFinite(lookDirZ)
+    ) {
+      this.lookDirX = lookDirX;
+      this.lookDirZ = lookDirZ;
+    } else if (Number.isFinite(this.lastPlayerX) && Number.isFinite(this.lastPlayerZ)) {
+      const moveX = playerX - this.lastPlayerX;
+      const moveZ = playerZ - this.lastPlayerZ;
+      if (moveX * moveX + moveZ * moveZ > 0.04) {
+        this.lookDirX = moveX;
+        this.lookDirZ = moveZ;
+      }
+    }
+    this.lastPlayerX = playerX;
+    this.lastPlayerZ = playerZ;
 
     const centerCX = Math.floor(playerX / TerrainGenerator.CHUNK_WIDTH);
     const centerCZ = Math.floor(playerZ / TerrainGenerator.CHUNK_DEPTH);
@@ -1654,11 +1851,12 @@ export class World {
         }
       }
 
-      this.generationQueue.sort((a, b) => {
-        const distA = (a.cx - centerCX) * (a.cx - centerCX) + (a.cz - centerCZ) * (a.cz - centerCZ);
-        const distB = (b.cx - centerCX) * (b.cx - centerCX) + (b.cz - centerCZ) * (b.cz - centerCZ);
-        return distA - distB;
-      });
+      const lookX = this.lookDirX;
+      const lookZ = this.lookDirZ;
+      this.generationQueue.sort((a, b) =>
+        computeChunkPriorityScore(a.cx, a.cz, centerCX, centerCZ, lookX, lookZ) -
+        computeChunkPriorityScore(b.cx, b.cz, centerCX, centerCZ, lookX, lookZ)
+      );
 
       const unloadDistSq = (r + 2.5) * (r + 2.5);
       for (const [key, chunk] of this.chunks.entries()) {
@@ -1675,18 +1873,31 @@ export class World {
         }
       }
 
-      this.meshQueue.sort((a, b) => {
-        const distA = (a.chunkX - centerCX) * (a.chunkX - centerCX) + (a.chunkZ - centerCZ) * (a.chunkZ - centerCZ);
-        const distB = (b.chunkX - centerCX) * (b.chunkX - centerCX) + (b.chunkZ - centerCZ) * (b.chunkZ - centerCZ);
-        return distA - distB;
-      });
+      this.pruneAndCancelStaleWork(centerCX, centerCZ, unloadDistSq);
+
+      this.meshQueue.sort((a, b) =>
+        computeChunkPriorityScore(a.chunkX, a.chunkZ, centerCX, centerCZ, lookX, lookZ) -
+        computeChunkPriorityScore(b.chunkX, b.chunkZ, centerCX, centerCZ, lookX, lookZ)
+      );
     }
 
     const useWorkers = this.workers.length > 0;
     if (useWorkers) {
+      const workerCount = this.workers.length;
+      const maxPriorityDispatch = Math.max(4, workerCount * 2);
+      const maxPriorityInFlight = Math.max(6, workerCount * 4);
+      const maxGenDispatch = Math.max(4, workerCount * 2);
+      const maxGenInFlight = Math.max(4, workerCount * 3);
+      const maxMeshDispatch = Math.max(4, workerCount * 2);
+      const maxMeshInFlight = Math.max(4, workerCount * 3);
+
       // 1. Always dispatch player/TNT/fluid priority dirty sections first
       let priorityDispatched = 0;
-      while (this.priorityMeshQueue.length > 0 && priorityDispatched < 4 && this.pendingMeshRequests.size < 16) {
+      while (
+        this.priorityMeshQueue.length > 0 &&
+        priorityDispatched < maxPriorityDispatch &&
+        this.pendingMeshRequests.size < maxPriorityInFlight
+      ) {
         const chunk = this.priorityMeshQueue.shift();
         if (!chunk) break;
         const key = this.getChunkKey(chunk.chunkX, chunk.chunkZ);
@@ -1698,9 +1909,13 @@ export class World {
         }
       }
 
-      // 2. Async Web Worker streaming pipeline: dispatch up to 4 generations & 4 background meshes per frame
+      // 2. Async Web Worker streaming pipeline scaled by worker pool size
       let genDispatched = 0;
-      while (this.generationQueue.length > 0 && genDispatched < 4 && this.pendingGenRequests.size < 12) {
+      while (
+        this.generationQueue.length > 0 &&
+        genDispatched < maxGenDispatch &&
+        this.pendingGenRequests.size < maxGenInFlight
+      ) {
         const next = this.generationQueue.shift();
         if (!next) break;
         const key = this.getChunkKey(next.cx, next.cz);
@@ -1715,7 +1930,11 @@ export class World {
       }
 
       let meshDispatched = 0;
-      while (this.meshQueue.length > 0 && meshDispatched < 4 && this.pendingMeshRequests.size < 12) {
+      while (
+        this.meshQueue.length > 0 &&
+        meshDispatched < maxMeshDispatch &&
+        this.pendingMeshRequests.size < maxMeshInFlight
+      ) {
         const chunk = this.meshQueue.shift();
         if (!chunk) break;
         const key = this.getChunkKey(chunk.chunkX, chunk.chunkZ);
@@ -1727,8 +1946,8 @@ export class World {
         }
       }
 
-      // Mount ready worker meshes (priority & nearest unmounted first)
-      this.flushReadyMeshes(centerCX, centerCZ, 2);
+      // Mount ready worker meshes (priority & look-ahead nearest unmounted first)
+      this.flushReadyMeshes(centerCX, centerCZ, Math.max(2, Math.min(4, workerCount)));
     } else {
       // Synchronous time-budgeted fallback when Workers are unavailable (e.g. Node tests)
       const frameStart = performance.now();
@@ -1822,18 +2041,20 @@ export class World {
   private dispatchLodTileWorker(tx: number, tz: number): boolean {
     if (
       this.workers.length === 0 ||
-      this.pendingLodRequests.size >= 8 ||
-      this.pendingMeshRequests.size >= 10
+      this.pendingLodRequests.size >= Math.max(6, this.workers.length * 2) ||
+      this.pendingMeshRequests.size >= Math.max(10, this.workers.length * 3)
     ) {
       return false;
     }
-    const worker = this.workers[this.workerRoundRobin % this.workers.length];
-    this.workerRoundRobin++;
+    const workerIndex = this.pickWorkerIndex();
+    const worker = this.workers[workerIndex];
     const requestId = this.nextRequestId++;
+    this.workerInFlightCounts[workerIndex]++;
     this.pendingLodRequests.set(requestId, {
       tx,
       tz,
-      dimension: this.currentDimension
+      dimension: this.currentDimension,
+      workerIndex
     });
     const req: ChunkWorkerRequest = {
       type: 'generateLodTile',
@@ -1852,12 +2073,14 @@ export class World {
 
     let hasPriority = false;
     if (this.readyMeshQueue.length > 1) {
+      const lookX = this.lookDirX;
+      const lookZ = this.lookDirZ;
       this.readyMeshQueue.sort((a, b) => {
         if (a.priority !== b.priority) return a.priority ? -1 : 1;
         const aUnmounted = a.chunk.hasMountedMesh() ? 0 : -10000;
         const bUnmounted = b.chunk.hasMountedMesh() ? 0 : -10000;
-        const distA = aUnmounted + (a.chunk.chunkX - centerCX) ** 2 + (a.chunk.chunkZ - centerCZ) ** 2;
-        const distB = bUnmounted + (b.chunk.chunkX - centerCX) ** 2 + (b.chunk.chunkZ - centerCZ) ** 2;
+        const distA = aUnmounted + computeChunkPriorityScore(a.chunk.chunkX, a.chunk.chunkZ, centerCX, centerCZ, lookX, lookZ);
+        const distB = bUnmounted + computeChunkPriorityScore(b.chunk.chunkX, b.chunk.chunkZ, centerCX, centerCZ, lookX, lookZ);
         return distA - distB;
       });
     }
@@ -2038,14 +2261,17 @@ export class World {
       chunk.computeLighting(neighborData, this.hasSkyLight());
     }
     const mask = chunk.dirtySectionsMask || ALL_SECTIONS_MASK;
+    chunk.copyData(this.syncDataScratch);
+    chunk.copyLight(this.syncLightScratch);
+    chunk.copyRgbLight(this.syncRgbScratch);
     const secRes = meshChunkSections(
       chunk.chunkX,
       chunk.chunkZ,
-      chunk.data,
-      chunk.light,
+      this.syncDataScratch,
+      this.syncLightScratch,
       chunk.biomes,
       neighborData,
-      { smoothLighting: this.smoothLighting, seaLevel: TerrainGenerator.SEA_LEVEL, rgbLight: chunk.rgbLight },
+      { smoothLighting: this.smoothLighting, seaLevel: TerrainGenerator.SEA_LEVEL, rgbLight: this.syncRgbScratch },
       mask
     );
     chunk.applySectionMeshes(
@@ -2219,6 +2445,7 @@ export class World {
       chunk.removeAllMeshesFromScene(this.scene);
     }
 
+    this.pruneAndCancelStaleWork(0, 0, 0, true);
     this.meshQueue = [];
     this.priorityMeshQueue = [];
     this.readyMeshQueue = [];
@@ -2226,7 +2453,6 @@ export class World {
     this.priorityQueuedKeys.clear();
     this.generationQueue = [];
     this.queuedGenKeys.clear();
-    this.pendingLodRequests.clear();
     this.fluidSimulator.clear();
     this.lodManager.clear();
     this.invalidateChunkCache();
@@ -2288,8 +2514,7 @@ export class World {
     let count = 0;
     for (const [idx, block] of chunkMap.entries()) {
       if (idx < 0 || idx >= CHUNK_VOLUME) continue;
-      if (chunk.data[idx] !== block) {
-        chunk.data[idx] = block;
+      if (chunk.setBlockRawAtIndex(idx, block)) {
         const y = Math.floor(idx / (TerrainGenerator.CHUNK_WIDTH * TerrainGenerator.CHUNK_DEPTH));
         chunk.markSectionDirty(y);
         count++;
@@ -2466,7 +2691,7 @@ export class World {
             dimension: dim,
             cx: chunk.chunkX,
             cz: chunk.chunkZ,
-            data: new Uint8Array(chunk.data),
+            data: chunk.copyData(),
             biomes: new Uint8Array(chunk.biomes)
           });
         }
@@ -2520,6 +2745,7 @@ export class World {
       worker.terminate();
     }
     this.workers = [];
+    this.workerInFlightCounts = [];
     this.pendingGenRequests.clear();
     this.pendingMeshRequests.clear();
     this.pendingLodRequests.clear();
