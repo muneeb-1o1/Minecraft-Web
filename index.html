@@ -43,7 +43,7 @@
     <div id="crosshair"></div>
 
     <!-- Held item label (fades out) -->
-    <div id="item-label" class="item-label"></div>
+    <div id="item-label" class="item-label" aria-live="polite"></div>
 
     <!-- Status Bars: Health, Armor, Hunger, Air -->
     <div id="status-bars">
@@ -66,7 +66,7 @@
     </div>
 
     <!-- Held Item Name (alias kept alongside #item-label) -->
-    <div id="held-item-name" class="hidden"></div>
+    <div id="held-item-name" class="hidden" aria-live="polite"></div>
 
     <!-- Hotbar -->
     <div id="hotbar-container">
@@ -160,7 +160,7 @@
 
   <!-- Non-overlapping Notification Containers -->
   <div id="potion-effects-container"></div>
-  <div id="advancement-toast-container"></div>
+  <div id="advancement-toast-container" aria-live="polite"></div>
 
   <!-- F3 Debug Screen -->
   <div id="debug-screen" class="hidden">
@@ -179,14 +179,14 @@
 
   <!-- Chat / Commands Bar -->
   <div id="chat-container" class="hidden">
-    <div id="chat-messages"></div>
+    <div id="chat-messages" aria-live="polite"></div>
     <div id="chat-input-row">
       <input type="text" id="chat-input" placeholder="Press Enter to send or / for commands..." autocomplete="off" />
     </div>
   </div>
 
   <!-- Death Screen (You Died!) -->
-  <div id="death-screen" class="screen-modal hidden">
+  <div id="death-screen" class="screen-modal hidden" role="dialog" aria-modal="true">
     <div class="death-dialog">
       <h1 class="death-title">You Died!</h1>
       <div class="death-score" id="death-score">Score: 0</div>
@@ -198,7 +198,7 @@
   </div>
 
   <!-- Inventory & Crafting Screen (E) -->
-  <div id="inventory-screen" class="screen-modal hidden">
+  <div id="inventory-screen" class="screen-modal hidden" role="dialog" aria-modal="true">
     <div class="inventory-layout-wrapper">
       <!-- Recipe Book Side Panel -->
       <div class="minecraft-window recipe-book-panel hidden" id="recipe-book-panel">
@@ -351,7 +351,7 @@
   </div>
 
   <!-- Villager Trading Screen -->
-  <div id="trading-screen" class="screen-modal hidden">
+  <div id="trading-screen" class="screen-modal hidden" role="dialog" aria-modal="true">
     <div class="minecraft-window trading-window">
       <div class="window-header">
         <span>Villager Trading</span>
@@ -367,7 +367,7 @@
   </div>
 
   <!-- Furnace Smelting Screen -->
-  <div id="furnace-screen" class="screen-modal hidden">
+  <div id="furnace-screen" class="screen-modal hidden" role="dialog" aria-modal="true">
     <div class="minecraft-window furnace-window">
       <div class="window-header">
         <span>Furnace</span>
@@ -412,7 +412,7 @@
   </div>
 
   <!-- Chest Storage Screen -->
-  <div id="chest-screen" class="screen-modal hidden">
+  <div id="chest-screen" class="screen-modal hidden" role="dialog" aria-modal="true">
     <div class="minecraft-window chest-window">
       <div class="window-header">
         <span>Chest</span>
@@ -431,7 +431,7 @@
   </div>
 
   <!-- Enchanting Table Screen -->
-  <div id="enchanting-screen" class="screen-modal hidden">
+  <div id="enchanting-screen" class="screen-modal hidden" role="dialog" aria-modal="true">
     <div class="minecraft-window enchanting-window">
       <div class="window-header">
         <span>Enchant</span>
@@ -476,7 +476,7 @@
 
   <!-- Pause Menu (ESC) -->
   <!-- Brewing Stand GUI -->
-  <div id="brewing-screen" class="screen-modal hidden">
+  <div id="brewing-screen" class="screen-modal hidden" role="dialog" aria-modal="true">
     <div class="minecraft-window brewing-window">
       <div class="window-header">
         <span>Brewing Stand</span>
@@ -510,7 +510,7 @@
     </div>
   </div>
 
-  <div id="pause-menu" class="screen-modal hidden">
+  <div id="pause-menu" class="screen-modal hidden" role="dialog" aria-modal="true">
     <div class="menu-dialog">
       <h2 class="menu-title">Game Paused</h2>
       <div class="menu-button-group">
@@ -543,7 +543,7 @@
   </div>
 
   <!-- Options Modal (Flat, Single-Screen) -->
-  <div id="options-screen" class="screen-modal hidden">
+  <div id="options-screen" class="screen-modal hidden" role="dialog" aria-modal="true">
     <div class="menu-dialog options-dialog">
       <h2 class="menu-title">Options</h2>
 
@@ -602,6 +602,26 @@
           </div>
 
           <div class="option-row">
+            <button type="button" class="mc-btn" id="reduced-motion-btn">Reduced Motion: OFF</button>
+          </div>
+
+          <div class="option-row">
+            <button type="button" class="mc-btn" id="high-contrast-btn">High Contrast HUD: OFF</button>
+          </div>
+
+          <div class="option-row">
+            <label>GUI Scale: <span id="gui-scale-val">100%</span></label>
+            <input type="range" id="gui-scale-slider" min="75" max="150" step="5" value="100">
+          </div>
+
+          <div class="option-row settings-io-row">
+            <button type="button" class="mc-btn" id="export-settings-btn">Export Settings JSON</button>
+            <button type="button" class="mc-btn" id="import-settings-btn">Import Settings JSON</button>
+            <input type="file" id="import-settings-input" accept=".json,application/json" class="hidden">
+            <div id="settings-io-status" class="settings-io-status" aria-live="polite"></div>
+          </div>
+
+          <div class="option-row">
             <button type="button" class="mc-btn" id="reset-options-btn">Reset Defaults</button>
           </div>
         </div>
@@ -612,11 +632,11 @@
   </div>
 
   <!-- Unified Controls & Guide Modal -->
-  <div id="controls-screen" class="screen-modal hidden">
+  <div id="controls-screen" class="screen-modal hidden" role="dialog" aria-modal="true">
     <div class="menu-dialog controls-dialog">
       <h2 class="menu-title">Controls &amp; Guide</h2>
       <div class="controls-quick-guide">
-        <span><strong>Craft &amp; Build:</strong> Press <strong>E</strong> for inventory &bull; planks -&gt; Crafting Table (3&times;3)</span>
+        <span><strong>Craft &amp; Build:</strong> Press <strong>E</strong> for inventory &bull; planks -&gt; Crafting Table (3&times;3) &bull; <strong>Gamepad</strong> Ready</span>
         <span><strong>Shortcuts:</strong> <strong>F1</strong> Photo Mode &bull; <strong>C</strong> Camera &bull; <strong>F3</strong> Perf &bull; <strong>ESC</strong> Pause</span>
       </div>
       <div class="controls-list">
@@ -627,7 +647,12 @@
         <div class="control-item"><span>Touch Swipe / Pinch</span><span>Look / Zoom Camera</span></div>
         <div class="control-item"><span>Touch Tap / Hold / 3-Finger</span><span>Use / Mine / Pause</span></div>
       </div>
-      <button class="mc-btn full-width" id="controls-done-btn">Done</button>
+      <div class="keybinds-header">
+        <span>Customize Keybinds (Click a key to rebind)</span>
+        <button type="button" class="mc-btn keybind-reset-btn" id="reset-keybinds-btn">Reset Keys</button>
+      </div>
+      <div id="keybinds-editor" class="keybinds-editor"></div>
+      <button type="button" class="mc-btn full-width" id="controls-done-btn">Done</button>
     </div>
   </div>
 
@@ -670,7 +695,7 @@
   </div>
 
   <!-- World Selection / Creation Screen -->
-  <div id="world-select-screen" class="screen-modal hidden">
+  <div id="world-select-screen" class="screen-modal hidden" role="dialog" aria-modal="true">
     <div class="menu-dialog world-select-dialog">
       <h2 class="menu-title">Select World</h2>
       <div class="world-list" id="world-list">
@@ -688,7 +713,7 @@
   </div>
 
   <!-- Create New World Modal -->
-  <div id="create-world-screen" class="screen-modal hidden">
+  <div id="create-world-screen" class="screen-modal hidden" role="dialog" aria-modal="true">
     <div class="menu-dialog create-world-dialog">
       <h2 class="menu-title">Create New World</h2>
       <div class="create-world-form">
@@ -716,7 +741,7 @@
   </div>
 
   <!-- Milestone v1.0.0 Archive Launcher Modal -->
-  <div id="v1-milestone-screen" class="screen-modal hidden">
+  <div id="v1-milestone-screen" class="screen-modal hidden" role="dialog" aria-modal="true">
     <div class="menu-dialog v1-milestone-dialog">
       <h2 class="menu-title">Horizon v1.0.0 Milestone</h2>
       <div class="instructions-content">
@@ -732,7 +757,7 @@
   </div>
 
   <!-- Play With Friends (Among Us-style Private Hangout Modal) -->
-  <div id="multiplayer-screen" class="screen-modal hidden">
+  <div id="multiplayer-screen" class="screen-modal hidden" role="dialog" aria-modal="true">
     <div class="menu-dialog coop-dialog">
       <h2 class="menu-title">Play With Friends</h2>
       <p class="coop-subtitle">Private rooms over Wi-Fi, 4G/5G &amp; mobile &mdash; no install needed.</p>

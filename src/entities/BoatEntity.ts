@@ -164,10 +164,10 @@ export class BoatEntity {
     let accelerate = 0;
     let turn = 0;
 
-    if (controls.isKeyDown('KeyW')) accelerate += 1;
-    if (controls.isKeyDown('KeyS')) accelerate -= 0.5;
-    if (controls.isKeyDown('KeyA')) turn += 1;
-    if (controls.isKeyDown('KeyD')) turn -= 1;
+    if (controls.isActionDown?.('moveForward') ?? controls.isKeyDown('KeyW')) accelerate += 1;
+    if (controls.isActionDown?.('moveBack') ?? controls.isKeyDown('KeyS')) accelerate -= 0.5;
+    if (controls.isActionDown?.('moveLeft') ?? controls.isKeyDown('KeyA')) turn += 1;
+    if (controls.isActionDown?.('moveRight') ?? controls.isKeyDown('KeyD')) turn -= 1;
 
     // Speed limits: water ~7.5 m/s, ice ~16.0 m/s, ground ~2.5 m/s
     let maxSpeed = 7.5;

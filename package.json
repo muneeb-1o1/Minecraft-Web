@@ -7,7 +7,8 @@
     "dev": "vite",
     "build": "tsc && vite build",
     "preview": "vite preview",
-    "test": "tsx --test test/*.test.ts"
+    "test": "tsx --test test/*.test.ts",
+    "smoke": "node scripts/smoke-bench.mjs"
   },
   "dependencies": {
     "three": "^0.160.0"

@@ -63,6 +63,7 @@ export class Player {
   public isInWater: boolean = false;
   public isHeadUnderwater: boolean = false;
   public autoStep: boolean = true;
+  public reducedMotion: boolean = false;
   public gameMode: 'survival' | 'creative' = 'survival';
 
   // Smooth auto-step visual offset for camera
@@ -488,8 +489,7 @@ export class Player {
         this.mountedVehicle = null;
       } else {
         const wantsDismount =
-          this.controls.isKeyDown('ShiftLeft') ||
-          this.controls.isKeyDown('ShiftRight') ||
+          this.controls.isActionDown('sneak') ||
           Boolean(this.controls.virtualSneak);
         if (wantsDismount) {
           this.mountedVehicle.dismount();
@@ -547,14 +547,14 @@ export class Player {
     this.isInWater = blockAtFeet === Block.WATER || blockAtTorso === Block.WATER;
     this.isHeadUnderwater = blockAtEyes === Block.WATER;
 
-    // 2. Movement input & sprinting (keyboard + analog virtual joystick)
+    // 2. Movement input & sprinting (keyboard + gamepad + analog virtual joystick)
     const fwdRaw =
-      (this.controls.isKeyDown('KeyW') ? 1 : 0) -
-      (this.controls.isKeyDown('KeyS') ? 1 : 0) +
+      (this.controls.isActionDown('moveForward') ? 1 : 0) -
+      (this.controls.isActionDown('moveBack') ? 1 : 0) +
       (this.controls.moveAxisY || 0);
     const strafeRaw =
-      (this.controls.isKeyDown('KeyD') ? 1 : 0) -
-      (this.controls.isKeyDown('KeyA') ? 1 : 0) +
+      (this.controls.isActionDown('moveRight') ? 1 : 0) -
+      (this.controls.isActionDown('moveLeft') ? 1 : 0) +
       (this.controls.moveAxisX || 0);
     const fwd = Math.max(-1, Math.min(1, fwdRaw));
     const strafe = Math.max(-1, Math.min(1, strafeRaw));
@@ -562,13 +562,10 @@ export class Player {
     const movingForward = fwd > 0.15;
     const horizSpeedSq = this.velocity.x * this.velocity.x + this.velocity.z * this.velocity.z;
     this.isSneaking =
-      this.controls.isKeyDown('ShiftLeft') ||
-      this.controls.isKeyDown('ShiftRight') ||
+      this.controls.isActionDown('sneak') ||
       Boolean(this.controls.virtualSneak);
 
-    const keySprint =
-      this.controls.isKeyDown('ControlLeft') ||
-      this.controls.isKeyDown('ControlRight');
+    const keySprint = this.controls.isActionDown('sprint');
     const virtualSprint = Boolean(this.controls.virtualSprint || this.controls.virtualSprintLock);
     const wantsSprint = keySprint || virtualSprint || this.isSprinting;
     this.isSprinting =
@@ -655,7 +652,7 @@ export class Player {
       this.velocity.z = THREE.MathUtils.lerp(this.velocity.z, moveDir.z * flySpeed, horizBlend);
 
       let targetVy = 0;
-      if (this.controls.isKeyDown('Space')) targetVy += 7.4;
+      if (this.controls.isActionDown('jump')) targetVy += 7.4;
       if (this.isSneaking) targetVy -= 7.4;
       const vertBlend = Math.min(1.0, 11.0 * dt);
       this.velocity.y = THREE.MathUtils.lerp(this.velocity.y, targetVy, vertBlend);
@@ -748,7 +745,7 @@ export class Player {
           }
         }
 
-        if (this.controls.isKeyDown('Space')) {
+        if (this.controls.isActionDown('jump')) {
           this.velocity.y = 3.4;
         } else if (this.isSneaking) {
           this.velocity.y = -3.2;
@@ -778,7 +775,7 @@ export class Player {
           }
         }
 
-        if (this.controls.isKeyDown('Space')) {
+        if (this.controls.isActionDown('jump')) {
           this.velocity.y = 2.0;
         } else if (this.isSneaking) {
           this.velocity.y = -2.0;
@@ -794,7 +791,7 @@ export class Player {
       } else {
         this.velocity.y -= 28.0 * dt;
 
-        if (this.onGround && this.controls.isKeyDown('Space')) {
+        if (this.onGround && this.controls.isActionDown('jump')) {
           this.velocity.y = 8.6;
           this.onGround = false;
         }
@@ -933,9 +930,9 @@ export class Player {
       this.stepVisualOffset = 0;
     }
 
-    // Smoothly lerp camera FOV (+8 degrees) while sprinting forward
-    const activeForward = moveDir.lengthSq() > 0.01 || this.controls.isKeyDown('KeyW');
-    this.targetFov = (this.isSprinting && activeForward)
+    // Smoothly lerp camera FOV (+8 degrees) while sprinting forward unless reduced motion is enabled
+    const activeForward = moveDir.lengthSq() > 0.01 || this.controls.isActionDown('moveForward');
+    this.targetFov = (!this.reducedMotion && this.isSprinting && activeForward)
       ? this.baseFov + 8
       : this.baseFov;
 
@@ -951,7 +948,7 @@ export class Player {
 
     const right = this._camRight.set(Math.cos(this.yaw), 0, -Math.sin(this.yaw)).normalize();
 
-    if (this.onGround && moveDir.lengthSq() > 0 && !this.isFlying && !this.mountedVehicle) {
+    if (!this.reducedMotion && this.onGround && moveDir.lengthSq() > 0 && !this.isFlying && !this.mountedVehicle) {
       const bobFreq = this.isSprinting ? 14 : 10;
       this.bobTimer += dt * bobFreq;
       bobY = Math.sin(this.bobTimer) * 0.04;
@@ -1858,9 +1855,14 @@ export class Player {
     }
 
     // Frame-rate-independent exponential decay for look-inertia sway
-    const swayDecay = 1 - Math.exp(-12.0 * dt);
-    this.swayX = THREE.MathUtils.lerp(this.swayX, 0, swayDecay);
-    this.swayY = THREE.MathUtils.lerp(this.swayY, 0, swayDecay);
+    if (this.reducedMotion) {
+      this.swayX = 0;
+      this.swayY = 0;
+    } else {
+      const swayDecay = 1 - Math.exp(-12.0 * dt);
+      this.swayX = THREE.MathUtils.lerp(this.swayX, 0, swayDecay);
+      this.swayY = THREE.MathUtils.lerp(this.swayY, 0, swayDecay);
+    }
 
     // Advance equip-pop animation
     if (this.equipPopProgress < 1.0) {
@@ -1898,8 +1900,8 @@ export class Player {
       this.handContainer.rotation.set(-0.15, -0.45, 0.25);
     } else {
       this.bowCharge = 0;
-      const bobX = Math.cos(this.bobTimer * 0.5) * 0.022;
-      const bobY = Math.abs(Math.sin(this.bobTimer)) * 0.025;
+      const bobX = this.reducedMotion ? 0 : Math.cos(this.bobTimer * 0.5) * 0.022;
+      const bobY = this.reducedMotion ? 0 : Math.abs(Math.sin(this.bobTimer)) * 0.025;
       this.handContainer.position.set(
         0.35 + bobX + this.swayX,
         -0.35 + bobY + this.swayY + equipDropY,

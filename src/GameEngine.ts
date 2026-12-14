@@ -1245,6 +1245,13 @@ export class Game {
       this.sounds.playClick();
     };
 
+    this.controls.onSlotCycle = (delta: number) => {
+      const current = this.inventory.getSelectedSlot();
+      const next = ((current + delta) % 9 + 9) % 9;
+      this.inventory.setSelectedSlot(next);
+      this.sounds.playClick();
+    };
+
     // Pause menu Save, Share Link, Co-op Host & Quit callbacks
     this.pauseMenu.onSaveWorld = async () => {
       await this.saveCurrentWorld();
@@ -1889,6 +1896,7 @@ export class Game {
             if (this.isBenchmarkMode) {
               this.advanceBenchmarkFlight(dt, rawDtMs);
             } else {
+              this.controls.pollGamepad(dt);
               this.player.update(dt);
             }
             this.interaction.update(dt);
