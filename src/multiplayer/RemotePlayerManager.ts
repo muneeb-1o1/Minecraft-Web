@@ -12,6 +12,18 @@ function lerpAngle(a: number, b: number, t: number): number {
   return a + diff * t;
 }
 
+export interface RemotePoseSnapshot {
+  x: number;
+  y: number;
+  z: number;
+  yaw: number;
+  pitch: number;
+  vx: number;
+  vy: number;
+  vz: number;
+  receivedAtMs: number;
+}
+
 interface RemoteAvatar {
   peerId: string;
   name: string;
@@ -26,6 +38,7 @@ interface RemoteAvatar {
   currYaw: number;
   currPitch: number;
   targetPose: RemotePlayerPose;
+  snapshots: RemotePoseSnapshot[];
   swingPhase: number;
   hurtTimer: number;
   lastArmorKey: string;
@@ -37,6 +50,8 @@ interface RemoteAvatar {
 }
 
 export class RemotePlayerManager {
+  public interpolationDelayMs: number = 100;
+  public maxExtrapolationMs: number = 150;
   private scene: THREE.Scene;
   private atlas: TextureAtlas;
   private avatars: Map<string, RemoteAvatar> = new Map();
@@ -77,10 +92,22 @@ export class RemotePlayerManager {
     this.rebuildAvatarNametag(avatar, avatar.name, color, avatar.voiceSpeaking, avatar.emoteBanner);
   }
 
-  public upsertPose(pose: RemotePlayerPose, summary?: PeerSummary) {
+  public upsertPose(pose: RemotePlayerPose, summary?: PeerSummary, receivedAtMsOverride?: number) {
     let avatar = this.avatars.get(pose.peerId);
     const displayName = summary?.name || 'Player';
     const colorIdx = summary?.colorIndex ?? 0;
+    const receivedAtMs = receivedAtMsOverride ?? pose.updatedAt ?? Date.now();
+    const snap: RemotePoseSnapshot = {
+      x: pose.x,
+      y: pose.y,
+      z: pose.z,
+      yaw: pose.yaw,
+      pitch: pose.pitch,
+      vx: pose.vx,
+      vy: pose.vy,
+      vz: pose.vz,
+      receivedAtMs
+    };
 
     if (!avatar) {
       const model = new PlayerModel(this.atlas);
@@ -113,6 +140,7 @@ export class RemotePlayerManager {
         currYaw: pose.yaw,
         currPitch: pose.pitch,
         targetPose: { ...pose },
+        snapshots: [snap],
         swingPhase: 0,
         hurtTimer: 0,
         lastArmorKey: '',
@@ -123,17 +151,31 @@ export class RemotePlayerManager {
       };
       this.avatars.set(pose.peerId, avatar);
     } else {
-      // Snap on teleport or dimension jump
+      // Snap on teleport (>12 blocks) or dimension jump relative to previous received pose
       const distSq =
-        (pose.x - avatar.currX) ** 2 +
-        (pose.y - avatar.currY) ** 2 +
-        (pose.z - avatar.currZ) ** 2;
+        (pose.x - avatar.targetPose.x) ** 2 +
+        (pose.y - avatar.targetPose.y) ** 2 +
+        (pose.z - avatar.targetPose.z) ** 2;
       if (distSq > 144 || pose.dim !== avatar.targetPose.dim) {
         avatar.currX = pose.x;
         avatar.currY = pose.y;
         avatar.currZ = pose.z;
         avatar.currYaw = pose.yaw;
         avatar.currPitch = pose.pitch;
+        avatar.snapshots = [snap];
+      } else {
+        const last = avatar.snapshots[avatar.snapshots.length - 1];
+        if (!last || receivedAtMs >= last.receivedAtMs) {
+          avatar.snapshots.push(snap);
+        } else {
+          // Preserve chronological order if snapshots arrive slightly out of sequence
+          const insertIdx = avatar.snapshots.findIndex((s) => s.receivedAtMs > receivedAtMs);
+          if (insertIdx === -1) avatar.snapshots.push(snap);
+          else avatar.snapshots.splice(insertIdx, 0, snap);
+        }
+        while (avatar.snapshots.length > 16) {
+          avatar.snapshots.shift();
+        }
       }
 
       if (summary && (avatar.name !== displayName || avatar.colorIndex !== colorIdx)) {
@@ -179,9 +221,10 @@ export class RemotePlayerManager {
     this.avatars.delete(peerId);
   }
 
-  public update(dt: number, localDimension: WorkerDimension) {
+  public update(dt: number, localDimension: WorkerDimension, nowMsOverride?: number) {
     const alpha = 1 - Math.exp(-15.0 * dt);
-    const nowMs = Date.now();
+    const nowMs = nowMsOverride ?? Date.now();
+    const renderTimeMs = nowMs - this.interpolationDelayMs;
 
     for (const avatar of this.avatars.values()) {
       const pose = avatar.targetPose;
@@ -199,16 +242,79 @@ export class RemotePlayerManager {
         avatar.nametag.visible = inSameDim && !pose.sneaking;
       }
 
-      const ageSec = Math.min(0.12, Math.max(0, (nowMs - pose.updatedAt) * 0.001));
-      const extrapX = pose.x + pose.vx * ageSec * 0.55;
-      const extrapY = pose.y + pose.vy * ageSec * 0.35;
-      const extrapZ = pose.z + pose.vz * ageSec * 0.55;
+      const snaps = avatar.snapshots;
+      while (snaps.length > 2 && snaps[1].receivedAtMs <= renderTimeMs) {
+        snaps.shift();
+      }
 
-      avatar.currX = THREE.MathUtils.lerp(avatar.currX, extrapX, alpha);
-      avatar.currY = THREE.MathUtils.lerp(avatar.currY, extrapY, alpha);
-      avatar.currZ = THREE.MathUtils.lerp(avatar.currZ, extrapZ, alpha);
-      avatar.currYaw = lerpAngle(avatar.currYaw, pose.yaw, alpha);
-      avatar.currPitch = THREE.MathUtils.lerp(avatar.currPitch, pose.pitch, alpha);
+      let sampleX = pose.x;
+      let sampleY = pose.y;
+      let sampleZ = pose.z;
+      let sampleYaw = pose.yaw;
+      let samplePitch = pose.pitch;
+      let usedBufferInterp = false;
+
+      if (snaps.length >= 2 && renderTimeMs >= snaps[0].receivedAtMs) {
+        const last = snaps[snaps.length - 1];
+        if (renderTimeMs <= last.receivedAtMs) {
+          for (let i = 0; i < snaps.length - 1; i++) {
+            const a = snaps[i];
+            const b = snaps[i + 1];
+            if (renderTimeMs >= a.receivedAtMs && renderTimeMs <= b.receivedAtMs) {
+              const span = b.receivedAtMs - a.receivedAtMs;
+              const t = span > 0 ? THREE.MathUtils.clamp((renderTimeMs - a.receivedAtMs) / span, 0, 1) : 1;
+              sampleX = THREE.MathUtils.lerp(a.x, b.x, t);
+              sampleY = THREE.MathUtils.lerp(a.y, b.y, t);
+              sampleZ = THREE.MathUtils.lerp(a.z, b.z, t);
+              sampleYaw = lerpAngle(a.yaw, b.yaw, t);
+              samplePitch = THREE.MathUtils.lerp(a.pitch, b.pitch, t);
+              usedBufferInterp = true;
+              break;
+            }
+          }
+        } else {
+          const extrapMs = Math.min(this.maxExtrapolationMs, Math.max(0, renderTimeMs - last.receivedAtMs));
+          const extrapSec = extrapMs * 0.001;
+          sampleX = last.x + last.vx * extrapSec;
+          sampleY = last.y + last.vy * extrapSec;
+          sampleZ = last.z + last.vz * extrapSec;
+          sampleYaw = last.yaw;
+          samplePitch = last.pitch;
+          usedBufferInterp = true;
+        }
+      } else {
+        const ageSec = Math.min(this.maxExtrapolationMs * 0.001, Math.max(0, (nowMs - pose.updatedAt) * 0.001));
+        sampleX = pose.x + pose.vx * ageSec * 0.55;
+        sampleY = pose.y + pose.vy * ageSec * 0.35;
+        sampleZ = pose.z + pose.vz * ageSec * 0.55;
+      }
+
+      const snapDistSq =
+        (sampleX - avatar.currX) ** 2 +
+        (sampleY - avatar.currY) ** 2 +
+        (sampleZ - avatar.currZ) ** 2;
+      const prevX = avatar.currX;
+      const prevZ = avatar.currZ;
+
+      if (snapDistSq > 144) {
+        avatar.currX = sampleX;
+        avatar.currY = sampleY;
+        avatar.currZ = sampleZ;
+        avatar.currYaw = sampleYaw;
+        avatar.currPitch = samplePitch;
+      } else if (usedBufferInterp) {
+        avatar.currX = sampleX;
+        avatar.currY = sampleY;
+        avatar.currZ = sampleZ;
+        avatar.currYaw = sampleYaw;
+        avatar.currPitch = samplePitch;
+      } else {
+        avatar.currX = THREE.MathUtils.lerp(avatar.currX, sampleX, alpha);
+        avatar.currY = THREE.MathUtils.lerp(avatar.currY, sampleY, alpha);
+        avatar.currZ = THREE.MathUtils.lerp(avatar.currZ, sampleZ, alpha);
+        avatar.currYaw = lerpAngle(avatar.currYaw, sampleYaw, alpha);
+        avatar.currPitch = THREE.MathUtils.lerp(avatar.currPitch, samplePitch, alpha);
+      }
 
       const flyHover = pose.flying ? Math.sin(nowMs * 0.005) * 0.14 : 0;
       avatar.model.group.position.set(avatar.currX, avatar.currY + flyHover, avatar.currZ);
@@ -229,7 +335,7 @@ export class RemotePlayerManager {
       }
 
       const horizSpeedSq = pose.vx * pose.vx + pose.vz * pose.vz;
-      const deltaMoveSq = (extrapX - avatar.currX) ** 2 + (extrapZ - avatar.currZ) ** 2;
+      const deltaMoveSq = (avatar.currX - prevX) ** 2 + (avatar.currZ - prevZ) ** 2;
       const isMoving = horizSpeedSq > 0.08 || deltaMoveSq > 0.0004;
 
       avatar.model.update(

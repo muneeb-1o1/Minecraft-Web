@@ -10,6 +10,12 @@ import {
   getItemName
 } from '../world/BlockTypes';
 import { WeatherSystem } from './WeatherSystem';
+import { BatchBlockEdit } from '../world/World';
+import { TerrainGenerator } from '../world/TerrainGenerator';
+import type { WorkerDimension } from '../world/ChunkWorker';
+
+export const MAX_BUILDER_VOLUME = 4096;
+export const MAX_UNDO_HISTORY = 16;
 
 const MC_COLOR_MAP: Record<string, string> = {
   '0': '#000000',
@@ -35,6 +41,11 @@ const COMMAND_LIST = [
   '/time',
   '/tp',
   '/give',
+  '/setblock',
+  '/fill',
+  '/clone',
+  '/undo',
+  '/seed',
   '/weather',
   '/enchant',
   '/pvp',
@@ -62,7 +73,15 @@ export class Chat {
 
   public localPlayerName: string = 'Player';
   public onBroadcastChat?: (text: string) => void;
+  public onBuilderBlockBatch?: (dim: WorkerDimension, edits: BatchBlockEdit[]) => void;
+  public undoStack: BatchBlockEdit[][] = [];
   public canExecuteWorldCommand?: () => boolean;
+
+  public executeCommand(raw: string): void {
+    const trimmed = raw.trim();
+    if (!trimmed) return;
+    this.handleCommand(trimmed.startsWith('/') ? trimmed : `/${trimmed}`);
+  }
   public onTimeWeatherChanged?: () => void;
   public onTeleportToPlayer?: (targetName: string) => { x: number; y: number; z: number } | null;
   public onKickPlayer?: (targetName: string) => boolean;
@@ -214,6 +233,16 @@ export class Chat {
     } else if (cmd === 'give') {
       if (argIndex === 1) {
         candidates = this.getAllItemSlugCandidates().map((e) => e.slug);
+      }
+    } else if (cmd === 'setblock') {
+      if (argIndex === 4) {
+        candidates = ['air', ...this.getAllItemSlugCandidates().filter((e) => BLOCK_DEFS[e.id]).map((e) => e.slug)];
+      }
+    } else if (cmd === 'fill') {
+      if (argIndex === 7) {
+        candidates = ['air', ...this.getAllItemSlugCandidates().filter((e) => BLOCK_DEFS[e.id]).map((e) => e.slug)];
+      } else if (argIndex === 8) {
+        candidates = ['hollow', 'outline', 'replace'];
       }
     } else if (cmd === 'pvp') {
       if (argIndex === 1) candidates = ['on', 'off'];
@@ -612,6 +641,208 @@ export class Chat {
         break;
       }
 
+      case 'setblock': {
+        if (this.canExecuteWorldCommand && !this.canExecuteWorldCommand()) {
+          this.addMessage('§cOnly the room host can edit blocks with commands', true);
+          break;
+        }
+        const world = this.player.world;
+        const pos = this.player.position;
+        if (args.length < 4 || !world) {
+          this.addMessage('§cUsage: /setblock <x> <y> <z> <block>', true);
+          break;
+        }
+        const bx = this.parseRelativeCoord(args[0], pos.x);
+        const by = this.parseRelativeCoord(args[1], pos.y);
+        const bz = this.parseRelativeCoord(args[2], pos.z);
+        const block = this.resolveBlockId(args[3]);
+        if (bx === null || by === null || bz === null || block === null) {
+          this.addMessage('§cInvalid coordinates or unknown block', true);
+          break;
+        }
+        if (by < 0 || by >= TerrainGenerator.CHUNK_HEIGHT) {
+          this.addMessage(`§cY coordinate must be within 0..${TerrainGenerator.CHUNK_HEIGHT - 1}`, true);
+          break;
+        }
+        const prevBlock = world.getBlock(bx, by, bz);
+        const edits: BatchBlockEdit[] = [{ x: bx, y: by, z: bz, block }];
+        world.setBlocksBatch(edits);
+        this.pushUndoSnapshot([{ x: bx, y: by, z: bz, block: prevBlock }]);
+        this.onBuilderBlockBatch?.(world.currentDimension, edits);
+        this.addMessage(`§aSet block at ${bx}, ${by}, ${bz}`, true);
+        break;
+      }
+
+      case 'fill': {
+        if (this.canExecuteWorldCommand && !this.canExecuteWorldCommand()) {
+          this.addMessage('§cOnly the room host can fill regions with commands', true);
+          break;
+        }
+        const world = this.player.world;
+        const pos = this.player.position;
+        if (args.length < 7 || !world) {
+          this.addMessage('§cUsage: /fill <x1> <y1> <z1> <x2> <y2> <z2> <block> [hollow|outline|replace <filter>]', true);
+          break;
+        }
+        const x1 = this.parseRelativeCoord(args[0], pos.x);
+        const y1 = this.parseRelativeCoord(args[1], pos.y);
+        const z1 = this.parseRelativeCoord(args[2], pos.z);
+        const x2 = this.parseRelativeCoord(args[3], pos.x);
+        const y2 = this.parseRelativeCoord(args[4], pos.y);
+        const z2 = this.parseRelativeCoord(args[5], pos.z);
+        const block = this.resolveBlockId(args[6]);
+        if (x1 === null || y1 === null || z1 === null || x2 === null || y2 === null || z2 === null || block === null) {
+          this.addMessage('§cInvalid coordinates or unknown block', true);
+          break;
+        }
+        const minX = Math.min(x1, x2);
+        const maxX = Math.max(x1, x2);
+        const minY = Math.max(0, Math.min(y1, y2));
+        const maxY = Math.min(TerrainGenerator.CHUNK_HEIGHT - 1, Math.max(y1, y2));
+        const minZ = Math.min(z1, z2);
+        const maxZ = Math.max(z1, z2);
+        if (maxY < minY) {
+          this.addMessage('§cFill region is outside world height bounds', true);
+          break;
+        }
+        const volume = (maxX - minX + 1) * (maxY - minY + 1) * (maxZ - minZ + 1);
+        if (volume > MAX_BUILDER_VOLUME) {
+          this.addMessage(`§cFill volume (${volume}) exceeds maximum of ${MAX_BUILDER_VOLUME} blocks`, true);
+          break;
+        }
+        const mode = (args[7] || '').toLowerCase();
+        const filterBlock = mode === 'replace' ? this.resolveBlockId(args[8]) : null;
+        if (mode === 'replace' && args[8] && filterBlock === null) {
+          this.addMessage(`§cUnknown filter block: ${args[8]}`, true);
+          break;
+        }
+        const edits: BatchBlockEdit[] = [];
+        const prevEdits: BatchBlockEdit[] = [];
+        for (let y = minY; y <= maxY; y++) {
+          for (let z = minZ; z <= maxZ; z++) {
+            for (let x = minX; x <= maxX; x++) {
+              const isShell =
+                x === minX || x === maxX ||
+                y === minY || y === maxY ||
+                z === minZ || z === maxZ;
+              if (mode === 'outline' && !isShell) continue;
+              const prev = world.getBlock(x, y, z);
+              if (mode === 'replace' && filterBlock !== null && prev !== filterBlock) continue;
+              const targetBlock = mode === 'hollow' && !isShell ? Block.AIR : block;
+              edits.push({ x, y, z, block: targetBlock });
+              prevEdits.push({ x, y, z, block: prev });
+            }
+          }
+        }
+        if (edits.length > 0) {
+          world.setBlocksBatch(edits);
+          this.pushUndoSnapshot(prevEdits);
+          this.onBuilderBlockBatch?.(world.currentDimension, edits);
+        }
+        this.addMessage(`§aSuccessfully filled ${edits.length} block(s)`, true);
+        break;
+      }
+
+      case 'clone': {
+        if (this.canExecuteWorldCommand && !this.canExecuteWorldCommand()) {
+          this.addMessage('§cOnly the room host can clone regions with commands', true);
+          break;
+        }
+        const world = this.player.world;
+        const pos = this.player.position;
+        if (args.length < 9 || !world) {
+          this.addMessage('§cUsage: /clone <x1> <y1> <z1> <x2> <y2> <z2> <dx> <dy> <dz>', true);
+          break;
+        }
+        const x1 = this.parseRelativeCoord(args[0], pos.x);
+        const y1 = this.parseRelativeCoord(args[1], pos.y);
+        const z1 = this.parseRelativeCoord(args[2], pos.z);
+        const x2 = this.parseRelativeCoord(args[3], pos.x);
+        const y2 = this.parseRelativeCoord(args[4], pos.y);
+        const z2 = this.parseRelativeCoord(args[5], pos.z);
+        const destX = this.parseRelativeCoord(args[6], pos.x);
+        const destY = this.parseRelativeCoord(args[7], pos.y);
+        const destZ = this.parseRelativeCoord(args[8], pos.z);
+        if (
+          x1 === null || y1 === null || z1 === null ||
+          x2 === null || y2 === null || z2 === null ||
+          destX === null || destY === null || destZ === null
+        ) {
+          this.addMessage('§cUsage: /clone <x1> <y1> <z1> <x2> <y2> <z2> <dx> <dy> <dz>', true);
+          break;
+        }
+        const minX = Math.min(x1, x2);
+        const maxX = Math.max(x1, x2);
+        const minY = Math.max(0, Math.min(y1, y2));
+        const maxY = Math.min(TerrainGenerator.CHUNK_HEIGHT - 1, Math.max(y1, y2));
+        const minZ = Math.min(z1, z2);
+        const maxZ = Math.max(z1, z2);
+        if (maxY < minY) {
+          this.addMessage('§cClone source region is outside world height bounds', true);
+          break;
+        }
+        const volume = (maxX - minX + 1) * (maxY - minY + 1) * (maxZ - minZ + 1);
+        if (volume > MAX_BUILDER_VOLUME) {
+          this.addMessage(`§cClone volume (${volume}) exceeds maximum of ${MAX_BUILDER_VOLUME} blocks`, true);
+          break;
+        }
+        // Snapshot source blocks first so overlapping clones are deterministic
+        const copied: { rx: number; ry: number; rz: number; block: Block }[] = [];
+        for (let y = minY; y <= maxY; y++) {
+          for (let z = minZ; z <= maxZ; z++) {
+            for (let x = minX; x <= maxX; x++) {
+              copied.push({
+                rx: x - minX,
+                ry: y - minY,
+                rz: z - minZ,
+                block: world.getBlock(x, y, z)
+              });
+            }
+          }
+        }
+        const edits: BatchBlockEdit[] = [];
+        const prevEdits: BatchBlockEdit[] = [];
+        for (const cell of copied) {
+          const tx = destX + cell.rx;
+          const ty = destY + cell.ry;
+          const tz = destZ + cell.rz;
+          if (ty < 0 || ty >= TerrainGenerator.CHUNK_HEIGHT) continue;
+          const prev = world.getBlock(tx, ty, tz);
+          edits.push({ x: tx, y: ty, z: tz, block: cell.block });
+          prevEdits.push({ x: tx, y: ty, z: tz, block: prev });
+        }
+        if (edits.length > 0) {
+          world.setBlocksBatch(edits);
+          this.pushUndoSnapshot(prevEdits);
+          this.onBuilderBlockBatch?.(world.currentDimension, edits);
+        }
+        this.addMessage(`§aCloned ${edits.length} block(s)`, true);
+        break;
+      }
+
+      case 'undo': {
+        if (this.canExecuteWorldCommand && !this.canExecuteWorldCommand()) {
+          this.addMessage('§cOnly the room host can undo block edits', true);
+          break;
+        }
+        const world = this.player.world;
+        const snap = this.undoStack.pop();
+        if (!snap || snap.length === 0 || !world) {
+          this.addMessage('§eNothing to undo', true);
+          break;
+        }
+        world.setBlocksBatch(snap);
+        this.onBuilderBlockBatch?.(world.currentDimension, snap);
+        this.addMessage(`§aUndid ${snap.length} block change(s)`, true);
+        break;
+      }
+
+      case 'seed': {
+        const seedVal = this.player.world?.generator?.seed;
+        this.addMessage(`§aWorld Seed: §f${seedVal ?? 'unknown'}`, true);
+        break;
+      }
+
       case 'list': {
         if (this.onListPlayers) {
           this.addMessage(`§eOnline: ${this.onListPlayers()}`, true);
@@ -628,13 +859,70 @@ export class Chat {
       }
 
       case 'help': {
-        this.addMessage('§eCommands: /gamemode, /time set, /weather, /tp, /give, /enchant, /pvp, /kick, /list, /kill', true);
+        this.addMessage('§eCommands: /gamemode, /time set, /weather, /tp, /give, /setblock, /fill, /clone, /undo, /seed, /enchant, /pvp, /kick, /list, /kill', true);
         break;
       }
 
       default:
         this.addMessage(`§cUnknown command: /${cmd}. Type /help for help.`, true);
         break;
+    }
+  }
+
+  private parseRelativeCoord(token: string | undefined, base: number): number | null {
+    if (!token) return null;
+    const t = token.trim();
+    const baseFloor = Math.floor(base);
+    if (t === '~') return baseFloor;
+    if (t.startsWith('~')) {
+      const offset = Number(t.slice(1));
+      if (!Number.isFinite(offset)) return null;
+      return Math.floor(baseFloor + offset);
+    }
+    const num = Number(t);
+    if (!Number.isFinite(num)) return null;
+    return Math.floor(num);
+  }
+
+  private resolveBlockId(query: string | undefined): Block | null {
+    if (!query) return null;
+    const trimmed = query.trim();
+    if (!trimmed) return null;
+    const lower = trimmed.toLowerCase();
+    if (lower === 'air' || lower === '0') return Block.AIR;
+    if (/^\d+$/.test(trimmed)) {
+      const num = parseInt(trimmed, 10);
+      if (BLOCK_DEFS[num]) return num as Block;
+      return null;
+    }
+    const normQuery = this.normalizeName(trimmed);
+    if (!normQuery) return null;
+    for (const [key, def] of Object.entries(BLOCK_DEFS)) {
+      const id = Number(key);
+      if (!Number.isNaN(id) && def?.name && this.normalizeName(def.name) === normQuery) {
+        return id as Block;
+      }
+    }
+    for (const [key, def] of Object.entries(BLOCK_DEFS)) {
+      const id = Number(key);
+      if (!Number.isNaN(id) && def?.name && this.normalizeName(def.name).startsWith(normQuery)) {
+        return id as Block;
+      }
+    }
+    for (const [key, def] of Object.entries(BLOCK_DEFS)) {
+      const id = Number(key);
+      if (!Number.isNaN(id) && def?.name && this.normalizeName(def.name).includes(normQuery)) {
+        return id as Block;
+      }
+    }
+    return null;
+  }
+
+  private pushUndoSnapshot(prevEdits: BatchBlockEdit[]): void {
+    if (prevEdits.length === 0) return;
+    this.undoStack.push(prevEdits);
+    while (this.undoStack.length > MAX_UNDO_HISTORY) {
+      this.undoStack.shift();
     }
   }
 }

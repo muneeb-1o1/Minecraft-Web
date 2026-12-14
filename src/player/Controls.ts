@@ -1,3 +1,5 @@
+import { DisposableBag } from '../core/Disposables';
+
 export type TouchControlMode = 'auto' | 'on' | 'off';
 
 export function isEligibleMobileDevice(env?: { win?: any; nav?: any }): boolean {
@@ -16,6 +18,7 @@ export function isEligibleMobileDevice(env?: { win?: any; nav?: any }): boolean 
 }
 
 export class Controls {
+  public readonly disposables: DisposableBag = new DisposableBag();
   public keys: Map<string, boolean> = new Map();
   public mouseLook: { dx: number; dy: number } = { dx: 0, dy: 0 };
   public isLocked: boolean = false;
@@ -119,6 +122,11 @@ export class Controls {
     this.initTouchDpad();
   }
 
+  public dispose(): void {
+    this.resetTransientInputs();
+    this.disposables.dispose();
+  }
+
   private isTypingInField(): boolean {
     const active = document.activeElement as HTMLElement | null;
     if (!active) return false;
@@ -128,7 +136,7 @@ export class Controls {
 
   private initEvents() {
     // Pointer lock change listener
-    document.addEventListener('pointerlockchange', () => {
+    this.disposables.listen(document, 'pointerlockchange', () => {
       const wasLocked = this.isLocked;
       this.isLocked = document.pointerLockElement === this.canvas;
       if (this.isLocked) {
@@ -155,25 +163,26 @@ export class Controls {
       this.syncFullscreenButtonState();
       this.onFullscreenChange?.(active);
     };
-    document.addEventListener('fullscreenchange', handleFullscreenChange);
-    document.addEventListener('webkitfullscreenchange', handleFullscreenChange);
+    this.disposables.listen(document, 'fullscreenchange', handleFullscreenChange);
+    this.disposables.listen(document, 'webkitfullscreenchange', handleFullscreenChange);
 
     // Click canvas to automatically lock pointer and focus game
-    this.canvas.addEventListener('click', () => {
+    this.disposables.listen(this.canvas, 'click', () => {
       if (!this.isLocked) {
         this.lockPointer();
       }
     });
 
     // Reset keys when window loses focus to prevent key jamming / stuck keys
-    window.addEventListener('blur', () => {
+    this.disposables.listen(window, 'blur', () => {
       this.resetTransientInputs();
       this.mouseLook.dx = 0;
       this.mouseLook.dy = 0;
     });
 
     // Mouse movement with Chromium pointer-lock warp spike rejection
-    window.addEventListener('mousemove', (e) => {
+    this.disposables.listen(window, 'mousemove', (ev: Event) => {
+      const e = ev as MouseEvent;
       if (this.isLocked) {
         if (Math.abs(e.movementX) > 160 || Math.abs(e.movementY) > 160) return;
         this.mouseLook.dx += e.movementX;
@@ -182,7 +191,8 @@ export class Controls {
     });
 
     // Mouse buttons
-    window.addEventListener('mousedown', (e) => {
+    this.disposables.listen(window, 'mousedown', (ev: Event) => {
+      const e = ev as MouseEvent;
       if (!this.isLocked) return;
       if (e.button === 0) {
         this.mouseLeftDown = true;
@@ -193,7 +203,8 @@ export class Controls {
       }
     });
 
-    window.addEventListener('mouseup', (e) => {
+    this.disposables.listen(window, 'mouseup', (ev: Event) => {
+      const e = ev as MouseEvent;
       if (e.button === 0) this.mouseLeftDown = false;
       if (e.button === 2) {
         this.mouseRightDown = false;
@@ -201,12 +212,13 @@ export class Controls {
       }
     });
 
-    window.addEventListener('contextmenu', (e) => {
+    this.disposables.listen(window, 'contextmenu', (e: Event) => {
       e.preventDefault();
     });
 
     // Mouse wheel for hotbar selection (or zoom when in isometric/third person or when Shift is held)
-    window.addEventListener('wheel', (e) => {
+    this.disposables.listen(window, 'wheel', (ev: Event) => {
+      const e = ev as WheelEvent;
       if (!this.isLocked) return;
       const delta = Math.sign(e.deltaY);
       let consumed = false;
@@ -223,7 +235,8 @@ export class Controls {
     }, { passive: true });
 
     // Keyboard events
-    window.addEventListener('keydown', (e) => {
+    this.disposables.listen(window, 'keydown', (ev: Event) => {
+      const e = ev as KeyboardEvent;
       // Ignore hotkeys whenever user is typing or interacting with INPUT, TEXTAREA, or SELECT
       if (this.isTypingInField()) {
         const activeEl = document.activeElement as HTMLElement | null;
@@ -326,7 +339,8 @@ export class Controls {
       }
     });
 
-    window.addEventListener('keyup', (e) => {
+    this.disposables.listen(window, 'keyup', (ev: Event) => {
+      const e = ev as KeyboardEvent;
       this.keys.set(e.code, false);
       if (e.code === 'Tab') {
         this.onTabList?.(false);
@@ -589,9 +603,10 @@ export class Controls {
         this.syncTouchActiveClass();
       };
       if (typeof coarseQuery.addEventListener === 'function') {
-        coarseQuery.addEventListener('change', onPointerChange);
+        this.disposables.listen(coarseQuery as unknown as { addEventListener: any; removeEventListener: any }, 'change', onPointerChange);
       } else if (typeof coarseQuery.addListener === 'function') {
         coarseQuery.addListener(onPointerChange);
+        this.disposables.add(() => coarseQuery.removeListener?.(onPointerChange));
       }
     }
 
@@ -604,7 +619,8 @@ export class Controls {
       return null;
     };
 
-    this.canvas.addEventListener('touchstart', (e: TouchEvent) => {
+    this.disposables.listen(this.canvas, 'touchstart', (ev: Event) => {
+      const e = ev as TouchEvent;
       if (!this.touchEnabled) return;
 
       // Ignore touches originating inside cached virtual pads or corner controls
@@ -701,7 +717,8 @@ export class Controls {
       }
     }, { passive: false });
 
-    this.canvas.addEventListener('touchmove', (e: TouchEvent) => {
+    this.disposables.listen(this.canvas, 'touchmove', (ev: Event) => {
+      const e = ev as TouchEvent;
       if (!this.touchEnabled) return;
       e.preventDefault();
 
@@ -766,7 +783,8 @@ export class Controls {
       }
     }, { passive: false });
 
-    const handleTouchEnd = (e: TouchEvent) => {
+    const handleTouchEnd = (ev: Event) => {
+      const e = ev as TouchEvent;
       if (this.isPinching) {
         let remainingCanvasTouches = 0;
         for (let i = 0; i < e.targetTouches.length; i++) {
@@ -813,8 +831,8 @@ export class Controls {
       this.touchHoldTriggered = false;
     };
 
-    this.canvas.addEventListener('touchend', handleTouchEnd, { passive: false });
-    this.canvas.addEventListener('touchcancel', handleTouchEnd, { passive: false });
+    this.disposables.listen(this.canvas, 'touchend', handleTouchEnd, { passive: false });
+    this.disposables.listen(this.canvas, 'touchcancel', handleTouchEnd, { passive: false });
   }
 
   private initTouchJoystick() {
@@ -866,7 +884,8 @@ export class Controls {
       return null;
     };
 
-    zone.addEventListener('touchstart', (e: TouchEvent) => {
+    this.disposables.listen(zone, 'touchstart', (ev: Event) => {
+      const e = ev as TouchEvent;
       if (!this.touchEnabled) return;
       e.preventDefault();
       e.stopPropagation();
@@ -890,7 +909,8 @@ export class Controls {
       updateFromTouch(touch);
     }, { passive: false });
 
-    zone.addEventListener('touchmove', (e: TouchEvent) => {
+    this.disposables.listen(zone, 'touchmove', (ev: Event) => {
+      const e = ev as TouchEvent;
       if (this.joystickTouchId === null) return;
       e.preventDefault();
       e.stopPropagation();
@@ -901,7 +921,8 @@ export class Controls {
       }
     }, { passive: false });
 
-    const releaseJoystick = (e: TouchEvent) => {
+    const releaseJoystick = (ev: Event) => {
+      const e = ev as TouchEvent;
       if (this.joystickTouchId === null) return;
       const ended = findTouch(e.changedTouches, this.joystickTouchId);
       if (!ended) return;
@@ -911,8 +932,8 @@ export class Controls {
       this.resetJoystickState();
     };
 
-    zone.addEventListener('touchend', releaseJoystick, { passive: false });
-    zone.addEventListener('touchcancel', releaseJoystick, { passive: false });
+    this.disposables.listen(zone, 'touchend', releaseJoystick, { passive: false });
+    this.disposables.listen(zone, 'touchcancel', releaseJoystick, { passive: false });
   }
 
   private initTouchDpad() {
@@ -922,7 +943,7 @@ export class Controls {
       const btn = document.getElementById(id);
       if (!btn) return;
 
-      btn.addEventListener('touchstart', (e) => {
+      this.disposables.listen(btn, 'touchstart', (e: Event) => {
         e.preventDefault();
         e.stopPropagation();
         this.keys.set(code, true);
@@ -945,8 +966,8 @@ export class Controls {
         this.keys.set(code, false);
         btn.classList.remove('pressed');
       };
-      btn.addEventListener('touchend', release, { passive: false });
-      btn.addEventListener('touchcancel', release, { passive: false });
+      this.disposables.listen(btn, 'touchend', release, { passive: false });
+      this.disposables.listen(btn, 'touchcancel', release, { passive: false });
     };
 
     // Legacy optional D-Pad fallback
@@ -960,7 +981,7 @@ export class Controls {
 
     const mineBtn = document.getElementById('touch-btn-mine');
     if (mineBtn) {
-      mineBtn.addEventListener('touchstart', (e) => {
+      this.disposables.listen(mineBtn, 'touchstart', (e: Event) => {
         e.preventDefault();
         e.stopPropagation();
         this.mouseLeftDown = true;
@@ -975,13 +996,13 @@ export class Controls {
         this.mouseLeftDown = false;
         mineBtn.classList.remove('pressed');
       };
-      mineBtn.addEventListener('touchend', releaseMine, { passive: false });
-      mineBtn.addEventListener('touchcancel', releaseMine, { passive: false });
+      this.disposables.listen(mineBtn, 'touchend', releaseMine, { passive: false });
+      this.disposables.listen(mineBtn, 'touchcancel', releaseMine, { passive: false });
     }
 
     const placeBtn = document.getElementById('touch-btn-place');
     if (placeBtn) {
-      placeBtn.addEventListener('touchstart', (e) => {
+      this.disposables.listen(placeBtn, 'touchstart', (e: Event) => {
         e.preventDefault();
         e.stopPropagation();
         this.mouseRightDown = true;
@@ -997,13 +1018,13 @@ export class Controls {
         this.onRightClickUp?.();
         placeBtn.classList.remove('pressed');
       };
-      placeBtn.addEventListener('touchend', releasePlace, { passive: false });
-      placeBtn.addEventListener('touchcancel', releasePlace, { passive: false });
+      this.disposables.listen(placeBtn, 'touchend', releasePlace, { passive: false });
+      this.disposables.listen(placeBtn, 'touchcancel', releasePlace, { passive: false });
     }
 
     const sneakBtn = document.getElementById('touch-btn-sneak');
     if (sneakBtn) {
-      sneakBtn.addEventListener('touchstart', (e) => {
+      this.disposables.listen(sneakBtn, 'touchstart', (e: Event) => {
         e.preventDefault();
         e.stopPropagation();
         if (this.flightUiActive) {
@@ -1026,8 +1047,8 @@ export class Controls {
           sneakBtn.classList.remove('pressed');
         }
       };
-      sneakBtn.addEventListener('touchend', releaseSneak, { passive: false });
-      sneakBtn.addEventListener('touchcancel', releaseSneak, { passive: false });
+      this.disposables.listen(sneakBtn, 'touchend', releaseSneak, { passive: false });
+      this.disposables.listen(sneakBtn, 'touchcancel', releaseSneak, { passive: false });
     }
 
     // Touch Sprint Lock button
@@ -1041,14 +1062,14 @@ export class Controls {
         this.triggerHaptic(12);
       };
 
-      sprintBtn.addEventListener('touchstart', (e) => {
+      this.disposables.listen(sprintBtn, 'touchstart', (e: Event) => {
         e.preventDefault();
         e.stopPropagation();
         lastSprintTouchTs = performance.now();
         toggleSprint();
       }, { passive: false });
 
-      sprintBtn.addEventListener('click', (e) => {
+      this.disposables.listen(sprintBtn, 'click', (e: Event) => {
         e.stopPropagation();
         if (performance.now() - lastSprintTouchTs < 400) return;
         toggleSprint();
@@ -1064,7 +1085,7 @@ export class Controls {
         this.onDropItem?.();
       };
 
-      dropBtn.addEventListener('touchstart', (e) => {
+      this.disposables.listen(dropBtn, 'touchstart', (e: Event) => {
         e.preventDefault();
         e.stopPropagation();
         lastDropTouchTs = performance.now();
@@ -1077,10 +1098,10 @@ export class Controls {
         e.stopPropagation();
         dropBtn.classList.remove('pressed');
       };
-      dropBtn.addEventListener('touchend', releaseDrop, { passive: false });
-      dropBtn.addEventListener('touchcancel', releaseDrop, { passive: false });
+      this.disposables.listen(dropBtn, 'touchend', releaseDrop, { passive: false });
+      this.disposables.listen(dropBtn, 'touchcancel', releaseDrop, { passive: false });
 
-      dropBtn.addEventListener('click', (e) => {
+      this.disposables.listen(dropBtn, 'click', (e: Event) => {
         e.stopPropagation();
         if (performance.now() - lastDropTouchTs < 400) return;
         triggerDrop();
@@ -1096,7 +1117,7 @@ export class Controls {
         this.onToggleFly?.('key');
       };
 
-      flyBtn.addEventListener('touchstart', (e) => {
+      this.disposables.listen(flyBtn, 'touchstart', (e: Event) => {
         e.preventDefault();
         e.stopPropagation();
         lastFlyTouchTs = performance.now();
@@ -1109,10 +1130,10 @@ export class Controls {
         e.stopPropagation();
         flyBtn.classList.remove('pressed');
       };
-      flyBtn.addEventListener('touchend', releaseFly, { passive: false });
-      flyBtn.addEventListener('touchcancel', releaseFly, { passive: false });
+      this.disposables.listen(flyBtn, 'touchend', releaseFly, { passive: false });
+      this.disposables.listen(flyBtn, 'touchcancel', releaseFly, { passive: false });
 
-      flyBtn.addEventListener('click', (e) => {
+      this.disposables.listen(flyBtn, 'click', (e: Event) => {
         e.stopPropagation();
         if (performance.now() - lastFlyTouchTs < 400) return;
         triggerFly();
@@ -1125,7 +1146,7 @@ export class Controls {
       if (!btn) return;
       let lastTouchTs = 0;
 
-      btn.addEventListener('touchstart', (e) => {
+      this.disposables.listen(btn, 'touchstart', (e: Event) => {
         e.preventDefault();
         e.stopPropagation();
         lastTouchTs = performance.now();
@@ -1133,7 +1154,7 @@ export class Controls {
         getAction()?.();
       }, { passive: false });
 
-      btn.addEventListener('click', (e) => {
+      this.disposables.listen(btn, 'click', (e: Event) => {
         e.stopPropagation();
         if (performance.now() - lastTouchTs < 400) return;
         getAction()?.();

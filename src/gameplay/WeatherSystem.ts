@@ -3,6 +3,7 @@ import { DayNightCycle } from './DayNightCycle';
 import { SoundManager } from '../audio/SoundManager';
 import { World } from '../world/World';
 import { Block } from '../world/BlockTypes';
+import { SeededRng } from '../core/Rng';
 
 export type WeatherType = 'clear' | 'rain' | 'thunder';
 
@@ -12,6 +13,7 @@ export class WeatherSystem {
   public currentWeather: WeatherType = 'clear';
   public world?: World;
   public onRainSplash?: (x: number, y: number, z: number, isWater: boolean) => void;
+  public rng: SeededRng;
 
   // Legacy property alias preserved for public API compatibility
   public get weatherType(): WeatherType {
@@ -58,6 +60,8 @@ export class WeatherSystem {
     this.scene = scene;
     this.sounds = sounds;
     this.world = world;
+    const worldSeed = (world as { generator?: { seed?: number } })?.generator?.seed ?? 2026;
+    this.rng = new SeededRng((worldSeed | 0) ^ 0x57454154);
 
     const radius = 24;
     const height = 24;
@@ -70,11 +74,11 @@ export class WeatherSystem {
     this.rainFloorY.fill(-999);
 
     for (let i = 0; i < this.rainParticleCount; i++) {
-      rainPositions[i * 3 + 0] = (Math.random() - 0.5) * radius * 2;
-      rainPositions[i * 3 + 1] = Math.random() * height;
-      rainPositions[i * 3 + 2] = (Math.random() - 0.5) * radius * 2;
-      this.rainVelocities[i] = 19.0 + Math.random() * 8.0;
-      this.rainWindOffsets[i] = 0.8 + Math.random() * 0.4;
+      rainPositions[i * 3 + 0] = (this.rng.next() - 0.5) * radius * 2;
+      rainPositions[i * 3 + 1] = this.rng.next() * height;
+      rainPositions[i * 3 + 2] = (this.rng.next() - 0.5) * radius * 2;
+      this.rainVelocities[i] = 19.0 + this.rng.next() * 8.0;
+      this.rainWindOffsets[i] = 0.8 + this.rng.next() * 0.4;
     }
 
     this.rainGeometry = new THREE.BufferGeometry();
@@ -103,11 +107,11 @@ export class WeatherSystem {
     this.snowFloorY.fill(-999);
 
     for (let i = 0; i < this.snowParticleCount; i++) {
-      snowPositions[i * 3 + 0] = (Math.random() - 0.5) * radius * 2;
-      snowPositions[i * 3 + 1] = Math.random() * height;
-      snowPositions[i * 3 + 2] = (Math.random() - 0.5) * radius * 2;
-      this.snowVelocities[i] = 2.0 + Math.random() * 1.4;
-      this.snowSeeds[i] = Math.random() * Math.PI * 2;
+      snowPositions[i * 3 + 0] = (this.rng.next() - 0.5) * radius * 2;
+      snowPositions[i * 3 + 1] = this.rng.next() * height;
+      snowPositions[i * 3 + 2] = (this.rng.next() - 0.5) * radius * 2;
+      this.snowVelocities[i] = 2.0 + this.rng.next() * 1.4;
+      this.snowSeeds[i] = this.rng.next() * Math.PI * 2;
     }
 
     this.snowGeometry = new THREE.BufferGeometry();
@@ -179,6 +183,10 @@ export class WeatherSystem {
     return tex;
   }
 
+  public setSeed(seed: number | string): void {
+    this.rng.reset(typeof seed === 'number' ? ((seed | 0) ^ 0x57454154) : `${seed}:weather`);
+  }
+
   public setWeather(type: WeatherType) {
     this.currentWeather = type;
     if (type === 'clear') {
@@ -194,7 +202,7 @@ export class WeatherSystem {
     } else if (type === 'thunder') {
       this.targetRainIntensity = 1.0;
       this.sounds.startRainSound(1.0);
-      this.thunderTimer = 2.5 + Math.random() * 4.0;
+      this.thunderTimer = 2.5 + this.rng.next() * 4.0;
       this.triggerLightning(true);
     }
   }
@@ -203,8 +211,8 @@ export class WeatherSystem {
     this.lightningFlashTimer = this.lightningMaxDuration;
     this.lightningIntensity = 1.0;
 
-    const isClose = forceImmediateThunder || Math.random() < 0.45;
-    const delayMs = isClose ? (25 + Math.random() * 60) : (180 + Math.random() * 550);
+    const isClose = forceImmediateThunder || this.rng.next() < 0.45;
+    const delayMs = isClose ? (25 + this.rng.next() * 60) : (180 + this.rng.next() * 550);
 
     const timer = setTimeout(() => {
       this.activeTimeouts.delete(timer);
@@ -337,19 +345,19 @@ export class WeatherSystem {
           const hitRoofOrFloor = worldRef && this.rainFloorY[i] > -900 && worldY <= this.rainFloorY[i];
 
           if (positions[idx + 1] < -2 || hitRoofOrFloor) {
-            if (hitRoofOrFloor && splashBudget > 0 && worldRef && this.onRainSplash && Math.random() < 0.25) {
+            if (hitRoofOrFloor && splashBudget > 0 && worldRef && this.onRainSplash && this.rng.next() < 0.25) {
               const wx = playerPos.x + positions[idx + 0];
               const wz = playerPos.z + positions[idx + 2];
               const hitBlock = worldRef.getBlock(Math.floor(wx), Math.floor(this.rainFloorY[i] - 0.1), Math.floor(wz));
               const isWater = hitBlock === Block.WATER;
-              if (isWater || Math.random() < 0.35) {
+              if (isWater || this.rng.next() < 0.35) {
                 this.onRainSplash(wx, this.rainFloorY[i] + 0.05, wz, isWater);
                 splashBudget--;
               }
             }
 
-            const rx = (Math.random() - 0.5) * radius * 2;
-            const rz = (Math.random() - 0.5) * radius * 2;
+            const rx = (this.rng.next() - 0.5) * radius * 2;
+            const rz = (this.rng.next() - 0.5) * radius * 2;
             positions[idx + 0] = rx;
             positions[idx + 1] = height;
             positions[idx + 2] = rz;
@@ -386,8 +394,8 @@ export class WeatherSystem {
           const hitFloor = worldRef && this.snowFloorY[i] > -900 && worldY <= this.snowFloorY[i];
 
           if (positions[idx + 1] < -2 || hitFloor) {
-            const sx = (Math.random() - 0.5) * radius * 2;
-            const sz = (Math.random() - 0.5) * radius * 2;
+            const sx = (this.rng.next() - 0.5) * radius * 2;
+            const sz = (this.rng.next() - 0.5) * radius * 2;
             positions[idx + 0] = sx;
             positions[idx + 1] = height;
             positions[idx + 2] = sz;
@@ -403,7 +411,7 @@ export class WeatherSystem {
       if (this.currentWeather === 'thunder') {
         this.thunderTimer -= dt;
         if (this.thunderTimer <= 0) {
-          this.thunderTimer = 6 + Math.random() * 12;
+          this.thunderTimer = 6 + this.rng.next() * 12;
           this.triggerLightning();
         }
       }
