@@ -125,9 +125,11 @@ Switch live between **4 curated visual styles** and **6 performance presets** (`
 | `Q` | Drop held item |
 | `F` / Double `Space` | Toggle flight (Creative) |
 | `C` / `F5` | Switch camera view |
-| `T` / `/` | Chat & commands |
+| `T` / `/` | Chat & builder commands (`/setblock`, `/fill`, `/clone`, `/undo`) |
 | `F1` / `F2` / `F3` | Photo Mode / Screenshot / Debug HUD |
 | `Esc` | Pause menu |
+
+*All desktop keybinds can be customized under **Options / Controls**, and W3C Standard **Gamepads** are supported automatically.*
 
 </td>
     <td width="42%" valign="top">
@@ -166,6 +168,7 @@ Open the local URL printed by Vite (typically `http://localhost:5173`).
 | `npm run dev` | Start Vite development server with HMR |
 | `npm test` | Run the automated test suite (`tsx --test`) |
 | `npm run build` | Type-check (`tsc`) and build the precompressed production bundle |
+| `npm run smoke` | Run the headless Chrome SwiftShader WebGL smoke benchmark against `dist/` |
 | `npm run preview` | Preview the production build locally |
 
 ---
@@ -202,16 +205,18 @@ https://minecraft-web-2nn.pages.dev/?seed=horizon&mode=survival&type=default&pre
 src/
 ├── audio/        # Procedural Web Audio sound & music synthesizer
 ├── config/       # Graphics tiers, visual styles & URL share-link parser
-├── entities/     # Mobs, Ender Dragon boss AI, arrows, boats & minecarts
-├── gameplay/     # Crafting, smelting, brewing, enchanting, redstone, weather & sky cycle
-├── persistence/  # IndexedDB world storage v2 & .mcweb gzip archive import/export
-├── player/       # Physics, AABB collision, desktop/touch controls & player model
+├── core/         # SimulationClock, seeded Mulberry32 Rng & DisposableBag lifecycle
+├── entities/     # Mobs (seeded + LOD), Ender Dragon boss AI, arrows, boats & minecarts
+├── gameplay/     # Crafting, smelting, brewing, enchanting, redstone, weather, sky & builder commands
+├── multiplayer/  # Co-op transport bridge, authority validation, reach guard & Opus voice
+├── persistence/  # IndexedDB world storage v3 & .mcweb gzip archive import/export
+├── player/       # Physics, AABB collision, rebindable Keybinds, Gamepad, touch & desktop controls
 ├── render/       # WebGL render backend & capability detection
 ├── shaders/      # Post-processing pipeline (RTXPipeline) & atmospheric SkyDome
-├── styles/       # Responsive HUD, modal & mobile CSS
+├── styles/       # Responsive HUD, accessibility (reduced motion / high contrast / GUI scale) & CSS
 ├── textures/     # Procedural PBR texture atlas generator
-├── ui/           # MainMenu, Options, PauseMenu, HUD, Inventory & station GUIs
-└── world/        # Chunks, Web Worker mesher, distant LODs, voxel lighting, terrain & fluids
+├── ui/           # MainMenu, Options (JSON export/import), PauseMenu, HUD & station GUIs
+└── world/        # 256-height chunks, 12 biomes, Web Worker mesher, distant LODs, lighting & fluids
 ```
 
 </details>

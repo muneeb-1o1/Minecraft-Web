@@ -1,4 +1,5 @@
 import { DisposableBag } from '../core/Disposables';
+import { DEFAULT_KEYBINDS, KeybindAction, KeybindMap, sanitizeKeybinds } from './Keybinds';
 
 export type TouchControlMode = 'auto' | 'on' | 'off';
 
@@ -72,6 +73,16 @@ export class Controls {
   public virtualSprintLock: boolean = false;
   public virtualSneak: boolean = false;
   private flightUiActive: boolean = false;
+
+  // Rebindable keybinds & Gamepad state
+  public keybinds: KeybindMap = { ...DEFAULT_KEYBINDS };
+  public onSlotCycle?: (delta: number) => void;
+  private gamepadActionsDown: Set<KeybindAction> = new Set();
+  private prevGamepadButtons: boolean[] = [];
+  private gamepadAxisActive: boolean = false;
+  private gamepadRightTriggerDown: boolean = false;
+  private gamepadLeftTriggerDown: boolean = false;
+  private lastGamepadATime: number = 0;
 
   // Persistent result object to avoid per-frame allocations in consumeMouseLook()
   private readonly lookDeltaResult: { dx: number; dy: number } = { dx: 0, dy: 0 };
@@ -228,9 +239,13 @@ export class Controls {
           consumed = true;
         }
       }
-      if (!consumed && this.onSlotSelect) {
-        // Delta > 0 moves right, delta < 0 moves left
-        this.onSlotSelect(delta);
+      if (!consumed) {
+        if (this.onSlotCycle) {
+          this.onSlotCycle(delta);
+        } else if (this.onSlotSelect) {
+          // Delta > 0 moves right, delta < 0 moves left
+          this.onSlotSelect(delta);
+        }
       }
     }, { passive: true });
 
@@ -282,8 +297,8 @@ export class Controls {
         }
       }
 
-      // Space double-tap for creative flight toggle (guard against OS key-repeat!)
-      if (e.code === 'Space' && !e.repeat) {
+      // Jump double-tap for creative flight toggle (guard against OS key-repeat!)
+      if (e.code === this.keybinds.jump && !e.repeat) {
         const now = performance.now();
         if (now - this.lastSpaceTime < 300) {
           this.onToggleFly?.('double_space');
@@ -293,43 +308,49 @@ export class Controls {
         }
       }
 
-      // Hotkeys
-      if (e.code === 'KeyE') {
+      // Rebindable hotkeys & zoom aliases
+      if (e.code === this.keybinds.inventory) {
         if (!e.repeat) this.onToggleInventory?.();
-      } else if (e.code === 'KeyF') {
+      } else if (e.code === this.keybinds.fly) {
         if (!e.repeat) this.onToggleFly?.('key');
-      } else if (e.code === 'KeyQ') {
+      } else if (e.code === this.keybinds.drop) {
         this.onDropItem?.();
-      } else if (e.code === 'F1') {
+      } else if (e.code === this.keybinds.hud) {
         e.preventDefault();
         if (!e.repeat) this.onToggleHud?.();
-      } else if (e.code === 'F2') {
+      } else if (e.code === this.keybinds.screenshot) {
         e.preventDefault();
         if (!e.repeat) this.onTakeScreenshot?.();
-      } else if (e.code === 'F3') {
+      } else if (e.code === this.keybinds.debug) {
         e.preventDefault();
         if (!e.repeat) this.onToggleDebug?.();
-      } else if (e.code === 'F5' || e.code === 'KeyC') {
+      } else if (
+        e.code === this.keybinds.camera ||
+        (this.keybinds.camera === 'KeyC' && e.code === 'F5' && !this.isCodeBound('F5'))
+      ) {
         e.preventDefault();
         if (!e.repeat) this.onTogglePerspective?.();
       } else if (e.code === 'Minus' || e.code === 'NumpadSubtract' || e.code === 'BracketLeft') {
         this.onZoom?.(1); // Zoom out
       } else if (e.code === 'Equal' || e.code === 'NumpadAdd' || e.code === 'BracketRight') {
         this.onZoom?.(-1); // Zoom in
-      } else if (e.code === 'KeyT' || e.code === 'Slash') {
+      } else if (
+        e.code === this.keybinds.chat ||
+        (e.code === 'Slash' && !this.isCodeBound('Slash'))
+      ) {
         if (this.isLocked) {
           e.preventDefault();
           this.onOpenChat?.(e.code === 'Slash');
         }
-      } else if (e.code === 'KeyV') {
+      } else if (e.code === this.keybinds.voiceMic) {
         if (!e.repeat) this.onToggleVoiceMic?.();
-      } else if (e.code === 'KeyM') {
+      } else if (e.code === this.keybinds.voiceSpeaker) {
         if (!e.repeat) this.onToggleVoiceSpeaker?.();
-      } else if (e.code === 'KeyB') {
+      } else if (e.code === this.keybinds.voiceMode) {
         if (!e.repeat) this.onToggleVoiceMode?.();
-      } else if (e.code === 'KeyG') {
+      } else if (e.code === this.keybinds.emote) {
         if (!e.repeat) this.onEmote?.('wave');
-      } else if (e.code === 'Tab') {
+      } else if (e.code === this.keybinds.tabList) {
         if (this.isLocked) {
           e.preventDefault();
           this.onTabList?.(true);
@@ -342,7 +363,7 @@ export class Controls {
     this.disposables.listen(window, 'keyup', (ev: Event) => {
       const e = ev as KeyboardEvent;
       this.keys.set(e.code, false);
-      if (e.code === 'Tab') {
+      if (e.code === this.keybinds.tabList) {
         this.onTabList?.(false);
       }
     });
@@ -558,6 +579,12 @@ export class Controls {
 
   public resetTransientInputs() {
     this.keys.clear();
+    this.gamepadActionsDown.clear();
+    this.prevGamepadButtons.length = 0;
+    this.gamepadAxisActive = false;
+    this.gamepadRightTriggerDown = false;
+    this.gamepadLeftTriggerDown = false;
+    this.lastGamepadATime = 0;
     this.mouseLeftDown = false;
     this.mouseRightDown = false;
     this.virtualSneak = false;
@@ -1233,6 +1260,175 @@ export class Controls {
       try {
         document.exitPointerLock();
       } catch (_) {}
+    }
+  }
+
+  public setKeybinds(next: Partial<KeybindMap> | Record<string, unknown>): void {
+    this.keybinds = sanitizeKeybinds(next);
+  }
+
+  private isCodeBound(code: string): boolean {
+    for (const action of Object.keys(this.keybinds) as KeybindAction[]) {
+      if (this.keybinds[action] === code) return true;
+    }
+    return false;
+  }
+
+  public isActionDown(action: KeybindAction): boolean {
+    if (this.gamepadActionsDown.has(action)) return true;
+    if (this.isKeyDown(this.keybinds[action])) return true;
+    if (action === 'sneak' && this.keybinds.sneak === 'ShiftLeft' && this.isKeyDown('ShiftRight')) {
+      return true;
+    }
+    if (action === 'sprint' && this.keybinds.sprint === 'ControlLeft' && this.isKeyDown('ControlRight')) {
+      return true;
+    }
+    if (action === 'camera' && this.keybinds.camera === 'KeyC' && this.isKeyDown('F5')) {
+      return true;
+    }
+    return false;
+  }
+
+  public pollGamepad(dt: number, gamepadsOverride?: ReadonlyArray<Gamepad | null>): void {
+    const safeDt = Number.isFinite(dt) && dt > 0 ? dt : 0;
+    const list =
+      gamepadsOverride ??
+      (typeof navigator !== 'undefined' && typeof navigator.getGamepads === 'function'
+        ? navigator.getGamepads()
+        : []);
+
+    let gp: Gamepad | null = null;
+    if (list) {
+      for (let i = 0; i < list.length; i++) {
+        const candidate = list[i];
+        if (candidate && candidate.connected !== false) {
+          gp = candidate;
+          break;
+        }
+      }
+    }
+
+    if (!gp) {
+      if (this.joystickTouchId === null && this.gamepadAxisActive) {
+        this.moveAxisX = 0;
+        this.moveAxisY = 0;
+      }
+      this.gamepadAxisActive = false;
+      this.gamepadActionsDown.clear();
+      this.prevGamepadButtons.length = 0;
+      if (this.gamepadRightTriggerDown) {
+        this.gamepadRightTriggerDown = false;
+        this.mouseLeftDown = false;
+      }
+      if (this.gamepadLeftTriggerDown) {
+        this.gamepadLeftTriggerDown = false;
+        this.mouseRightDown = false;
+        this.onRightClickUp?.();
+      }
+      return;
+    }
+
+    const dz = (val: number, deadzone = 0.18): number => {
+      if (!Number.isFinite(val) || Math.abs(val) < deadzone) return 0;
+      return Math.sign(val) * ((Math.abs(val) - deadzone) / (1 - deadzone));
+    };
+
+    const lx = dz(gp.axes?.[0] ?? 0);
+    const ly = dz(-(gp.axes?.[1] ?? 0));
+    if (this.joystickTouchId === null) {
+      if (lx !== 0 || ly !== 0) {
+        this.moveAxisX = lx;
+        this.moveAxisY = ly;
+        this.gamepadAxisActive = true;
+      } else if (this.gamepadAxisActive) {
+        this.moveAxisX = 0;
+        this.moveAxisY = 0;
+        this.gamepadAxisActive = false;
+      }
+    }
+
+    const rx = dz(gp.axes?.[2] ?? 0);
+    const ry = dz(gp.axes?.[3] ?? 0);
+    if (rx !== 0 || ry !== 0) {
+      this.mouseLook.dx += rx * safeDt * 420;
+      this.mouseLook.dy += (this.touchInvertPitch ? -ry : ry) * safeDt * 420;
+    }
+
+    const btnDown = (idx: number): boolean => {
+      const b = gp!.buttons?.[idx];
+      return Boolean(b && (b.pressed || (typeof b.value === 'number' && b.value > 0.5)));
+    };
+    const wasBtnDown = (idx: number): boolean => this.prevGamepadButtons[idx] === true;
+
+    const aDown = btnDown(0);
+    const bDown = btnDown(1);
+    const xDown = btnDown(2);
+    const yDown = btnDown(3);
+    const lbDown = btnDown(4);
+    const rbDown = btnDown(5);
+    const ltDown = btnDown(6);
+    const rtDown = btnDown(7);
+    const backDown = btnDown(8);
+    const startDown = btnDown(9);
+    const l3Down = btnDown(10);
+    const r3Down = btnDown(11);
+
+    if (aDown) this.gamepadActionsDown.add('jump');
+    else this.gamepadActionsDown.delete('jump');
+
+    if (bDown) this.gamepadActionsDown.add('sneak');
+    else this.gamepadActionsDown.delete('sneak');
+
+    if (l3Down) this.gamepadActionsDown.add('sprint');
+    else this.gamepadActionsDown.delete('sprint');
+
+    if (aDown && !wasBtnDown(0)) {
+      const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+      if (now - this.lastGamepadATime < 300) {
+        this.onToggleFly?.('double_space');
+        this.lastGamepadATime = 0;
+      } else {
+        this.lastGamepadATime = now;
+      }
+    }
+
+    if (xDown && !wasBtnDown(2)) this.onDropItem?.();
+    if (yDown && !wasBtnDown(3)) this.onToggleInventory?.();
+    if (lbDown && !wasBtnDown(4)) {
+      if (this.onSlotCycle) this.onSlotCycle(-1);
+      else this.onSlotSelect?.(-1);
+    }
+    if (rbDown && !wasBtnDown(5)) {
+      if (this.onSlotCycle) this.onSlotCycle(1);
+      else this.onSlotSelect?.(9);
+    }
+    if (startDown && !wasBtnDown(9)) this.onTogglePause?.();
+    if ((backDown && !wasBtnDown(8)) || (r3Down && !wasBtnDown(11))) {
+      this.onTogglePerspective?.();
+    }
+
+    if (rtDown && !wasBtnDown(7)) {
+      this.gamepadRightTriggerDown = true;
+      this.mouseLeftDown = true;
+      this.onLeftClick?.();
+    } else if (!rtDown && this.gamepadRightTriggerDown) {
+      this.gamepadRightTriggerDown = false;
+      this.mouseLeftDown = false;
+    }
+
+    if (ltDown && !wasBtnDown(6)) {
+      this.gamepadLeftTriggerDown = true;
+      this.mouseRightDown = true;
+      this.onRightClick?.();
+    } else if (!ltDown && this.gamepadLeftTriggerDown) {
+      this.gamepadLeftTriggerDown = false;
+      this.mouseRightDown = false;
+      this.onRightClickUp?.();
+    }
+
+    const total = Math.max(12, gp.buttons?.length ?? 0);
+    for (let i = 0; i < total; i++) {
+      this.prevGamepadButtons[i] = btnDown(i);
     }
   }
 

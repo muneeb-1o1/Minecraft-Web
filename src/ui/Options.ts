@@ -14,6 +14,16 @@ import {
   normalizeGraphicsPreset,
   normalizeGraphicsVariant
 } from '../config/GraphicsSettings';
+import {
+  DEFAULT_KEYBINDS,
+  KEYBIND_ACTIONS,
+  KEYBIND_LABELS,
+  KeybindAction,
+  KeybindMap,
+  formatKeyCode,
+  rebindAction,
+  sanitizeKeybinds
+} from '../player/Keybinds';
 
 export interface GameSettingsCallback {
   applyResolution: (preset: string, scale: number) => { width: number; height: number };
@@ -66,6 +76,10 @@ export interface PersistedSettingsState {
   touchTapMode?: 'place' | 'mine';
   touchPinchZoom?: boolean;
   touchHaptics?: boolean;
+  reducedMotion?: boolean;
+  highContrastHud?: boolean;
+  guiScale?: number;
+  keybinds?: Partial<KeybindMap>;
 }
 
 const PRESET_ORDER: GraphicsPreset[] = ['potato', 'low', 'medium', 'high', 'ultra', 'cinematic'];
@@ -121,6 +135,16 @@ export class OptionsManager {
   private toggleFpsBtn: HTMLButtonElement | null;
   private fpsPillEl: HTMLElement | null;
   private resetOptionsBtn: HTMLButtonElement | null;
+  private reducedMotionBtn: HTMLButtonElement | null;
+  private highContrastBtn: HTMLButtonElement | null;
+  private guiScaleSlider: HTMLInputElement | null;
+  private guiScaleVal: HTMLElement | null;
+  private exportSettingsBtn: HTMLButtonElement | null;
+  private importSettingsBtn: HTMLButtonElement | null;
+  private importSettingsInput: HTMLInputElement | null;
+  private settingsIoStatusEl: HTMLElement | null;
+  private keybindsEditorEl: HTMLElement | null;
+  private resetKeybindsBtn: HTMLButtonElement | null;
 
   // State (including preset-managed engine defaults kept cleanly serialized)
   public currentResolution: string = 'native';
@@ -146,6 +170,14 @@ export class OptionsManager {
   public weatherVolumePercent: number = 80;
   public autoStepEnabled: boolean = true;
   public orientationLocked: boolean = false;
+
+  // Accessibility & Keybinds State
+  public reducedMotion: boolean = false;
+  public highContrastHud: boolean = false;
+  public guiScalePercent: number = 100;
+  public keybinds: KeybindMap = { ...DEFAULT_KEYBINDS };
+  private listeningAction: KeybindAction | null = null;
+  private listeningKeyHandler: ((e: KeyboardEvent) => void) | null = null;
 
   // Touch State
   public touchMode: TouchControlMode = 'auto';
@@ -194,10 +226,105 @@ export class OptionsManager {
     this.toggleFpsBtn = document.getElementById('toggle-fps-btn') as HTMLButtonElement | null;
     this.fpsPillEl = document.getElementById('fps-pill');
     this.resetOptionsBtn = document.getElementById('reset-options-btn') as HTMLButtonElement | null;
+    this.reducedMotionBtn = document.getElementById('reduced-motion-btn') as HTMLButtonElement | null;
+    this.highContrastBtn = document.getElementById('high-contrast-btn') as HTMLButtonElement | null;
+    this.guiScaleSlider = document.getElementById('gui-scale-slider') as HTMLInputElement | null;
+    this.guiScaleVal = document.getElementById('gui-scale-val');
+    this.exportSettingsBtn = document.getElementById('export-settings-btn') as HTMLButtonElement | null;
+    this.importSettingsBtn = document.getElementById('import-settings-btn') as HTMLButtonElement | null;
+    this.importSettingsInput = document.getElementById('import-settings-input') as HTMLInputElement | null;
+    this.settingsIoStatusEl = document.getElementById('settings-io-status');
+    this.keybindsEditorEl = document.getElementById('keybinds-editor');
+    this.resetKeybindsBtn = document.getElementById('reset-keybinds-btn') as HTMLButtonElement | null;
 
     this.initEvents();
+    this.applyAccessibilityVisuals();
     this.syncAllUI();
     this.gameCallbacks?.applyResolution(this.currentResolution, this.currentRenderScale);
+  }
+
+  private applyAccessibilityVisuals(): void {
+    this.player.reducedMotion = this.reducedMotion;
+    const controlsAny = this.player.controls as unknown as {
+      setKeybinds?: (next: Partial<KeybindMap>) => void;
+    };
+    controlsAny.setKeybinds?.(this.keybinds);
+
+    if (typeof document !== 'undefined') {
+      document.body?.classList?.toggle('reduced-motion', this.reducedMotion);
+      document.body?.classList?.toggle('high-contrast-hud', this.highContrastHud);
+      document.documentElement?.style?.setProperty?.(
+        '--gui-scale',
+        (this.guiScalePercent / 100).toFixed(2)
+      );
+    }
+  }
+
+  private stopKeybindListening(): void {
+    if (this.listeningKeyHandler && typeof window !== 'undefined') {
+      window.removeEventListener('keydown', this.listeningKeyHandler, { capture: true });
+    }
+    this.listeningKeyHandler = null;
+    this.listeningAction = null;
+  }
+
+  private renderKeybindsEditor(): void {
+    if (!this.keybindsEditorEl || typeof document === 'undefined') return;
+    this.keybindsEditorEl.replaceChildren();
+
+    for (const action of KEYBIND_ACTIONS) {
+      const row = document.createElement('div');
+      row.className = 'keybind-row';
+
+      const label = document.createElement('span');
+      label.className = 'keybind-label';
+      label.textContent = KEYBIND_LABELS[action];
+
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'mc-btn keybind-btn';
+      btn.dataset.action = action;
+
+      if (this.listeningAction === action) {
+        btn.classList.add('listening');
+        btn.textContent = 'Press any key...';
+      } else {
+        btn.textContent = formatKeyCode(this.keybinds[action]);
+      }
+
+      btn.addEventListener('click', () => {
+        this.startKeybindListening(action);
+      });
+
+      row.appendChild(label);
+      row.appendChild(btn);
+      this.keybindsEditorEl.appendChild(row);
+    }
+  }
+
+  private startKeybindListening(action: KeybindAction): void {
+    this.stopKeybindListening();
+    this.listeningAction = action;
+    this.renderKeybindsEditor();
+
+    if (typeof window === 'undefined') return;
+    const onKey = (ev: KeyboardEvent) => {
+      ev.preventDefault();
+      ev.stopImmediatePropagation();
+      if (ev.code === 'Escape') {
+        this.stopKeybindListening();
+        this.renderKeybindsEditor();
+        return;
+      }
+      this.keybinds = rebindAction(this.keybinds, action, ev.code);
+      this.stopKeybindListening();
+      this.applyAccessibilityVisuals();
+      this.syncAllUI();
+      this.sounds.playClick();
+      this.notifyChanged();
+    };
+    this.listeningKeyHandler = onKey;
+    window.addEventListener('keydown', onKey, { capture: true });
   }
 
   private applyTouchMode(mode: TouchControlMode) {
@@ -281,6 +408,18 @@ export class OptionsManager {
     if (this.autoStepBtn) {
       this.autoStepBtn.textContent = `Auto-Step: ${this.autoStepEnabled ? 'ON' : 'OFF'}`;
     }
+    if (this.reducedMotionBtn) {
+      this.reducedMotionBtn.textContent = `Reduced Motion: ${this.reducedMotion ? 'ON' : 'OFF'}`;
+    }
+    if (this.highContrastBtn) {
+      this.highContrastBtn.textContent = `High Contrast HUD: ${this.highContrastHud ? 'ON' : 'OFF'}`;
+    }
+    if (this.guiScaleSlider) {
+      this.guiScaleSlider.value = this.guiScalePercent.toString();
+    }
+    if (this.guiScaleVal) {
+      this.guiScaleVal.textContent = `${this.guiScalePercent}%`;
+    }
     if (this.touchControlsBtn) {
       const label =
         this.touchMode === 'auto' ? 'Auto' : this.touchMode === 'on' ? 'ON' : 'OFF';
@@ -292,6 +431,7 @@ export class OptionsManager {
     if (this.touchSensitivityVal) {
       this.touchSensitivityVal.textContent = `${this.touchSensitivityPercent}%`;
     }
+    this.renderKeybindsEditor();
   }
 
   private applyPreset(preset: AnyGraphicsPreset) {
@@ -365,7 +505,11 @@ export class OptionsManager {
       touchInvertPitch: this.touchInvertPitch,
       touchTapMode: this.touchTapMode,
       touchPinchZoom: this.touchPinchZoom,
-      touchHaptics: this.touchHaptics
+      touchHaptics: this.touchHaptics,
+      reducedMotion: this.reducedMotion,
+      highContrastHud: this.highContrastHud,
+      guiScale: this.guiScalePercent,
+      keybinds: { ...this.keybinds }
     };
   }
 
@@ -509,7 +653,187 @@ export class OptionsManager {
       this.gameCallbacks?.setTouchHaptics?.(state.touchHaptics);
     }
 
+    if (state.reducedMotion !== undefined) {
+      this.reducedMotion = Boolean(state.reducedMotion);
+    }
+    if (state.highContrastHud !== undefined) {
+      this.highContrastHud = Boolean(state.highContrastHud);
+    }
+    if (state.guiScale !== undefined && Number.isFinite(state.guiScale)) {
+      this.guiScalePercent = Math.max(75, Math.min(150, Math.round(state.guiScale)));
+    }
+    if (state.keybinds !== undefined) {
+      this.keybinds = sanitizeKeybinds(state.keybinds);
+    }
+
+    this.applyAccessibilityVisuals();
     this.syncAllUI();
+  }
+
+  public exportSettingsJson(): string {
+    return JSON.stringify(
+      {
+        schemaVersion: 1,
+        settings: this.getSettingsState()
+      },
+      null,
+      2
+    );
+  }
+
+  public importSettingsJson(raw: string): { ok: boolean; error?: string } {
+    if (typeof raw !== 'string') {
+      return { ok: false, error: 'Settings payload must be JSON text.' };
+    }
+    if (raw.length > 32 * 1024) {
+      return { ok: false, error: 'Settings JSON exceeds 32 KB limit.' };
+    }
+
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(raw);
+    } catch {
+      return { ok: false, error: 'Invalid settings JSON format.' };
+    }
+
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return { ok: false, error: 'Settings JSON root must be an object.' };
+    }
+
+    const root = parsed as Record<string, unknown>;
+    const candidateRaw =
+      root.settings && typeof root.settings === 'object' && !Array.isArray(root.settings)
+        ? (root.settings as Record<string, unknown>)
+        : root;
+
+    const sanitized: PersistedSettingsState = {};
+    let recognizedCount = 0;
+
+    const clampNum = (v: unknown, min: number, max: number, round = false): number | undefined => {
+      if (typeof v !== 'number' || !Number.isFinite(v)) return undefined;
+      const clamped = Math.max(min, Math.min(max, v));
+      return round ? Math.round(clamped) : clamped;
+    };
+
+    const setBool = <K extends keyof PersistedSettingsState>(key: K) => {
+      const val = candidateRaw[key];
+      if (typeof val === 'boolean') {
+        (sanitized as Record<string, unknown>)[key] = val;
+        recognizedCount++;
+      }
+    };
+
+    const setNum = <K extends keyof PersistedSettingsState>(
+      key: K,
+      min: number,
+      max: number,
+      round = true
+    ) => {
+      const clamped = clampNum(candidateRaw[key], min, max, round);
+      if (clamped !== undefined) {
+        (sanitized as Record<string, unknown>)[key] = clamped;
+        recognizedCount++;
+      }
+    };
+
+    if (
+      typeof candidateRaw.resolution === 'string' &&
+      /^[a-z0-9_-]{1,16}$/i.test(candidateRaw.resolution)
+    ) {
+      sanitized.resolution = candidateRaw.resolution;
+      recognizedCount++;
+    }
+    if (
+      typeof candidateRaw.graphicsPreset === 'string' &&
+      /^[a-z0-9_-]{2,20}$/i.test(candidateRaw.graphicsPreset)
+    ) {
+      const lower = candidateRaw.graphicsPreset.toLowerCase();
+      if (PRESET_ORDER.includes(lower as GraphicsPreset) || lower === 'balanced' || lower === 'fancy') {
+        sanitized.graphicsPreset = normalizeGraphicsPreset(lower);
+        recognizedCount++;
+      }
+    }
+    if (
+      typeof candidateRaw.graphicsVariant === 'string' &&
+      GRAPHICS_VARIANT_ORDER.includes(candidateRaw.graphicsVariant as GraphicsVariant)
+    ) {
+      sanitized.graphicsVariant = candidateRaw.graphicsVariant as GraphicsVariant;
+      recognizedCount++;
+    }
+    if (
+      candidateRaw.toneMapping === 'aces' ||
+      candidateRaw.toneMapping === 'reinhard' ||
+      candidateRaw.toneMapping === 'off'
+    ) {
+      sanitized.toneMapping = candidateRaw.toneMapping;
+      recognizedCount++;
+    }
+    if (
+      candidateRaw.cloudQuality === 'off' ||
+      candidateRaw.cloudQuality === 'fast' ||
+      candidateRaw.cloudQuality === 'fancy'
+    ) {
+      sanitized.cloudQuality = candidateRaw.cloudQuality;
+      recognizedCount++;
+    }
+    if (
+      candidateRaw.touchMode === 'auto' ||
+      candidateRaw.touchMode === 'on' ||
+      candidateRaw.touchMode === 'off'
+    ) {
+      sanitized.touchMode = candidateRaw.touchMode;
+      recognizedCount++;
+    }
+    if (candidateRaw.touchTapMode === 'place' || candidateRaw.touchTapMode === 'mine') {
+      sanitized.touchTapMode = candidateRaw.touchTapMode;
+      recognizedCount++;
+    }
+
+    setNum('renderScale', 0.25, 2.0, false);
+    setNum('fov', 50, 120, true);
+    setNum('renderDistance', 2, 20, true);
+    setNum('targetFps', 0, 240, true);
+    setNum('shadowRes', 256, 4096, true);
+    setNum('exposurePercent', 50, 200, true);
+    setNum('dayLengthMinutes', 1, 60, false);
+    setNum('masterVolume', 0, 100, true);
+    setNum('musicVolume', 0, 100, true);
+    setNum('sfxVolume', 0, 100, true);
+    setNum('weatherVolume', 0, 100, true);
+    setNum('touchSensitivityPercent', 50, 200, true);
+    setNum('guiScale', 75, 150, true);
+
+    setBool('godRaysEnabled');
+    setBool('bloomEnabled');
+    setBool('smoothLighting');
+    setBool('waterShimmer');
+    setBool('fogEnabled');
+    setBool('showFps');
+    setBool('fastNights');
+    setBool('autoStep');
+    setBool('touchControlsEnabled');
+    setBool('touchInvertPitch');
+    setBool('touchPinchZoom');
+    setBool('touchHaptics');
+    setBool('reducedMotion');
+    setBool('highContrastHud');
+
+    if (
+      candidateRaw.keybinds &&
+      typeof candidateRaw.keybinds === 'object' &&
+      !Array.isArray(candidateRaw.keybinds)
+    ) {
+      sanitized.keybinds = sanitizeKeybinds(candidateRaw.keybinds);
+      recognizedCount++;
+    }
+
+    if (recognizedCount === 0) {
+      return { ok: false, error: 'No recognized settings fields found in JSON.' };
+    }
+
+    this.applySettingsState(sanitized);
+    this.notifyChanged();
+    return { ok: true };
   }
 
   private initEvents() {
@@ -617,8 +941,101 @@ export class OptionsManager {
       this.notifyChanged();
     });
 
+    this.reducedMotionBtn?.addEventListener('click', () => {
+      this.reducedMotion = !this.reducedMotion;
+      this.applyAccessibilityVisuals();
+      this.syncAllUI();
+      this.sounds.playClick();
+      this.notifyChanged();
+    });
+
+    this.highContrastBtn?.addEventListener('click', () => {
+      this.highContrastHud = !this.highContrastHud;
+      this.applyAccessibilityVisuals();
+      this.syncAllUI();
+      this.sounds.playClick();
+      this.notifyChanged();
+    });
+
+    this.guiScaleSlider?.addEventListener('input', () => {
+      if (!this.guiScaleSlider) return;
+      const val = Math.max(75, Math.min(150, parseInt(this.guiScaleSlider.value, 10) || 100));
+      this.guiScalePercent = val;
+      if (this.guiScaleVal) this.guiScaleVal.textContent = `${val}%`;
+      this.applyAccessibilityVisuals();
+      this.notifyChanged();
+    });
+
+    this.resetKeybindsBtn?.addEventListener('click', () => {
+      this.stopKeybindListening();
+      this.keybinds = { ...DEFAULT_KEYBINDS };
+      this.applyAccessibilityVisuals();
+      this.syncAllUI();
+      this.sounds.playClick();
+      this.notifyChanged();
+    });
+
+    document.getElementById('controls-done-btn')?.addEventListener('click', () => {
+      if (this.listeningAction) {
+        this.stopKeybindListening();
+        this.renderKeybindsEditor();
+      }
+    });
+
+    this.exportSettingsBtn?.addEventListener('click', () => {
+      const json = this.exportSettingsJson();
+      this.sounds.playClick();
+      try {
+        const blob = new Blob([json], { type: 'application/json' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = 'minecraft-web-settings.json';
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        URL.revokeObjectURL(url);
+        if (this.settingsIoStatusEl) {
+          this.settingsIoStatusEl.textContent = 'Exported minecraft-web-settings.json';
+        }
+      } catch {
+        if (this.settingsIoStatusEl) {
+          this.settingsIoStatusEl.textContent = 'Settings JSON ready.';
+        }
+      }
+    });
+
+    this.importSettingsBtn?.addEventListener('click', () => {
+      this.sounds.playClick();
+      this.importSettingsInput?.click();
+    });
+
+    this.importSettingsInput?.addEventListener('change', async () => {
+      const input = this.importSettingsInput;
+      const file = input?.files?.[0];
+      if (!file) return;
+      try {
+        if (file.size > 32 * 1024) {
+          if (this.settingsIoStatusEl) {
+            this.settingsIoStatusEl.textContent = 'Import failed: file exceeds 32 KB limit.';
+          }
+          return;
+        }
+        const text = await file.text();
+        const res = this.importSettingsJson(text);
+        if (this.settingsIoStatusEl) {
+          this.settingsIoStatusEl.textContent = res.ok
+            ? 'Imported settings JSON successfully.'
+            : `Import failed: ${res.error ?? 'Invalid JSON'}`;
+        }
+      } finally {
+        if (input) input.value = '';
+      }
+    });
+
     this.resetOptionsBtn?.addEventListener('click', () => {
       this.sounds.playClick();
+      this.stopKeybindListening();
       this.applySettingsState({
         resolution: 'native',
         renderScale: 1.0,
@@ -650,7 +1067,11 @@ export class OptionsManager {
         touchInvertPitch: false,
         touchTapMode: 'place',
         touchPinchZoom: true,
-        touchHaptics: true
+        touchHaptics: true,
+        reducedMotion: false,
+        highContrastHud: false,
+        guiScale: 100,
+        keybinds: { ...DEFAULT_KEYBINDS }
       });
       this.notifyChanged();
     });

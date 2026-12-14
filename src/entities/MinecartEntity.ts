@@ -126,8 +126,8 @@ export class MinecartEntity {
 
   public handleInput(dt: number, controls: Controls) {
     let push = 0;
-    if (controls.isKeyDown('KeyW')) push += 1;
-    if (controls.isKeyDown('KeyS')) push -= 1;
+    if (controls.isActionDown?.('moveForward') ?? controls.isKeyDown('KeyW')) push += 1;
+    if (controls.isActionDown?.('moveBack') ?? controls.isKeyDown('KeyS')) push -= 1;
 
     // Accelerate along current facing/rail vector
     const pushAccel = 5.0;
