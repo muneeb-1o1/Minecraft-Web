@@ -1,5 +1,6 @@
 import { PerlinNoise, hash2D, hash3D } from './Noise';
 import { Block } from './BlockTypes';
+import { CHUNK_WIDTH, CHUNK_HEIGHT, CHUNK_DEPTH } from './WorldConstants';
 import {
   StructureGenContext,
   decorateCaveFeatures,
@@ -17,6 +18,8 @@ import {
   stampSpruceTree,
   stampSwampTree,
 } from './StructureGenerator';
+
+export { CHUNK_WIDTH, CHUNK_HEIGHT, CHUNK_DEPTH } from './WorldConstants';
 
 export enum BiomeType {
   PLAINS = 'Plains',
@@ -71,9 +74,9 @@ export function indexToBiome(idx: number): BiomeType {
 }
 
 export class TerrainGenerator {
-  public static readonly CHUNK_WIDTH = 16;
-  public static readonly CHUNK_DEPTH = 16;
-  public static readonly CHUNK_HEIGHT = 256;
+  public static readonly CHUNK_WIDTH = CHUNK_WIDTH;
+  public static readonly CHUNK_DEPTH = CHUNK_DEPTH;
+  public static readonly CHUNK_HEIGHT = CHUNK_HEIGHT;
   public static readonly SEA_LEVEL = 48;
 
   private heightNoise: PerlinNoise;

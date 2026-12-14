@@ -1,0 +1,8 @@
+export const CHUNK_WIDTH = 16;
+export const CHUNK_HEIGHT = 256;
+export const CHUNK_DEPTH = 16;
+export const CHUNK_VOLUME = CHUNK_WIDTH * CHUNK_HEIGHT * CHUNK_DEPTH; // 65536
+export const CHUNK_COLUMN_AREA = CHUNK_WIDTH * CHUNK_DEPTH; // 256
+export const SECTION_HEIGHT = 16;
+export const SECTIONS_PER_CHUNK = CHUNK_HEIGHT / SECTION_HEIGHT; // 16
+export const ALL_SECTIONS_MASK = (1 << SECTIONS_PER_CHUNK) - 1; // 0xffff

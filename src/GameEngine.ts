@@ -230,6 +230,7 @@ export class Game {
 
     this.sounds = sounds || new SoundManager();
     this.mainMenu = mainMenu || new MainMenu(this.sounds);
+    this.mainMenu.attachSoundManager(this.sounds);
     this.pendingLaunchMeta = initialPendingLaunch ?? null;
     this.mainMenu.onStartWorld = (meta: WorldSaveMetadata) => {
       if (!this.isBootReady) {

@@ -3,15 +3,22 @@ import { Block } from './BlockTypes';
 import { TerrainGenerator } from './TerrainGenerator';
 import { computeChunkLighting, NeighborChunkLightData } from './VoxelLighting';
 import {
+  CHUNK_WIDTH,
+  CHUNK_HEIGHT,
+  CHUNK_DEPTH,
+  CHUNK_VOLUME,
+  CHUNK_COLUMN_AREA,
+  SECTION_HEIGHT,
+  SECTIONS_PER_CHUNK,
+  ALL_SECTIONS_MASK
+} from './WorldConstants';
+import {
   meshChunkData,
   meshChunkSections,
   ChunkMeshResult,
   ChunkSectionsMeshResult,
   MeshGeometryBuffers,
-  NeighborMeshData,
-  SECTION_HEIGHT,
-  SECTIONS_PER_CHUNK,
-  ALL_SECTIONS_MASK
+  NeighborMeshData
 } from './ChunkMesher';
 
 // Face directions: PX=0, NX=1, PY=2, NY=3, PZ=4, NZ=5
@@ -24,11 +31,16 @@ export const FACES = [
   { dir: [0, 0, -1], norm: [0, 0, -1], light: 0.88, corners: [[1, 0, 0], [0, 0, 0], [0, 1, 0], [1, 1, 0]] } // NZ
 ] as const;
 
-export { SECTION_HEIGHT, SECTIONS_PER_CHUNK, ALL_SECTIONS_MASK };
-
-export const CHUNK_VOLUME =
-  TerrainGenerator.CHUNK_WIDTH * TerrainGenerator.CHUNK_HEIGHT * TerrainGenerator.CHUNK_DEPTH; // 65536
-export const CHUNK_COLUMN_AREA = TerrainGenerator.CHUNK_WIDTH * TerrainGenerator.CHUNK_DEPTH; // 256
+export {
+  CHUNK_WIDTH,
+  CHUNK_HEIGHT,
+  CHUNK_DEPTH,
+  CHUNK_VOLUME,
+  CHUNK_COLUMN_AREA,
+  SECTION_HEIGHT,
+  SECTIONS_PER_CHUNK,
+  ALL_SECTIONS_MASK
+} from './WorldConstants';
 
 export class Chunk {
   public static readonly SECTION_HEIGHT = SECTION_HEIGHT;
@@ -68,8 +80,8 @@ export class Chunk {
   ) {
     this.chunkX = chunkX;
     this.chunkZ = chunkZ;
-    this.worldX = chunkX * TerrainGenerator.CHUNK_WIDTH;
-    this.worldZ = chunkZ * TerrainGenerator.CHUNK_DEPTH;
+    this.worldX = chunkX * CHUNK_WIDTH;
+    this.worldZ = chunkZ * CHUNK_DEPTH;
     this.data = data && data.length === CHUNK_VOLUME ? data : new Uint8Array(CHUNK_VOLUME);
     this.biomes = biomes && biomes.length === CHUNK_COLUMN_AREA ? biomes : new Uint8Array(CHUNK_COLUMN_AREA);
     if (light && light.length === CHUNK_VOLUME) {
@@ -136,7 +148,7 @@ export class Chunk {
   }
 
   public getIndex(x: number, y: number, z: number): number {
-    return (y * TerrainGenerator.CHUNK_DEPTH + z) * TerrainGenerator.CHUNK_WIDTH + x;
+    return (y * CHUNK_DEPTH + z) * CHUNK_WIDTH + x;
   }
 
   public markSectionDirty(y: number) {
@@ -158,9 +170,9 @@ export class Chunk {
     return new THREE.Box3(
       new THREE.Vector3(this.worldX, minY, this.worldZ),
       new THREE.Vector3(
-        this.worldX + TerrainGenerator.CHUNK_WIDTH,
+        this.worldX + CHUNK_WIDTH,
         minY + SECTION_HEIGHT,
-        this.worldZ + TerrainGenerator.CHUNK_DEPTH
+        this.worldZ + CHUNK_DEPTH
       )
     );
   }
@@ -168,11 +180,11 @@ export class Chunk {
   public getBlock(x: number, y: number, z: number): Block {
     if (
       x < 0 ||
-      x >= TerrainGenerator.CHUNK_WIDTH ||
+      x >= CHUNK_WIDTH ||
       y < 0 ||
-      y >= TerrainGenerator.CHUNK_HEIGHT ||
+      y >= CHUNK_HEIGHT ||
       z < 0 ||
-      z >= TerrainGenerator.CHUNK_DEPTH
+      z >= CHUNK_DEPTH
     ) {
       return Block.AIR;
     }
@@ -182,11 +194,11 @@ export class Chunk {
   public setBlock(x: number, y: number, z: number, block: Block) {
     if (
       x < 0 ||
-      x >= TerrainGenerator.CHUNK_WIDTH ||
+      x >= CHUNK_WIDTH ||
       y < 0 ||
-      y >= TerrainGenerator.CHUNK_HEIGHT ||
+      y >= CHUNK_HEIGHT ||
       z < 0 ||
-      z >= TerrainGenerator.CHUNK_DEPTH
+      z >= CHUNK_DEPTH
     ) {
       return;
     }
@@ -205,9 +217,9 @@ export class Chunk {
   public getSpawnerPositions(): [number, number, number][] {
     if (!this.spawnersDirty) return this.spawnerCoords;
     this.spawnerCoords = [];
-    const W = TerrainGenerator.CHUNK_WIDTH;
-    const D = TerrainGenerator.CHUNK_DEPTH;
-    const H = TerrainGenerator.CHUNK_HEIGHT;
+    const W = CHUNK_WIDTH;
+    const D = CHUNK_DEPTH;
+    const H = CHUNK_HEIGHT;
     for (let y = 1; y < H - 1; y++) {
       const yBase = y * D * W;
       for (let z = 0; z < D; z++) {
@@ -224,9 +236,9 @@ export class Chunk {
   }
 
   public getLightByte(x: number, y: number, z: number): number {
-    if (y >= TerrainGenerator.CHUNK_HEIGHT) return 0xf0;
+    if (y >= CHUNK_HEIGHT) return 0xf0;
     if (y < 0) return 0x00;
-    if (x < 0 || x >= TerrainGenerator.CHUNK_WIDTH || z < 0 || z >= TerrainGenerator.CHUNK_DEPTH) {
+    if (x < 0 || x >= CHUNK_WIDTH || z < 0 || z >= CHUNK_DEPTH) {
       return 0xf0;
     }
     return this.light[this.getIndex(x, y, z)];
@@ -243,11 +255,11 @@ export class Chunk {
   public getRgbLightWord(x: number, y: number, z: number): number {
     if (
       y < 0 ||
-      y >= TerrainGenerator.CHUNK_HEIGHT ||
+      y >= CHUNK_HEIGHT ||
       x < 0 ||
-      x >= TerrainGenerator.CHUNK_WIDTH ||
+      x >= CHUNK_WIDTH ||
       z < 0 ||
-      z >= TerrainGenerator.CHUNK_DEPTH
+      z >= CHUNK_DEPTH
     ) {
       return 0;
     }
@@ -535,12 +547,12 @@ export class Chunk {
       const px = new Uint8Array(CHUNK_VOLUME);
       const nz = new Uint8Array(CHUNK_VOLUME);
       const pz = new Uint8Array(CHUNK_VOLUME);
-      for (let y = 0; y < TerrainGenerator.CHUNK_HEIGHT; y++) {
-        for (let z = 0; z < TerrainGenerator.CHUNK_DEPTH; z++) {
+      for (let y = 0; y < CHUNK_HEIGHT; y++) {
+        for (let z = 0; z < CHUNK_DEPTH; z++) {
           nx[this.getIndex(15, y, z)] = getter(this.worldX - 1, y, this.worldZ + z);
           px[this.getIndex(0, y, z)] = getter(this.worldX + 16, y, this.worldZ + z);
         }
-        for (let x = 0; x < TerrainGenerator.CHUNK_WIDTH; x++) {
+        for (let x = 0; x < CHUNK_WIDTH; x++) {
           nz[this.getIndex(x, y, 15)] = getter(this.worldX + x, y, this.worldZ - 1);
           pz[this.getIndex(x, y, 0)] = getter(this.worldX + x, y, this.worldZ + 16);
         }

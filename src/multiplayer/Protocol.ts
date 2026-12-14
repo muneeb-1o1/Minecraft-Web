@@ -1,15 +1,22 @@
-import { Block } from '../world/BlockTypes';
-import { CHUNK_VOLUME } from '../world/Chunk';
-import { TerrainGenerator } from '../world/TerrainGenerator';
-import { WorkerDimension, WorkerWorldType } from '../world/ChunkWorker';
-import { WeatherType } from '../gameplay/WeatherSystem';
+import type { Block } from '../world/BlockTypes';
+import { CHUNK_HEIGHT, CHUNK_VOLUME } from '../world/WorldConstants';
+import type { WorkerDimension, WorkerWorldType } from '../world/ChunkWorker';
+import type { WeatherType } from '../gameplay/WeatherSystem';
+import { normalizeRoomCode } from './RoomCode';
+
+export {
+  ROOM_CODE_LENGTH,
+  ROOM_CODE_ALPHABET,
+  generateRoomCode,
+  extractRoomCodeCandidate,
+  sanitizeRoomCodeInput,
+  hasAmbiguousRoomCodeChars,
+  normalizeRoomCode,
+  isValidRoomCode
+} from './RoomCode';
 
 export const PROTOCOL_VERSION = 1;
 export const MAX_ROOM_PLAYERS = 8;
-export const ROOM_CODE_LENGTH = 6;
-export const ROOM_CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
-
-const ROOM_CHAR_SET = new Set(ROOM_CODE_ALPHABET.split(''));
 
 export type GameMode = 'survival' | 'creative';
 export type ContainerSyncKind = 'chest' | 'furnace' | 'brewing' | 'lever';
@@ -341,62 +348,6 @@ export type VoiceNetPacket = Extract<
   { t: 'voice_offer' | 'voice_answer' | 'voice_ice' | 'voice_state' | 'voice_audio' }
 >;
 
-export function generateRoomCode(): string {
-  let code = '';
-  const bytes = new Uint8Array(ROOM_CODE_LENGTH);
-  if (typeof globalThis.crypto?.getRandomValues === 'function') {
-    globalThis.crypto.getRandomValues(bytes);
-  } else {
-    for (let i = 0; i < ROOM_CODE_LENGTH; i++) {
-      bytes[i] = Math.floor(Math.random() * 256);
-    }
-  }
-  for (let i = 0; i < ROOM_CODE_LENGTH; i++) {
-    code += ROOM_CODE_ALPHABET[bytes[i] % ROOM_CODE_ALPHABET.length];
-  }
-  return code;
-}
-
-export function extractRoomCodeCandidate(raw: string): string {
-  const trimmed = raw.trim();
-  const match = trimmed.match(/(?:[?&]|^)room=([^&#\s]+)/i);
-  if (match && match[1]) {
-    try {
-      return decodeURIComponent(match[1]);
-    } catch {
-      return match[1];
-    }
-  }
-  return trimmed;
-}
-
-export function sanitizeRoomCodeInput(raw: string | null | undefined): string {
-  if (typeof raw !== 'string') return '';
-  return extractRoomCodeCandidate(raw)
-    .toUpperCase()
-    .replace(/[^A-Z0-9]/g, '')
-    .slice(0, ROOM_CODE_LENGTH);
-}
-
-export function hasAmbiguousRoomCodeChars(raw: string | null | undefined): boolean {
-  if (typeof raw !== 'string') return false;
-  return /[01OI]/i.test(extractRoomCodeCandidate(raw));
-}
-
-export function normalizeRoomCode(raw: string | null | undefined): string | null {
-  if (typeof raw !== 'string') return null;
-  const cleaned = extractRoomCodeCandidate(raw).trim().toUpperCase().replace(/[\s-]+/g, '');
-  if (cleaned.length !== ROOM_CODE_LENGTH) return null;
-  for (let i = 0; i < cleaned.length; i++) {
-    if (!ROOM_CHAR_SET.has(cleaned[i])) return null;
-  }
-  return cleaned;
-}
-
-export function isValidRoomCode(raw: string | null | undefined): boolean {
-  return normalizeRoomCode(raw) !== null;
-}
-
 export function createPeerId(): string {
   const rand = Math.random().toString(36).slice(2, 8);
   const time = Date.now().toString(36).slice(-4);
@@ -721,7 +672,7 @@ export function parseNetPacket(raw: unknown): NetPacket | null {
         return null;
       }
       const by = Math.floor(obj.y);
-      if (by < 0 || by >= TerrainGenerator.CHUNK_HEIGHT) return null;
+      if (by < 0 || by >= CHUNK_HEIGHT) return null;
       return {
         v: 1,
         t: 'block_set',
@@ -744,7 +695,7 @@ export function parseNetPacket(raw: unknown): NetPacket | null {
         const block = clampBlockId(e?.block);
         if (!e || !isFiniteNum(e.x) || !isFiniteNum(e.y) || !isFiniteNum(e.z) || block === null) continue;
         const by = Math.floor(e.y);
-        if (by < 0 || by >= TerrainGenerator.CHUNK_HEIGHT) continue;
+        if (by < 0 || by >= CHUNK_HEIGHT) continue;
         edits.push({ x: Math.floor(e.x), y: by, z: Math.floor(e.z), block });
       }
       if (edits.length === 0) return null;

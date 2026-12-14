@@ -1,4 +1,4 @@
-import { SoundManager } from './audio/SoundManager';
+import { MenuClickAudio } from './audio/MenuClickAudio';
 import { MainMenu, WorldSaveMetadata } from './ui/MainMenu';
 import { WorldStorage } from './persistence/WorldStorage';
 import { parseLaunchParams } from './config/ShareLink';
@@ -7,7 +7,7 @@ import { installGlobalErrorOverlay } from './ui/ErrorOverlay';
 function bootShell() {
   installGlobalErrorOverlay();
   const canvas = document.getElementById('webgl-canvas') as HTMLCanvasElement;
-  const sounds = new SoundManager();
+  const sounds = new MenuClickAudio();
   const mainMenu = new MainMenu(sounds);
   let pendingLaunch: WorldSaveMetadata | null = null;
   let engineLoaded = false;
@@ -43,7 +43,7 @@ function bootShell() {
   const startEngineLoad = () => {
     void import('./GameEngine').then(({ Game }) => {
       engineLoaded = true;
-      new Game(canvas, sounds, mainMenu, pendingLaunch);
+      new Game(canvas, undefined, mainMenu, pendingLaunch);
     });
   };
 

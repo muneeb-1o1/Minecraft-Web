@@ -1,4 +1,4 @@
-import { SoundManager } from '../audio/SoundManager';
+import type { MenuClickSound } from '../audio/MenuClickAudio';
 import { MILESTONE_V1_LIVE_URL, parseLaunchParams } from '../config/ShareLink';
 import { CURRENT_SAVE_VERSION, migrateWorldState, SerializedWorldState, WorldStorage } from '../persistence/WorldStorage';
 import {
@@ -6,7 +6,7 @@ import {
   normalizeRoomCode,
   ROOM_CODE_LENGTH,
   sanitizeRoomCodeInput
-} from '../multiplayer/Protocol';
+} from '../multiplayer/RoomCode';
 
 export interface WorldSaveMetadata {
   id: string;
@@ -18,7 +18,7 @@ export interface WorldSaveMetadata {
 }
 
 export class MainMenu {
-  public sounds: SoundManager;
+  public sounds: MenuClickSound;
 
   private titleScreenEl: HTMLElement;
   private splashTextEl: HTMLElement;
@@ -69,7 +69,7 @@ export class MainMenu {
     'Build Together Anywhere!'
   ];
 
-  constructor(sounds: SoundManager) {
+  constructor(sounds: MenuClickSound) {
     this.sounds = sounds;
 
     this.titleScreenEl = document.getElementById('title-screen')!;
@@ -103,6 +103,13 @@ export class MainMenu {
   }
 
   public isBootSplashVisible: boolean = false;
+
+  public attachSoundManager(sounds: MenuClickSound): void {
+    if (this.sounds !== sounds) {
+      this.sounds?.dispose?.();
+    }
+    this.sounds = sounds;
+  }
 
   public setEditionBadge(label: string) {
     if (!this.titleEditionBadge && typeof document !== 'undefined') {
