@@ -3,6 +3,7 @@ import { Block, BLOCK_DEFS, TextureIndex } from './BlockTypes';
 import { Chunk, CHUNK_VOLUME, CHUNK_COLUMN_AREA } from './Chunk';
 import { TerrainGenerator } from './TerrainGenerator';
 import { TextureAtlas } from '../textures/TextureAtlas';
+import type { PbrAtlasInput, PbrAtlasPixelBuffers } from '../textures/PbrAtlasBuilder';
 import { FluidSimulator } from './FluidSimulator';
 import {
   NeighborMeshData,
@@ -1621,6 +1622,63 @@ export class World {
 
     if (!res || res.type !== 'meshedSections') return null;
     return { sectionsResult: res.sectionsResult, light: res.light, rgbLight: res.rgbLight };
+  }
+
+  public async requestExternalAtlasPbr(input: PbrAtlasInput): Promise<PbrAtlasPixelBuffers | null> {
+    if (this.workers.length === 0) {
+      return null;
+    }
+
+    const workerIndex = this.pickWorkerIndex();
+    const worker = this.workers[workerIndex];
+    const requestId = this.allocateRequestId();
+    this.workerInFlightCounts[workerIndex]++;
+
+    const heightBuffer = input.heightBuffer.slice();
+    const roughnessBuffer = input.roughnessBuffer.slice();
+    const metalnessBuffer = input.metalnessBuffer.slice();
+    const emissiveBuffer = input.emissiveBuffer.slice();
+    const dirtyPbrTiles = input.dirtyPbrTiles ? input.dirtyPbrTiles.slice() : undefined;
+
+    const transfers: Transferable[] = [
+      heightBuffer.buffer,
+      roughnessBuffer.buffer,
+      metalnessBuffer.buffer,
+      emissiveBuffer.buffer
+    ];
+    if (dirtyPbrTiles) {
+      transfers.push(dirtyPbrTiles.buffer);
+    }
+
+    const res = await new Promise<ChunkWorkerResponse | null>((resolve) => {
+      this.pendingExternalRequests.set(requestId, { workerIndex, resolve });
+      const req: ChunkWorkerRequest = {
+        type: 'buildPbr',
+        requestId,
+        heightBuffer,
+        roughnessBuffer,
+        metalnessBuffer,
+        emissiveBuffer,
+        dirtyPbrTiles,
+        atlasSize: input.atlasSize,
+        tileSize: input.tileSize
+      };
+      try {
+        worker.postMessage(req, transfers);
+      } catch {
+        this.pendingExternalRequests.delete(requestId);
+        this.releaseWorkerSlot(workerIndex);
+        resolve(null);
+      }
+    });
+
+    if (!res || res.type !== 'pbrBuilt') return null;
+    return {
+      normalData: res.normalData,
+      roughnessData: res.roughnessData,
+      emissiveData: res.emissiveData,
+      metalnessData: res.metalnessData
+    };
   }
 
   public adoptPrewarmedChunks(entries: PrewarmedChunkPayload[]): number {

@@ -176,6 +176,54 @@ export function getSheepFleeceMaterial(
   return assets.materials.fleece;
 }
 
+function addPart(
+  host: MobModelHost,
+  parent: THREE.Object3D,
+  geo: THREE.BufferGeometry,
+  mat: THREE.MeshLambertMaterial,
+  castShadow: boolean,
+  x = 0,
+  y = 0,
+  z = 0
+): THREE.Mesh {
+  const mesh = host.registerPartMesh(new THREE.Mesh(geo, mat), mat, castShadow);
+  if (x !== 0 || y !== 0 || z !== 0) {
+    mesh.position.set(x, y, z);
+  }
+  parent.add(mesh);
+  return mesh;
+}
+
+function addLegs(
+  host: MobModelHost,
+  geo: THREE.BufferGeometry,
+  mat: THREE.MeshLambertMaterial,
+  positions: ReadonlyArray<readonly [number, number, number]>
+): void {
+  for (const [x, y, z] of positions) {
+    host.legMeshes.push(addPart(host, host.group, geo, mat, false, x, y, z));
+  }
+}
+
+function addMirrorPair(
+  host: MobModelHost,
+  geo: THREE.BufferGeometry,
+  mat: THREE.MeshLambertMaterial,
+  target: THREE.Mesh[],
+  x: number,
+  y: number,
+  z = 0,
+  rotX = 0
+): void {
+  const left = addPart(host, host.group, geo, mat, false, -x, y, z);
+  const right = addPart(host, host.group, geo, mat, false, x, y, z);
+  if (rotX !== 0) {
+    left.rotation.x = rotX;
+    right.rotation.x = rotX;
+  }
+  target.push(left, right);
+}
+
 function buildCow(host: MobModelHost) {
   const assets = MobResourceCache.getOrCreate(MobType.COW, () => {
     const headTex = MobTextures.cowHead();
@@ -202,54 +250,19 @@ function buildCow(host: MobModelHost) {
     };
   });
 
-  host.bodyMesh = host.registerPartMesh(
-    new THREE.Mesh(assets.geometries.body, assets.materials.body),
-    assets.materials.body,
-    true
-  );
-  host.bodyMesh.position.set(0, 0.85, 0);
-  host.group.add(host.bodyMesh);
+  host.bodyMesh = addPart(host, host.group, assets.geometries.body, assets.materials.body, true, 0, 0.85, 0);
+  addPart(host, host.bodyMesh, assets.geometries.udder, assets.materials.udder, false, 0, -0.4, 0.2);
 
-  const udder = host.registerPartMesh(
-    new THREE.Mesh(assets.geometries.udder, assets.materials.udder),
-    assets.materials.udder,
-    false
-  );
-  udder.position.set(0, -0.4, 0.2);
-  host.bodyMesh.add(udder);
-
-  const head = host.registerPartMesh(
-    new THREE.Mesh(assets.geometries.head, assets.materials.head),
-    assets.materials.head,
-    true
-  );
-  head.position.set(0, 0, 0);
+  addPart(host, host.headGroup, assets.geometries.head, assets.materials.head, true);
   host.headGroup.position.set(0, 1.25, -0.65);
-  host.headGroup.add(head);
+  addPart(host, host.headGroup, assets.geometries.horns, assets.materials.horn, false);
 
-  const horns = host.registerPartMesh(
-    new THREE.Mesh(assets.geometries.horns, assets.materials.horn),
-    assets.materials.horn,
-    false
-  );
-  host.headGroup.add(horns);
-
-  const legPositions = [
+  addLegs(host, assets.geometries.leg, assets.materials.leg, [
     [-0.28, 0.32, -0.38],
     [0.28, 0.32, -0.38],
     [-0.28, 0.32, 0.38],
     [0.28, 0.32, 0.38],
-  ];
-  for (const pos of legPositions) {
-    const leg = host.registerPartMesh(
-      new THREE.Mesh(assets.geometries.leg, assets.materials.leg),
-      assets.materials.leg,
-      false
-    );
-    leg.position.set(pos[0], pos[1], pos[2]);
-    host.group.add(leg);
-    host.legMeshes.push(leg);
-  }
+  ]);
 }
 
 function buildPig(host: MobModelHost) {
@@ -273,46 +286,18 @@ function buildPig(host: MobModelHost) {
     };
   });
 
-  host.bodyMesh = host.registerPartMesh(
-    new THREE.Mesh(assets.geometries.body, assets.materials.body),
-    assets.materials.body,
-    true
-  );
-  host.bodyMesh.position.set(0, 0.65, 0);
-  host.group.add(host.bodyMesh);
+  host.bodyMesh = addPart(host, host.group, assets.geometries.body, assets.materials.body, true, 0, 0.65, 0);
 
-  const head = host.registerPartMesh(
-    new THREE.Mesh(assets.geometries.head, assets.materials.head),
-    assets.materials.head,
-    true
-  );
+  addPart(host, host.headGroup, assets.geometries.head, assets.materials.head, true);
   host.headGroup.position.set(0, 0.85, -0.6);
-  host.headGroup.add(head);
+  addPart(host, host.headGroup, assets.geometries.snout, assets.materials.snout, false, 0, -0.1, -0.3);
 
-  const snout = host.registerPartMesh(
-    new THREE.Mesh(assets.geometries.snout, assets.materials.snout),
-    assets.materials.snout,
-    false
-  );
-  snout.position.set(0, -0.1, -0.3);
-  host.headGroup.add(snout);
-
-  const legPositions = [
+  addLegs(host, assets.geometries.leg, assets.materials.leg, [
     [-0.25, 0.22, -0.35],
     [0.25, 0.22, -0.35],
     [-0.25, 0.22, 0.35],
     [0.25, 0.22, 0.35],
-  ];
-  for (const pos of legPositions) {
-    const leg = host.registerPartMesh(
-      new THREE.Mesh(assets.geometries.leg, assets.materials.leg),
-      assets.materials.leg,
-      false
-    );
-    leg.position.set(pos[0], pos[1], pos[2]);
-    host.group.add(leg);
-    host.legMeshes.push(leg);
-  }
+  ]);
 }
 
 function buildSheep(host: MobModelHost) {
@@ -340,38 +325,17 @@ function buildSheep(host: MobModelHost) {
   });
 
   const woolMat = getSheepFleeceMaterial(host, assets);
-  host.bodyMesh = host.registerPartMesh(
-    new THREE.Mesh(assets.geometries.body, woolMat),
-    woolMat,
-    true
-  );
-  host.bodyMesh.position.set(0, 0.85, 0);
-  host.group.add(host.bodyMesh);
+  host.bodyMesh = addPart(host, host.group, assets.geometries.body, woolMat, true, 0, 0.85, 0);
 
-  const head = host.registerPartMesh(
-    new THREE.Mesh(assets.geometries.head, assets.materials.head),
-    assets.materials.head,
-    true
-  );
+  addPart(host, host.headGroup, assets.geometries.head, assets.materials.head, true);
   host.headGroup.position.set(0, 1.25, -0.65);
-  host.headGroup.add(head);
 
-  const legPositions = [
+  addLegs(host, assets.geometries.leg, assets.materials.leg, [
     [-0.28, 0.32, -0.38],
     [0.28, 0.32, -0.38],
     [-0.28, 0.32, 0.38],
     [0.28, 0.32, 0.38],
-  ];
-  for (const pos of legPositions) {
-    const leg = host.registerPartMesh(
-      new THREE.Mesh(assets.geometries.leg, assets.materials.leg),
-      assets.materials.leg,
-      false
-    );
-    leg.position.set(pos[0], pos[1], pos[2]);
-    host.group.add(leg);
-    host.legMeshes.push(leg);
-  }
+  ]);
 }
 
 function buildChicken(host: MobModelHost) {
@@ -398,58 +362,14 @@ function buildChicken(host: MobModelHost) {
     };
   });
 
-  host.bodyMesh = host.registerPartMesh(
-    new THREE.Mesh(assets.geometries.body, assets.materials.body),
-    assets.materials.body,
-    true
-  );
-  host.bodyMesh.position.set(0, 0.4, 0);
-  host.group.add(host.bodyMesh);
+  host.bodyMesh = addPart(host, host.group, assets.geometries.body, assets.materials.body, true, 0, 0.4, 0);
+  addMirrorPair(host, assets.geometries.wing, assets.materials.body, host.armMeshes, 0.23, 0.4);
 
-  const wingL = host.registerPartMesh(
-    new THREE.Mesh(assets.geometries.wing, assets.materials.body),
-    assets.materials.body,
-    false
-  );
-  wingL.position.set(-0.23, 0.4, 0);
-  const wingR = host.registerPartMesh(
-    new THREE.Mesh(assets.geometries.wing, assets.materials.body),
-    assets.materials.body,
-    false
-  );
-  wingR.position.set(0.23, 0.4, 0);
-  host.group.add(wingL, wingR);
-  host.armMeshes.push(wingL, wingR);
-
-  const head = host.registerPartMesh(
-    new THREE.Mesh(assets.geometries.head, assets.materials.head),
-    assets.materials.head,
-    true
-  );
+  addPart(host, host.headGroup, assets.geometries.head, assets.materials.head, true);
   host.headGroup.position.set(0, 0.65, -0.22);
-  host.headGroup.add(head);
+  addPart(host, host.headGroup, assets.geometries.headFeatures, assets.materials.headFeatures, false);
 
-  const headFeatures = host.registerPartMesh(
-    new THREE.Mesh(assets.geometries.headFeatures, assets.materials.headFeatures),
-    assets.materials.headFeatures,
-    false
-  );
-  host.headGroup.add(headFeatures);
-
-  const legL = host.registerPartMesh(
-    new THREE.Mesh(assets.geometries.leg, assets.materials.leg),
-    assets.materials.leg,
-    false
-  );
-  legL.position.set(-0.1, 0.14, 0);
-  const legR = host.registerPartMesh(
-    new THREE.Mesh(assets.geometries.leg, assets.materials.leg),
-    assets.materials.leg,
-    false
-  );
-  legR.position.set(0.1, 0.14, 0);
-  host.group.add(legL, legR);
-  host.legMeshes.push(legL, legR);
+  addMirrorPair(host, assets.geometries.leg, assets.materials.leg, host.legMeshes, 0.1, 0.14);
 }
 
 function buildVillager(host: MobModelHost) {
@@ -476,60 +396,15 @@ function buildVillager(host: MobModelHost) {
     };
   });
 
-  host.bodyMesh = host.registerPartMesh(
-    new THREE.Mesh(assets.geometries.body, assets.materials.robe),
-    assets.materials.robe,
-    true
-  );
-  host.bodyMesh.position.set(0, 1.05, 0);
-  host.group.add(host.bodyMesh);
+  host.bodyMesh = addPart(host, host.group, assets.geometries.body, assets.materials.robe, true, 0, 1.05, 0);
+  addPart(host, host.group, assets.geometries.arms, assets.materials.robe, false, 0, 1.0, -0.16);
+  addPart(host, host.group, assets.geometries.hand, assets.materials.skin, false, 0, 0.95, -0.28);
 
-  const armsMesh = host.registerPartMesh(
-    new THREE.Mesh(assets.geometries.arms, assets.materials.robe),
-    assets.materials.robe,
-    false
-  );
-  armsMesh.position.set(0, 1.0, -0.16);
-  host.group.add(armsMesh);
-
-  const handMesh = host.registerPartMesh(
-    new THREE.Mesh(assets.geometries.hand, assets.materials.skin),
-    assets.materials.skin,
-    false
-  );
-  handMesh.position.set(0, 0.95, -0.28);
-  host.group.add(handMesh);
-
-  const head = host.registerPartMesh(
-    new THREE.Mesh(assets.geometries.head, assets.materials.head),
-    assets.materials.head,
-    true
-  );
+  addPart(host, host.headGroup, assets.geometries.head, assets.materials.head, true);
   host.headGroup.position.set(0, 1.7, 0);
-  host.headGroup.add(head);
+  addPart(host, host.headGroup, assets.geometries.nose, assets.materials.nose, false, 0, -0.1, -0.28);
 
-  const nose = host.registerPartMesh(
-    new THREE.Mesh(assets.geometries.nose, assets.materials.nose),
-    assets.materials.nose,
-    false
-  );
-  nose.position.set(0, -0.1, -0.28);
-  host.headGroup.add(nose);
-
-  const legL = host.registerPartMesh(
-    new THREE.Mesh(assets.geometries.leg, assets.materials.leg),
-    assets.materials.leg,
-    false
-  );
-  legL.position.set(-0.14, 0.32, 0);
-  const legR = host.registerPartMesh(
-    new THREE.Mesh(assets.geometries.leg, assets.materials.leg),
-    assets.materials.leg,
-    false
-  );
-  legR.position.set(0.14, 0.32, 0);
-  host.group.add(legL, legR);
-  host.legMeshes.push(legL, legR);
+  addMirrorPair(host, assets.geometries.leg, assets.materials.leg, host.legMeshes, 0.14, 0.32);
 }
 
 function buildZombie(host: MobModelHost) {
@@ -554,53 +429,12 @@ function buildZombie(host: MobModelHost) {
     };
   });
 
-  host.bodyMesh = host.registerPartMesh(
-    new THREE.Mesh(assets.geometries.body, assets.materials.shirt),
-    assets.materials.shirt,
-    true
-  );
-  host.bodyMesh.position.set(0, 1.05, 0);
-  host.group.add(host.bodyMesh);
-
-  const head = host.registerPartMesh(
-    new THREE.Mesh(assets.geometries.head, assets.materials.head),
-    assets.materials.head,
-    true
-  );
+  host.bodyMesh = addPart(host, host.group, assets.geometries.body, assets.materials.shirt, true, 0, 1.05, 0);
+  addPart(host, host.headGroup, assets.geometries.head, assets.materials.head, true);
   host.headGroup.position.set(0, 1.68, 0);
-  host.headGroup.add(head);
 
-  const armL = host.registerPartMesh(
-    new THREE.Mesh(assets.geometries.arm, assets.materials.skin),
-    assets.materials.skin,
-    false
-  );
-  armL.position.set(-0.36, 1.25, -0.3);
-  armL.rotation.x = -Math.PI / 2;
-  const armR = host.registerPartMesh(
-    new THREE.Mesh(assets.geometries.arm, assets.materials.skin),
-    assets.materials.skin,
-    false
-  );
-  armR.position.set(0.36, 1.25, -0.3);
-  armR.rotation.x = -Math.PI / 2;
-  host.group.add(armL, armR);
-  host.armMeshes.push(armL, armR);
-
-  const legL = host.registerPartMesh(
-    new THREE.Mesh(assets.geometries.leg, assets.materials.pants),
-    assets.materials.pants,
-    false
-  );
-  legL.position.set(-0.14, 0.34, 0);
-  const legR = host.registerPartMesh(
-    new THREE.Mesh(assets.geometries.leg, assets.materials.pants),
-    assets.materials.pants,
-    false
-  );
-  legR.position.set(0.14, 0.34, 0);
-  host.group.add(legL, legR);
-  host.legMeshes.push(legL, legR);
+  addMirrorPair(host, assets.geometries.arm, assets.materials.skin, host.armMeshes, 0.36, 1.25, -0.3, -Math.PI / 2);
+  addMirrorPair(host, assets.geometries.leg, assets.materials.pants, host.legMeshes, 0.14, 0.34);
 }
 
 function buildCreeper(host: MobModelHost) {
@@ -622,38 +456,16 @@ function buildCreeper(host: MobModelHost) {
     };
   });
 
-  host.bodyMesh = host.registerPartMesh(
-    new THREE.Mesh(assets.geometries.body, assets.materials.body),
-    assets.materials.body,
-    true
-  );
-  host.bodyMesh.position.set(0, 0.8, 0);
-  host.group.add(host.bodyMesh);
-
-  const head = host.registerPartMesh(
-    new THREE.Mesh(assets.geometries.head, assets.materials.head),
-    assets.materials.head,
-    true
-  );
+  host.bodyMesh = addPart(host, host.group, assets.geometries.body, assets.materials.body, true, 0, 0.8, 0);
+  addPart(host, host.headGroup, assets.geometries.head, assets.materials.head, true);
   host.headGroup.position.set(0, 1.44, 0);
-  host.headGroup.add(head);
 
-  const legPositions = [
+  addLegs(host, assets.geometries.leg, assets.materials.leg, [
     [-0.18, 0.2, -0.16],
     [0.18, 0.2, -0.16],
     [-0.18, 0.2, 0.16],
     [0.18, 0.2, 0.16],
-  ];
-  for (const pos of legPositions) {
-    const leg = host.registerPartMesh(
-      new THREE.Mesh(assets.geometries.leg, assets.materials.leg),
-      assets.materials.leg,
-      false
-    );
-    leg.position.set(pos[0], pos[1], pos[2]);
-    host.group.add(leg);
-    host.legMeshes.push(leg);
-  }
+  ]);
 }
 
 function buildZombiePigman(host: MobModelHost) {
@@ -683,48 +495,18 @@ function buildZombiePigman(host: MobModelHost) {
     };
   });
 
-  host.bodyMesh = host.registerPartMesh(
-    new THREE.Mesh(assets.geometries.body, assets.materials.body),
-    assets.materials.body,
-    true
-  );
-  host.bodyMesh.position.set(0, 1.04, 0);
-  host.group.add(host.bodyMesh);
-
-  const head = host.registerPartMesh(
-    new THREE.Mesh(assets.geometries.head, assets.materials.head),
-    assets.materials.head,
-    true
-  );
+  host.bodyMesh = addPart(host, host.group, assets.geometries.body, assets.materials.body, true, 0, 1.04, 0);
+  addPart(host, host.headGroup, assets.geometries.head, assets.materials.head, true);
   host.headGroup.position.set(0, 1.68, 0);
-  host.headGroup.add(head);
 
-  const armL = host.registerPartMesh(
-    new THREE.Mesh(assets.geometries.arm, assets.materials.limb),
-    assets.materials.limb,
-    false
-  );
-  armL.position.set(-0.36, 1.05, 0);
-  host.group.add(armL);
-  host.armMeshes.push(armL);
+  host.armMeshes.push(addPart(host, host.group, assets.geometries.arm, assets.materials.limb, false, -0.36, 1.05, 0));
 
   const armRGroup = new THREE.Group();
   armRGroup.position.set(0.36, 1.35, 0);
-  const armR = host.registerPartMesh(
-    new THREE.Mesh(assets.geometries.arm, assets.materials.limb),
-    assets.materials.limb,
-    false
-  );
-  armR.position.set(0, -0.3, 0);
-  armRGroup.add(armR);
+  const armR = addPart(host, armRGroup, assets.geometries.arm, assets.materials.limb, false, 0, -0.3, 0);
 
   const sword = new THREE.Group();
-  const swordMesh = host.registerPartMesh(
-    new THREE.Mesh(assets.geometries.sword, assets.materials.sword),
-    assets.materials.sword,
-    false
-  );
-  sword.add(swordMesh);
+  addPart(host, sword, assets.geometries.sword, assets.materials.sword, false);
   sword.position.set(0, -0.55, 0);
   armRGroup.add(sword);
   host.swordMesh = sword;
@@ -732,20 +514,7 @@ function buildZombiePigman(host: MobModelHost) {
   host.group.add(armRGroup);
   host.armMeshes.push(armR);
 
-  const legL = host.registerPartMesh(
-    new THREE.Mesh(assets.geometries.leg, assets.materials.limb),
-    assets.materials.limb,
-    false
-  );
-  legL.position.set(-0.14, 0.34, 0);
-  const legR = host.registerPartMesh(
-    new THREE.Mesh(assets.geometries.leg, assets.materials.limb),
-    assets.materials.limb,
-    false
-  );
-  legR.position.set(0.14, 0.34, 0);
-  host.group.add(legL, legR);
-  host.legMeshes.push(legL, legR);
+  addMirrorPair(host, assets.geometries.leg, assets.materials.limb, host.legMeshes, 0.14, 0.34);
 }
 
 function buildGhast(host: MobModelHost) {
@@ -930,67 +699,15 @@ function buildIronGolem(host: MobModelHost) {
     };
   });
 
-  host.bodyMesh = host.registerPartMesh(
-    new THREE.Mesh(assets.geometries.body, assets.materials.body),
-    assets.materials.body,
-    true
-  );
-  host.bodyMesh.position.set(0, 1.7, 0);
-  host.group.add(host.bodyMesh);
+  host.bodyMesh = addPart(host, host.group, assets.geometries.body, assets.materials.body, true, 0, 1.7, 0);
+  addPart(host, host.group, assets.geometries.waist, assets.materials.stone, true, 0, 1.08, 0);
 
-  const waist = host.registerPartMesh(
-    new THREE.Mesh(assets.geometries.waist, assets.materials.stone),
-    assets.materials.stone,
-    true
-  );
-  waist.position.set(0, 1.08, 0);
-  host.group.add(waist);
-
-  const head = host.registerPartMesh(
-    new THREE.Mesh(assets.geometries.head, assets.materials.head),
-    assets.materials.head,
-    true
-  );
+  addPart(host, host.headGroup, assets.geometries.head, assets.materials.head, true);
   host.headGroup.position.set(0, 2.38, 0);
-  host.headGroup.add(head);
+  addPart(host, host.headGroup, assets.geometries.nose, assets.materials.nose, false, 0, -0.12, -0.3);
 
-  const nose = host.registerPartMesh(
-    new THREE.Mesh(assets.geometries.nose, assets.materials.nose),
-    assets.materials.nose,
-    false
-  );
-  nose.position.set(0, -0.12, -0.3);
-  host.headGroup.add(nose);
-
-  const armL = host.registerPartMesh(
-    new THREE.Mesh(assets.geometries.arm, assets.materials.arm),
-    assets.materials.arm,
-    false
-  );
-  armL.position.set(-0.64, 1.48, 0);
-  const armR = host.registerPartMesh(
-    new THREE.Mesh(assets.geometries.arm, assets.materials.arm),
-    assets.materials.arm,
-    false
-  );
-  armR.position.set(0.64, 1.48, 0);
-  host.group.add(armL, armR);
-  host.armMeshes.push(armL, armR);
-
-  const legL = host.registerPartMesh(
-    new THREE.Mesh(assets.geometries.leg, assets.materials.leg),
-    assets.materials.leg,
-    false
-  );
-  legL.position.set(-0.22, 0.42, 0);
-  const legR = host.registerPartMesh(
-    new THREE.Mesh(assets.geometries.leg, assets.materials.leg),
-    assets.materials.leg,
-    false
-  );
-  legR.position.set(0.22, 0.42, 0);
-  host.group.add(legL, legR);
-  host.legMeshes.push(legL, legR);
+  addMirrorPair(host, assets.geometries.arm, assets.materials.arm, host.armMeshes, 0.64, 1.48);
+  addMirrorPair(host, assets.geometries.leg, assets.materials.leg, host.legMeshes, 0.22, 0.42);
 }
 
 function buildSkeleton(host: MobModelHost) {
@@ -1030,35 +747,21 @@ function buildSkeleton(host: MobModelHost) {
     };
   });
 
-  const body = host.registerPartMesh(new THREE.Mesh(assets.geometries.body, assets.materials.body), assets.materials.body, true);
-  body.position.set(0, 1.08, 0);
-  host.group.add(body);
-
-  const head = host.registerPartMesh(new THREE.Mesh(assets.geometries.head, assets.materials.skull), assets.materials.skull, true);
+  addPart(host, host.group, assets.geometries.body, assets.materials.body, true, 0, 1.08, 0);
+  addPart(host, host.headGroup, assets.geometries.head, assets.materials.skull, true);
   host.headGroup.position.set(0, 1.66, 0);
-  host.headGroup.add(head);
 
-  const armL = host.registerPartMesh(new THREE.Mesh(assets.geometries.arm, assets.materials.body), assets.materials.body, false);
-  armL.position.set(-0.34, 1.12, -0.18);
+  const armL = addPart(host, host.group, assets.geometries.arm, assets.materials.body, false, -0.34, 1.12, -0.18);
   armL.rotation.x = -Math.PI * 0.42;
-  const armR = host.registerPartMesh(new THREE.Mesh(assets.geometries.arm, assets.materials.body), assets.materials.body, false);
-  armR.position.set(0.34, 1.12, -0.2);
+  const armR = addPart(host, host.group, assets.geometries.arm, assets.materials.body, false, 0.34, 1.12, -0.2);
   armR.rotation.x = -Math.PI * 0.46;
 
   const bowGroup = new THREE.Group();
-  const bowMesh = host.registerPartMesh(new THREE.Mesh(assets.geometries.bow, assets.materials.bow), assets.materials.bow, false);
-  bowGroup.add(bowMesh);
+  addPart(host, bowGroup, assets.geometries.bow, assets.materials.bow, false);
   armR.add(bowGroup);
-
-  host.group.add(armL, armR);
   host.armMeshes.push(armL, armR);
 
-  const legL = host.registerPartMesh(new THREE.Mesh(assets.geometries.leg, assets.materials.body), assets.materials.body, false);
-  legL.position.set(-0.14, 0.36, 0);
-  const legR = host.registerPartMesh(new THREE.Mesh(assets.geometries.leg, assets.materials.body), assets.materials.body, false);
-  legR.position.set(0.14, 0.36, 0);
-  host.group.add(legL, legR);
-  host.legMeshes.push(legL, legR);
+  addMirrorPair(host, assets.geometries.leg, assets.materials.body, host.legMeshes, 0.14, 0.36);
 }
 
 function buildSpider(host: MobModelHost) {
@@ -1141,28 +844,13 @@ function buildEnderman(host: MobModelHost) {
     };
   });
 
-  const body = host.registerPartMesh(new THREE.Mesh(assets.geometries.body, assets.materials.body), assets.materials.body, true);
-  body.position.set(0, 1.82, 0);
-  host.group.add(body);
-
-  const head = host.registerPartMesh(new THREE.Mesh(assets.geometries.head, assets.materials.body), assets.materials.body, true);
+  addPart(host, host.group, assets.geometries.body, assets.materials.body, true, 0, 1.82, 0);
+  addPart(host, host.headGroup, assets.geometries.head, assets.materials.body, true);
   host.headGroup.position.set(0, 2.42, 0);
-  const eyes = host.registerPartMesh(new THREE.Mesh(assets.geometries.eyes, assets.materials.eye), assets.materials.eye, false);
-  host.headGroup.add(head, eyes);
+  addPart(host, host.headGroup, assets.geometries.eyes, assets.materials.eye, false);
 
-  const armL = host.registerPartMesh(new THREE.Mesh(assets.geometries.limb, assets.materials.body), assets.materials.body, false);
-  armL.position.set(-0.34, 1.46, 0);
-  const armR = host.registerPartMesh(new THREE.Mesh(assets.geometries.limb, assets.materials.body), assets.materials.body, false);
-  armR.position.set(0.34, 1.46, 0);
-  host.group.add(armL, armR);
-  host.armMeshes.push(armL, armR);
-
-  const legL = host.registerPartMesh(new THREE.Mesh(assets.geometries.limb, assets.materials.body), assets.materials.body, false);
-  legL.position.set(-0.13, 0.74, 0);
-  const legR = host.registerPartMesh(new THREE.Mesh(assets.geometries.limb, assets.materials.body), assets.materials.body, false);
-  legR.position.set(0.13, 0.74, 0);
-  host.group.add(legL, legR);
-  host.legMeshes.push(legL, legR);
+  addMirrorPair(host, assets.geometries.limb, assets.materials.body, host.armMeshes, 0.34, 1.46);
+  addMirrorPair(host, assets.geometries.limb, assets.materials.body, host.legMeshes, 0.13, 0.74);
 }
 
 function buildEnderDragon(host: MobModelHost) {
@@ -1275,40 +963,27 @@ function buildWolf(host: MobModelHost) {
     };
   });
 
-  host.bodyMesh = host.registerPartMesh(new THREE.Mesh(assets.geometries.body, assets.materials.body), assets.materials.body, true);
-  host.bodyMesh.position.set(0, 0.56, 0.06);
-  host.group.add(host.bodyMesh);
+  host.bodyMesh = addPart(host, host.group, assets.geometries.body, assets.materials.body, true, 0, 0.56, 0.06);
+  addPart(host, host.bodyMesh, assets.geometries.ruff, assets.materials.fur, true, 0, 0.02, -0.24);
 
-  const ruff = host.registerPartMesh(new THREE.Mesh(assets.geometries.ruff, assets.materials.fur), assets.materials.fur, true);
-  ruff.position.set(0, 0.02, -0.24);
-  host.bodyMesh.add(ruff);
-
-  const collar = host.registerPartMesh(new THREE.Mesh(assets.geometries.collar, assets.materials.collar), assets.materials.collar, false);
-  collar.position.set(0, 0.03, -0.34);
+  const collar = addPart(host, host.bodyMesh, assets.geometries.collar, assets.materials.collar, false, 0, 0.03, -0.34);
   collar.visible = host.isTamed;
   host.wolfCollarMesh = collar;
-  host.bodyMesh.add(collar);
 
-  const head = host.registerPartMesh(new THREE.Mesh(assets.geometries.head, assets.materials.head), assets.materials.head, true);
+  addPart(host, host.headGroup, assets.geometries.head, assets.materials.head, true);
   host.headGroup.position.set(0, 0.64, -0.44);
-  host.headGroup.add(head);
+  addPart(host, host.headGroup, assets.geometries.headDetails, assets.materials.headDetails, false);
 
-  const headDetails = host.registerPartMesh(new THREE.Mesh(assets.geometries.headDetails, assets.materials.headDetails), assets.materials.headDetails, false);
-  host.headGroup.add(headDetails);
-
-  const tail = host.registerPartMesh(new THREE.Mesh(assets.geometries.tail, assets.materials.fur), assets.materials.fur, false);
-  tail.position.set(0, 0.08, 0.48);
+  const tail = addPart(host, host.bodyMesh, assets.geometries.tail, assets.materials.fur, false, 0, 0.08, 0.48);
   tail.rotation.x = 0.28;
-  host.bodyMesh.add(tail);
   host.tailMeshes.push(tail);
 
-  const legPositions = [[-0.15, 0.23, -0.22], [0.15, 0.23, -0.22], [-0.15, 0.23, 0.24], [0.15, 0.23, 0.24]];
-  for (const pos of legPositions) {
-    const leg = host.registerPartMesh(new THREE.Mesh(assets.geometries.leg, assets.materials.fur), assets.materials.fur, false);
-    leg.position.set(pos[0], pos[1], pos[2]);
-    host.group.add(leg);
-    host.legMeshes.push(leg);
-  }
+  addLegs(host, assets.geometries.leg, assets.materials.fur, [
+    [-0.15, 0.23, -0.22],
+    [0.15, 0.23, -0.22],
+    [-0.15, 0.23, 0.24],
+    [0.15, 0.23, 0.24],
+  ]);
 }
 
 function buildRabbit(host: MobModelHost) {
@@ -1348,34 +1023,27 @@ function buildRabbit(host: MobModelHost) {
   const coatMat = isSnow ? assets.materials.snowFur : assets.materials.body;
   const limbMat = isSnow ? assets.materials.snowFur : assets.materials.fur;
 
-  host.bodyMesh = host.registerPartMesh(new THREE.Mesh(assets.geometries.body, coatMat), coatMat, true);
-  host.bodyMesh.position.set(0, 0.24, 0);
-  host.group.add(host.bodyMesh);
+  host.bodyMesh = addPart(host, host.group, assets.geometries.body, coatMat, true, 0, 0.24, 0);
 
-  const head = host.registerPartMesh(
-    new THREE.Mesh(assets.geometries.head, isSnow ? assets.materials.snowFur : assets.materials.head),
-    isSnow ? assets.materials.snowFur : assets.materials.head,
-    true
-  );
+  const headMat = isSnow ? assets.materials.snowFur : assets.materials.head;
+  addPart(host, host.headGroup, assets.geometries.head, headMat, true);
   host.headGroup.position.set(0, 0.39, -0.23);
-  const headDetails = host.registerPartMesh(
-    new THREE.Mesh(isSnow ? assets.geometries.headDetailsSnow : assets.geometries.headDetailsBrown, assets.materials.headDetails),
+  addPart(
+    host,
+    host.headGroup,
+    isSnow ? assets.geometries.headDetailsSnow : assets.geometries.headDetailsBrown,
     assets.materials.headDetails,
     false
   );
-  host.headGroup.add(head, headDetails);
 
-  const tail = host.registerPartMesh(new THREE.Mesh(assets.geometries.tail, assets.materials.tail), assets.materials.tail, false);
-  tail.position.set(0, 0.04, 0.24);
-  host.bodyMesh.add(tail);
+  addPart(host, host.bodyMesh, assets.geometries.tail, assets.materials.tail, false, 0, 0.04, 0.24);
 
-  const legPositions = [[-0.10, 0.09, -0.13], [0.10, 0.09, -0.13], [-0.11, 0.09, 0.14], [0.11, 0.09, 0.14]];
-  for (const pos of legPositions) {
-    const leg = host.registerPartMesh(new THREE.Mesh(assets.geometries.leg, limbMat), limbMat, false);
-    leg.position.set(pos[0], pos[1], pos[2]);
-    host.group.add(leg);
-    host.legMeshes.push(leg);
-  }
+  addLegs(host, assets.geometries.leg, limbMat, [
+    [-0.10, 0.09, -0.13],
+    [0.10, 0.09, -0.13],
+    [-0.11, 0.09, 0.14],
+    [0.11, 0.09, 0.14],
+  ]);
 }
 
 function buildBee(host: MobModelHost) {
@@ -1410,24 +1078,14 @@ function buildBee(host: MobModelHost) {
     };
   });
 
-  host.bodyMesh = host.registerPartMesh(new THREE.Mesh(assets.geometries.body, assets.materials.body), assets.materials.body, true);
-  host.bodyMesh.position.set(0, 0.34, 0);
-  host.group.add(host.bodyMesh);
+  host.bodyMesh = addPart(host, host.group, assets.geometries.body, assets.materials.body, true, 0, 0.34, 0);
 
-  const face = host.registerPartMesh(new THREE.Mesh(assets.geometries.face, assets.materials.head), assets.materials.head, false);
+  addPart(host, host.headGroup, assets.geometries.face, assets.materials.head, false);
   host.headGroup.position.set(0, 0.34, -0.29);
-  const antennae = host.registerPartMesh(new THREE.Mesh(assets.geometries.antennae, assets.materials.antenna), assets.materials.antenna, false);
-  host.headGroup.add(face, antennae);
+  addPart(host, host.headGroup, assets.geometries.antennae, assets.materials.antenna, false);
 
-  const wingL = host.registerPartMesh(new THREE.Mesh(assets.geometries.wing, assets.materials.wing), assets.materials.wing, false);
-  wingL.position.set(-0.26, 0.52, -0.02);
-  const wingR = host.registerPartMesh(new THREE.Mesh(assets.geometries.wing, assets.materials.wing), assets.materials.wing, false);
-  wingR.position.set(0.26, 0.52, -0.02);
-  host.group.add(wingL, wingR);
-  host.wingMeshes.push(wingL, wingR);
-
-  const legs = host.registerPartMesh(new THREE.Mesh(assets.geometries.legs, assets.materials.antenna), assets.materials.antenna, false);
-  host.group.add(legs);
+  addMirrorPair(host, assets.geometries.wing, assets.materials.wing, host.wingMeshes, 0.26, 0.52, -0.02);
+  addPart(host, host.group, assets.geometries.legs, assets.materials.antenna, false);
 }
 
 function buildSquid(host: MobModelHost) {

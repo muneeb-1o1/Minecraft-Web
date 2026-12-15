@@ -23,11 +23,16 @@ const MIME_TYPES = {
   '.txt': 'text/plain; charset=utf-8',
 };
 
+const VALID_PRESETS = new Set(['potato', 'low', 'medium', 'high', 'ultra', 'cinematic']);
+
 export function parseSmokeArgs(argv = process.argv.slice(2)) {
   let soak = false;
   let soakMs = 15000;
+  let preset = null;
+  let e2e = false;
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
+    if (typeof arg !== 'string') continue;
     if (arg === '--soak') {
       soak = true;
     } else if (arg.startsWith('--soak-ms=')) {
@@ -35,9 +40,24 @@ export function parseSmokeArgs(argv = process.argv.slice(2)) {
       if (Number.isFinite(parsed) && parsed > 0) {
         soakMs = Math.max(3000, Math.min(120000, Math.round(parsed)));
       }
+    } else if (arg.startsWith('--preset=')) {
+      const candidate = arg.slice('--preset='.length).trim().toLowerCase();
+      if (VALID_PRESETS.has(candidate)) {
+        preset = candidate;
+      }
+    } else if (arg === '--e2e') {
+      e2e = true;
     }
   }
-  return { soak, soakMs };
+  if (preset === null && !e2e) {
+    const result = { soak, soakMs };
+    Object.defineProperties(result, {
+      preset: { value: null, enumerable: false, configurable: true, writable: true },
+      e2e: { value: false, enumerable: false, configurable: true, writable: true },
+    });
+    return result;
+  }
+  return { soak, soakMs, preset, e2e };
 }
 
 export function evaluateSoakMetrics(input) {
@@ -110,6 +130,8 @@ function findChromeBinary() {
     '/usr/bin/google-chrome',
     '/usr/bin/chromium',
     '/usr/bin/chromium-browser',
+    'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
+    'C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe',
   ].filter(Boolean);
 
   for (const candidate of candidates) {
@@ -332,8 +354,270 @@ async function waitUntil(fn, timeoutMs, intervalMs = 100) {
   return null;
 }
 
+async function readTextureAtlasTimings(cdp, waitForPbrMs = 0) {
+  if (waitForPbrMs > 0) {
+    await waitUntil(async () => {
+      return cdp.evaluate(`(() => {
+        if (typeof performance === 'undefined' || typeof performance.getEntriesByName !== 'function') {
+          return true;
+        }
+        return performance.getEntriesByName('mc:texture-atlas:pbr', 'measure').length > 0;
+      })()`);
+    }, waitForPbrMs, 75);
+  }
+
+  return cdp.evaluate(`(() => {
+    const readMeasure = (name) => {
+      if (typeof performance === 'undefined' || typeof performance.getEntriesByName !== 'function') {
+        return null;
+      }
+      const entries = performance.getEntriesByName(name, 'measure');
+      if (!entries || entries.length === 0) return null;
+      const latest = entries[entries.length - 1];
+      const d = Number(latest?.duration);
+      return Number.isFinite(d) ? Math.round(d * 10) / 10 : null;
+    };
+    return {
+      textureAtlasMs: readMeasure('mc:texture-atlas'),
+      textureAtlasAlbedoMs: readMeasure('mc:texture-atlas:albedo'),
+      textureAtlasPbrMs: readMeasure('mc:texture-atlas:pbr'),
+    };
+  })()`);
+}
+
+async function runE2eRoundTrip(cdp, errors) {
+  const roundTripStart = Date.now();
+  const errorStartIndex = errors.length;
+  const fail = (error, partial = {}) => ({
+    ok: false,
+    pauseOpened: false,
+    returnedToTitle: false,
+    savedWorldCount: 0,
+    selectedWorldPlayEnabled: false,
+    reenteredWorld: false,
+    reenterFrames: 0,
+    roundTripMs: Date.now() - roundTripStart,
+    ...partial,
+    error,
+  });
+
+  // 1. Open pause menu via Escape
+  await cdp.send('Input.dispatchKeyEvent', {
+    type: 'keyDown',
+    key: 'Escape',
+    code: 'Escape',
+    windowsVirtualKeyCode: 27,
+    nativeVirtualKeyCode: 27,
+  });
+  await cdp.send('Input.dispatchKeyEvent', {
+    type: 'keyUp',
+    key: 'Escape',
+    code: 'Escape',
+    windowsVirtualKeyCode: 27,
+    nativeVirtualKeyCode: 27,
+  });
+
+  const pauseOpened = Boolean(
+    await waitUntil(async () => {
+      return cdp.evaluate(`(() => {
+        const pause = document.getElementById('pause-menu');
+        const saveQuit = document.getElementById('save-quit-btn');
+        const g = window.game;
+        return Boolean(
+          pause &&
+          !pause.classList.contains('hidden') &&
+          saveQuit &&
+          !saveQuit.disabled &&
+          g?.pauseMenu?.isPaused === true
+        );
+      })()`);
+    }, 5000, 75)
+  );
+  if (!pauseOpened) {
+    return fail('Pause menu did not open cleanly after pressing Escape.');
+  }
+
+  // 2. Save & Quit back to title screen
+  const clickedSaveQuit = await cdp.evaluate(`(() => {
+    const btn = document.getElementById('save-quit-btn');
+    if (!btn || btn.disabled) return false;
+    btn.click();
+    return true;
+  })()`);
+  if (!clickedSaveQuit) {
+    return fail('#save-quit-btn was missing or disabled.', { pauseOpened: true });
+  }
+
+  const returnedToTitle = Boolean(
+    await waitUntil(async () => {
+      return cdp.evaluate(`(() => {
+        const title = document.getElementById('title-screen');
+        const hud = document.getElementById('hud');
+        const pause = document.getElementById('pause-menu');
+        const g = window.game;
+        return Boolean(
+          title && !title.classList.contains('hidden') &&
+          hud && hud.classList.contains('hidden') &&
+          (!pause || pause.classList.contains('hidden')) &&
+          g && g.isInGame === false
+        );
+      })()`);
+    }, 15000, 100)
+  );
+  if (!returnedToTitle) {
+    return fail('Did not return to #title-screen with #hud hidden and window.game.isInGame === false.', {
+      pauseOpened: true,
+    });
+  }
+
+  // 3. Open My Worlds (#singleplayer-btn -> #world-list)
+  const clickedSingleplayer = await cdp.evaluate(`(() => {
+    const btn = document.getElementById('singleplayer-btn');
+    if (!btn) return false;
+    btn.click();
+    return true;
+  })()`);
+  if (!clickedSingleplayer) {
+    return fail('#singleplayer-btn was not found on title screen.', {
+      pauseOpened: true,
+      returnedToTitle: true,
+    });
+  }
+
+  const worldListState = await waitUntil(async () => {
+    return cdp.evaluate(`(() => {
+      const screen = document.getElementById('world-select-screen');
+      const title = document.getElementById('title-screen');
+      const items = document.querySelectorAll('#world-list .world-item');
+      const playBtn = document.getElementById('play-selected-world-btn');
+      if (!screen || screen.classList.contains('hidden')) return null;
+      if (!title || !title.classList.contains('hidden')) return null;
+      if (!playBtn || items.length === 0) return null;
+      return { count: items.length };
+    })()`);
+  }, 5000, 75);
+
+  const savedWorldCount = Number(worldListState?.count || 0);
+  if (savedWorldCount <= 0) {
+    return fail('#world-list did not display a saved world item after Save & Quit.', {
+      pauseOpened: true,
+      returnedToTitle: true,
+      savedWorldCount,
+    });
+  }
+
+  // 4. Select saved world item and verify #play-selected-world-btn becomes enabled
+  await cdp.evaluate(`(() => {
+    const item = document.querySelector('#world-list .world-item');
+    if (item) item.click();
+  })()`);
+
+  const selectedWorldPlayEnabled = Boolean(
+    await waitUntil(async () => {
+      return cdp.evaluate(`(() => {
+        const item = document.querySelector('#world-list .world-item');
+        const playBtn = document.getElementById('play-selected-world-btn');
+        return Boolean(
+          item &&
+          item.classList.contains('selected') &&
+          playBtn &&
+          playBtn.disabled === false
+        );
+      })()`);
+    }, 3000, 50)
+  );
+  if (!selectedWorldPlayEnabled) {
+    return fail('#play-selected-world-btn remained disabled after selecting saved world item.', {
+      pauseOpened: true,
+      returnedToTitle: true,
+      savedWorldCount,
+    });
+  }
+
+  // 5. Launch selected world and verify re-entry into playable #hud state
+  const clickedPlaySelected = await cdp.evaluate(`(() => {
+    const playBtn = document.getElementById('play-selected-world-btn');
+    if (!playBtn || playBtn.disabled) return false;
+    playBtn.click();
+    return true;
+  })()`);
+  if (!clickedPlaySelected) {
+    return fail('#play-selected-world-btn could not be clicked.', {
+      pauseOpened: true,
+      returnedToTitle: true,
+      savedWorldCount,
+      selectedWorldPlayEnabled: true,
+    });
+  }
+
+  const reenteredWorld = Boolean(
+    await waitUntil(async () => {
+      return cdp.evaluate(`(() => {
+        const title = document.getElementById('title-screen');
+        const worldSelect = document.getElementById('world-select-screen');
+        const hud = document.getElementById('hud');
+        const canvas = document.getElementById('webgl-canvas');
+        const g = window.game;
+        return Boolean(
+          title && title.classList.contains('hidden') &&
+          (!worldSelect || worldSelect.classList.contains('hidden')) &&
+          hud && !hud.classList.contains('hidden') &&
+          canvas && canvas.width > 0 && canvas.height > 0 &&
+          g && g.isInGame === true
+        );
+      })()`);
+    }, 25000, 150)
+  );
+  if (!reenteredWorld) {
+    return fail('World did not re-enter playable #hud state cleanly.', {
+      pauseOpened: true,
+      returnedToTitle: true,
+      savedWorldCount,
+      selectedWorldPlayEnabled: true,
+    });
+  }
+
+  const reenterFrames = Number(
+    await cdp.evaluate(`new Promise((resolve) => {
+      let count = 0;
+      function tick() {
+        count++;
+        if (count >= 5) {
+          resolve(count);
+          return;
+        }
+        requestAnimationFrame(tick);
+      }
+      requestAnimationFrame(tick);
+    })`, true)
+  );
+
+  const e2eErrors = errors.slice(errorStartIndex);
+  const roundTripMs = Date.now() - roundTripStart;
+  const ok =
+    pauseOpened &&
+    returnedToTitle &&
+    savedWorldCount > 0 &&
+    selectedWorldPlayEnabled &&
+    reenteredWorld &&
+    reenterFrames >= 5 &&
+    e2eErrors.length === 0;
+
+  return {
+    ok,
+    pauseOpened,
+    returnedToTitle,
+    savedWorldCount,
+    selectedWorldPlayEnabled,
+    reenteredWorld,
+    reenterFrames,
+    roundTripMs,
+    error: e2eErrors.length > 0 ? e2eErrors[0] : undefined,
+  };
+}
+
 async function main() {
-  const { soak, soakMs } = parseSmokeArgs(process.argv.slice(2));
+  const { soak, soakMs, preset, e2e } = parseSmokeArgs(process.argv.slice(2));
   if (!fs.existsSync(path.join(distDir, 'index.html'))) {
     console.error(JSON.stringify({ ok: false, error: 'dist/index.html missing — run npm run build first.' }));
     process.exit(1);
@@ -350,7 +634,8 @@ async function main() {
   let chromeProc = null;
   let cdp = null;
 
-  const hardTimeoutMs = soak ? Math.max(75000, soakMs + 60000) : 75000;
+  const baseTimeoutMs = e2e ? 105000 : 75000;
+  const hardTimeoutMs = soak ? Math.max(baseTimeoutMs, soakMs + (e2e ? 90000 : 60000)) : baseTimeoutMs;
   const hardTimeout = setTimeout(() => {
     console.error(JSON.stringify({ ok: false, error: `Smoke benchmark exceeded ${Math.round(hardTimeoutMs / 1000)}s hard timeout.` }));
     try {
@@ -391,7 +676,10 @@ async function main() {
     await cdp.send('Runtime.enable');
 
     const bootStart = Date.now();
-    await cdp.send('Page.navigate', { url: `http://127.0.0.1:${serverObj.port}/` });
+    const targetUrl = preset
+      ? `http://127.0.0.1:${serverObj.port}/?preset=${encodeURIComponent(preset)}`
+      : `http://127.0.0.1:${serverObj.port}/`;
+    await cdp.send('Page.navigate', { url: targetUrl });
 
     const menuReady = await waitUntil(async () => {
       return cdp.evaluate(`(() => {
@@ -478,24 +766,6 @@ async function main() {
     }
     const enterWorldMs = Date.now() - enterStart;
 
-    const textureAtlasTimings = await cdp.evaluate(`(() => {
-      const readMeasure = (name) => {
-        if (typeof performance === 'undefined' || typeof performance.getEntriesByName !== 'function') {
-          return null;
-        }
-        const entries = performance.getEntriesByName(name, 'measure');
-        if (!entries || entries.length === 0) return null;
-        const latest = entries[entries.length - 1];
-        const d = Number(latest?.duration);
-        return Number.isFinite(d) ? Math.round(d * 10) / 10 : null;
-      };
-      return {
-        textureAtlasMs: readMeasure('mc:texture-atlas'),
-        textureAtlasAlbedoMs: readMeasure('mc:texture-atlas:albedo'),
-        textureAtlasPbrMs: readMeasure('mc:texture-atlas:pbr'),
-      };
-    })()`);
-
     const sampleDurationMs = soak ? soakMs : 1500;
     const minFramesTarget = soak ? 6 : 5;
     const maxSampleMs = soak ? soakMs + 15000 : 15000;
@@ -571,15 +841,20 @@ async function main() {
     }
 
     const warmupMs = Number(rafStats?.warmupMs || 0);
+    const expectsPbr = preset === 'medium' || preset === 'high' || preset === 'ultra' || preset === 'cinematic';
+    const textureAtlasTimings = await readTextureAtlasTimings(cdp, expectsPbr ? 3000 : 0);
+    const e2eResult = e2e ? await runE2eRoundTrip(cdp, errors) : undefined;
     const evaluated = evaluateSoakMetrics({
       ...rafStats,
       soak,
       errors,
     });
+    const ok = evaluated.ok && (!e2e || Boolean(e2eResult?.ok));
 
     console.log(JSON.stringify({
-      ok: evaluated.ok,
+      ok,
       mode: evaluated.mode,
+      preset,
       bootMs,
       enterWorldMs,
       warmupMs,
@@ -597,10 +872,11 @@ async function main() {
       startDomNodes: evaluated.startDomNodes,
       endDomNodes: evaluated.endDomNodes,
       domNodeGrowth: evaluated.domNodeGrowth,
+      e2e: e2e ? e2eResult : undefined,
       errors,
     }));
 
-    process.exitCode = evaluated.ok ? 0 : 1;
+    process.exitCode = ok ? 0 : 1;
   } catch (err) {
     console.error(JSON.stringify({
       ok: false,

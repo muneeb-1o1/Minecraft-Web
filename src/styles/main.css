@@ -1655,68 +1655,6 @@ body.touch-device .touch-action-mode-bar {
   outline: none;
 }
 
-/* Loading Screen */
-#loading-screen {
-  background: radial-gradient(circle at 50% 42%, #1d2633 0%, #0d1118 72%, #07090d 100%);
-  z-index: 200;
-  opacity: 1;
-  transition: opacity 0.08s ease;
-}
-
-#loading-screen.fade-out {
-  opacity: 0;
-  pointer-events: none;
-}
-
-.loading-content {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 22px;
-  padding: 24px;
-  max-width: 92dvw;
-}
-
-.loading-logo-group {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-}
-
-.loading-logo {
-  font-size: clamp(24px, 7vw, 44px);
-  font-weight: 700;
-  letter-spacing: clamp(2px, 0.8vw, 4px);
-  color: #e6ebf2;
-  text-shadow: 0 4px #49525e, 0 8px #181e26;
-  text-align: center;
-}
-
-.loading-bar-border {
-  width: min(340px, 84dvw);
-  height: 18px;
-  background: rgba(10, 14, 20, 0.92);
-  border: 2px solid #59677b;
-  box-shadow: inset 1px 1px 0 #070a0f, 0 4px 16px rgba(0, 0, 0, 0.5);
-  padding: 2px;
-}
-
-#loading-bar-fill {
-  width: 0%;
-  height: 100%;
-  background: linear-gradient(90deg, #38c958 0%, #6aff7b 100%);
-  box-shadow: 0 0 10px rgba(85, 255, 102, 0.45);
-  transition: width 0.22s ease-out;
-}
-
-#loading-status {
-  font-size: 11px;
-  color: #b7c8dd;
-  text-shadow: 1px 1px #000;
-  text-align: center;
-  letter-spacing: 0.4px;
-}
-
 /* Villager Trading GUI Styles */
 .trading-window {
   width: 480px;
@@ -1892,35 +1830,6 @@ body.touch-device .touch-action-mode-bar {
   pointer-events: none;
   opacity: 0;
   transition: opacity 0.2s ease;
-}
-
-/* Enchanted Item Shimmering Glint */
-.enchanted-slot {
-  position: relative;
-  overflow: hidden;
-  box-shadow: inset 0 0 10px rgba(180, 70, 255, 0.5), 0 0 8px rgba(180, 70, 255, 0.4);
-}
-
-.enchanted-slot::after {
-  content: '';
-  position: absolute;
-  top: -50%;
-  left: -50%;
-  width: 200%;
-  height: 200%;
-  background: linear-gradient(
-    45deg,
-    transparent 35%,
-    rgba(220, 120, 255, 0.45) 50%,
-    transparent 65%
-  );
-  animation: enchantedShine 2.5s infinite linear;
-  pointer-events: none;
-}
-
-@keyframes enchantedShine {
-  0% { transform: translateY(-70%) rotate(25deg); }
-  100% { transform: translateY(70%) rotate(25deg); }
 }
 
 /* ========================================================

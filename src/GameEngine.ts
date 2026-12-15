@@ -170,6 +170,7 @@ export class Game {
   private simClock: SimulationClock = new SimulationClock(0.05, 4, 0.1);
   private pausedRenderDirty: boolean = true;
   private lastPausedRenderMs: number = 0;
+  private pbrWarmupPromise: Promise<boolean> | null = null;
   private titlePanoramaAngle: number = 0.45;
   private titleWarmupFrames: number = 0;
   private titleWarmupElapsedMs: number = 0;
@@ -380,6 +381,14 @@ export class Game {
       this.setGraphicsVariant(this.launchVariantOverride);
     }
     this.applyResolution(this.currentResolutionPreset, this.currentRenderScale);
+    if (
+      !this.atlas.isPbrReady &&
+      this.activeGraphicsPreset !== 'potato' &&
+      this.activeGraphicsPreset !== 'low' &&
+      this.world.hasActiveWorkers()
+    ) {
+      void this.warmupAtlasPbr();
+    }
 
     const activeCfg = GRAPHICS_PRESET_CONFIGS[this.activeGraphicsPreset];
     if (activeCfg?.pipelineEnabled && !this.rtxPipeline) {
@@ -667,6 +676,37 @@ export class Game {
     return { width: dimensions.width, height: dimensions.height };
   }
 
+  public warmupAtlasPbr(): Promise<boolean> {
+    if (this.atlas.isPbrReady) return Promise.resolve(false);
+    if (this.activeGraphicsPreset === 'potato' || this.activeGraphicsPreset === 'low') {
+      return Promise.resolve(false);
+    }
+    if (this.pbrWarmupPromise) return this.pbrWarmupPromise;
+    if (!this.world?.hasActiveWorkers()) {
+      const applied = this.atlas.ensurePbrMaps();
+      if (applied) {
+        this.pausedRenderDirty = true;
+      }
+      return Promise.resolve(applied);
+    }
+    const targetWorld = this.world;
+    const promise = this.atlas
+      .ensurePbrMapsAsync((input) => targetWorld.requestExternalAtlasPbr(input))
+      .then((applied) => {
+        if (applied) {
+          this.pausedRenderDirty = true;
+        }
+        return applied;
+      })
+      .finally(() => {
+        if (this.pbrWarmupPromise === promise) {
+          this.pbrWarmupPromise = null;
+        }
+      });
+    this.pbrWarmupPromise = promise;
+    return promise;
+  }
+
   public setGraphicsPreset(
     preset: AnyGraphicsPreset,
     preserveManualOverride: boolean = false,
@@ -694,7 +734,13 @@ export class Game {
       this.world.renderDistance = cfg.renderDistance;
       this.world.pruneChunksOutsideRenderDistance?.(this.player?.position.x, this.player?.position.z);
     }
-    this.world.setGraphicsPreset(normalized, { skipPbrEnsure });
+    const shouldWarmupPbr = !skipPbrEnsure && normalized !== 'potato' && normalized !== 'low';
+    this.world.setGraphicsPreset(normalized, {
+      skipPbrEnsure: skipPbrEnsure || this.world.hasActiveWorkers()
+    });
+    if (shouldWarmupPbr && !this.atlas.isPbrReady) {
+      void this.warmupAtlasPbr();
+    }
     this.world.setGraphicsVariant(this.activeGraphicsVariant, normalized);
     this.world.setCutoutShadows(cfg.cutoutShadows);
     this.player?.setDynamicTorchEnabled(cfg.dynamicLightCount > 0);
@@ -724,6 +770,14 @@ export class Game {
         this.options.syncAllUI();
       }
       this.applyResolution(this.currentResolutionPreset, this.currentRenderScale);
+    if (
+      !this.atlas.isPbrReady &&
+      this.activeGraphicsPreset !== 'potato' &&
+      this.activeGraphicsPreset !== 'low' &&
+      this.world.hasActiveWorkers()
+    ) {
+      void this.warmupAtlasPbr();
+    }
     }
     this.pausedRenderDirty = true;
   }
@@ -1219,7 +1273,7 @@ export class Game {
 
     this.controls.onPointerLock = () => {
       if (!this.atlas.isPbrReady && this.activeGraphicsPreset !== 'potato' && this.activeGraphicsPreset !== 'low') {
-        this.atlas.ensurePbrMaps();
+        void this.warmupAtlasPbr();
       }
 
       if (this.isInGame) {
@@ -1249,7 +1303,7 @@ export class Game {
 
     this.controls.onToggleDebug = () => {
       if (!this.atlas.isPbrReady && this.activeGraphicsPreset !== 'potato' && this.activeGraphicsPreset !== 'low') {
-        this.atlas.ensurePbrMaps();
+        void this.warmupAtlasPbr();
       }
 
       if (this.isInGame) {
@@ -1515,6 +1569,14 @@ export class Game {
   private initEvents() {
     window.addEventListener('resize', () => {
       this.applyResolution(this.currentResolutionPreset, this.currentRenderScale);
+    if (
+      !this.atlas.isPbrReady &&
+      this.activeGraphicsPreset !== 'potato' &&
+      this.activeGraphicsPreset !== 'low' &&
+      this.world.hasActiveWorkers()
+    ) {
+      void this.warmupAtlasPbr();
+    }
     });
 
     const flushSave = () => {
@@ -2008,7 +2070,7 @@ export class Game {
       this.atlas.update(dt, timeSec);
 
       if (!this.atlas.isPbrReady && this.activeGraphicsPreset !== 'potato' && this.activeGraphicsPreset !== 'low') {
-        this.atlas.ensurePbrMaps();
+        void this.warmupAtlasPbr();
       }
 
       if (this.isInGame) {
