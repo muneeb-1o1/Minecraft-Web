@@ -61,6 +61,8 @@ export interface BatchBlockEdit {
 export interface WorldPerfStats {
   loadedChunks: number;
   activeSections: number;
+  visibleSections?: number;
+  culledSections?: number;
   lodTiles: number;
   genQueue: number;
   meshQueue: number;
@@ -166,6 +168,11 @@ export class World {
   private syncDataScratch = new Uint8Array(CHUNK_VOLUME);
   private syncLightScratch = new Uint8Array(CHUNK_VOLUME);
   private syncRgbScratch = new Uint16Array(CHUNK_VOLUME);
+  private cullingMatrixScratch = new THREE.Matrix4();
+  private cullingFrustumScratch = new THREE.Frustum();
+  private cullingBoxScratch = new THREE.Box3();
+  private lastVisibleSections: number = 0;
+  private lastCulledSections: number = 0;
 
   // 1-entry chunk cache & zero-GC scratch state for hot block/raycast lookups
   private lastChunkCX: number = 999999;
@@ -475,10 +482,11 @@ export class World {
     maxDistSq: number,
     cancelAllDimensions: boolean = false
   ): void {
-    const cancelledByWorker = new Map<number, number[]>();
+    let cancelledByWorker: Map<number, number[]> | null = null;
     const queueCancel = (workerIndex: number, requestId: number) => {
       this.releaseWorkerSlot(workerIndex);
       this.cancelledRequestCount++;
+      if (!cancelledByWorker) cancelledByWorker = new Map();
       let list = cancelledByWorker.get(workerIndex);
       if (!list) {
         list = [];
@@ -542,38 +550,46 @@ export class World {
       }
     }
 
-    this.sendCancelRequests(cancelledByWorker);
+    if (cancelledByWorker) {
+      this.sendCancelRequests(cancelledByWorker);
+    }
 
     if (this.meshQueue.length > 0) {
-      this.meshQueue = this.meshQueue.filter((chunk) => {
+      let write = 0;
+      for (let i = 0; i < this.meshQueue.length; i++) {
+        const chunk = this.meshQueue[i];
         const key = this.getChunkKey(chunk.chunkX, chunk.chunkZ);
         if (!this.chunks.has(key)) {
           this.queuedKeys.delete(key);
-          return false;
+        } else {
+          this.meshQueue[write++] = chunk;
         }
-        return true;
-      });
+      }
+      this.meshQueue.length = write;
     }
 
     if (this.priorityMeshQueue.length > 0) {
-      this.priorityMeshQueue = this.priorityMeshQueue.filter((chunk) => {
+      let write = 0;
+      for (let i = 0; i < this.priorityMeshQueue.length; i++) {
+        const chunk = this.priorityMeshQueue[i];
         const key = this.getChunkKey(chunk.chunkX, chunk.chunkZ);
         if (!this.chunks.has(key)) {
           this.priorityQueuedKeys.delete(key);
-          return false;
+        } else {
+          this.priorityMeshQueue[write++] = chunk;
         }
-        return true;
-      });
+      }
+      this.priorityMeshQueue.length = write;
     }
 
     if (this.readyMeshQueue.length > 0) {
-      this.readyMeshQueue = this.readyMeshQueue.filter((entry) => {
+      let write = 0;
+      for (let i = 0; i < this.readyMeshQueue.length; i++) {
+        const entry = this.readyMeshQueue[i];
         const key = this.getChunkKey(entry.chunk.chunkX, entry.chunk.chunkZ);
         if (!this.chunks.has(key)) {
           entry.chunk.isMeshing = false;
-          return false;
-        }
-        if (entry.chunk.meshVersion !== entry.meshVersion) {
+        } else if (entry.chunk.meshVersion !== entry.meshVersion) {
           entry.chunk.isMeshing = false;
           entry.chunk.isDirty = true;
           if (entry.priority) {
@@ -581,10 +597,11 @@ export class World {
           } else {
             this.enqueueChunkMesh(entry.chunk);
           }
-          return false;
+        } else {
+          this.readyMeshQueue[write++] = entry;
         }
-        return true;
-      });
+      }
+      this.readyMeshQueue.length = write;
     }
   }
 
@@ -795,6 +812,8 @@ export class World {
     return {
       loadedChunks: this.chunks.size,
       activeSections,
+      visibleSections: this.lastVisibleSections,
+      culledSections: this.lastCulledSections,
       lodTiles: this.lodManager.getActiveTileCount(),
       genQueue: this.generationQueue.length,
       meshQueue: this.meshQueue.length,
@@ -806,6 +825,107 @@ export class World {
       workerCount: this.workers.length,
       cancelledRequests: this.cancelledRequestCount
     };
+  }
+
+  public updateSectionVisibility(
+    camera: THREE.Camera,
+    maxDistanceBlocks?: number,
+    shadowGuardRadius: number = 52
+  ): { totalSections: number; visibleSections: number; culledSections: number } {
+    camera.updateMatrixWorld();
+    this.cullingMatrixScratch.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
+    this.cullingFrustumScratch.setFromProjectionMatrix(this.cullingMatrixScratch);
+
+    const maxDist = maxDistanceBlocks ?? (this.renderDistance + 1.5) * TerrainGenerator.CHUNK_WIDTH;
+    const maxDistSq = maxDist * maxDist;
+    const shadowDistSq = shadowGuardRadius * shadowGuardRadius;
+    const camX = camera.position.x;
+    const camY = camera.position.y;
+    const camZ = camera.position.z;
+
+    let totalSections = 0;
+    let visibleSections = 0;
+    let culledSections = 0;
+
+    for (const chunk of this.chunks.values()) {
+      const colCx = chunk.worldX + 8 - camX;
+      const colCz = chunk.worldZ + 8 - camZ;
+      const colHorizDistSq = colCx * colCx + colCz * colCz;
+      const colInRange = colHorizDistSq <= maxDistSq;
+
+      let colInFrustum = false;
+      if (colInRange) {
+        this.cullingBoxScratch.min.set(chunk.worldX, 0, chunk.worldZ);
+        this.cullingBoxScratch.max.set(
+          chunk.worldX + TerrainGenerator.CHUNK_WIDTH,
+          TerrainGenerator.CHUNK_HEIGHT,
+          chunk.worldZ + TerrainGenerator.CHUNK_DEPTH
+        );
+        colInFrustum = this.cullingFrustumScratch.intersectsBox(this.cullingBoxScratch);
+      }
+
+      const colInShadowRange = colHorizDistSq <= shadowDistSq;
+      if (!colInFrustum && !colInShadowRange) {
+        for (let s = 0; s < SECTIONS_PER_CHUNK; s++) {
+          const solid = chunk.sectionSolidMeshes[s];
+          const cutout = chunk.sectionCutoutMeshes[s];
+          const water = chunk.sectionWaterMeshes[s];
+          if (!solid && !cutout && !water) continue;
+          if (solid) solid.visible = false;
+          if (cutout) cutout.visible = false;
+          if (water) water.visible = false;
+          totalSections++;
+          culledSections++;
+        }
+        continue;
+      }
+
+      for (let s = 0; s < SECTIONS_PER_CHUNK; s++) {
+        const solid = chunk.sectionSolidMeshes[s];
+        const cutout = chunk.sectionCutoutMeshes[s];
+        const water = chunk.sectionWaterMeshes[s];
+        if (!solid && !cutout && !water) continue;
+
+        const secMinY = s * Chunk.SECTION_HEIGHT;
+        const secCy = secMinY + 8 - camY;
+        const secDistSq = colHorizDistSq + secCy * secCy;
+
+        let inFrustum = false;
+        if (colInFrustum) {
+          this.cullingBoxScratch.min.set(chunk.worldX, secMinY, chunk.worldZ);
+          this.cullingBoxScratch.max.set(
+            chunk.worldX + TerrainGenerator.CHUNK_WIDTH,
+            secMinY + Chunk.SECTION_HEIGHT,
+            chunk.worldZ + TerrainGenerator.CHUNK_DEPTH
+          );
+          inFrustum = this.cullingFrustumScratch.intersectsBox(this.cullingBoxScratch);
+        }
+
+        let anyVisible = false;
+        if (solid) {
+          const showSolid = inFrustum || (solid.castShadow && secDistSq <= shadowDistSq);
+          solid.visible = showSolid;
+          if (showSolid) anyVisible = true;
+        }
+        if (cutout) {
+          const showCutout = inFrustum || (cutout.castShadow && secDistSq <= shadowDistSq);
+          cutout.visible = showCutout;
+          if (showCutout) anyVisible = true;
+        }
+        if (water) {
+          water.visible = inFrustum;
+          if (inFrustum) anyVisible = true;
+        }
+
+        totalSections++;
+        if (anyVisible) visibleSections++;
+        else culledSections++;
+      }
+    }
+
+    this.lastVisibleSections = visibleSections;
+    this.lastCulledSections = culledSections;
+    return { totalSections, visibleSections, culledSections };
   }
 
   public setGraphicsPreset(preset: AnyGraphicsPreset) {
@@ -1853,10 +1973,12 @@ export class World {
 
       const lookX = this.lookDirX;
       const lookZ = this.lookDirZ;
-      this.generationQueue.sort((a, b) =>
-        computeChunkPriorityScore(a.cx, a.cz, centerCX, centerCZ, lookX, lookZ) -
-        computeChunkPriorityScore(b.cx, b.cz, centerCX, centerCZ, lookX, lookZ)
-      );
+      if (this.generationQueue.length > 1) {
+        this.generationQueue.sort((a, b) =>
+          computeChunkPriorityScore(a.cx, a.cz, centerCX, centerCZ, lookX, lookZ) -
+          computeChunkPriorityScore(b.cx, b.cz, centerCX, centerCZ, lookX, lookZ)
+        );
+      }
 
       const unloadDistSq = (r + 2.5) * (r + 2.5);
       for (const [key, chunk] of this.chunks.entries()) {
@@ -1875,10 +1997,12 @@ export class World {
 
       this.pruneAndCancelStaleWork(centerCX, centerCZ, unloadDistSq);
 
-      this.meshQueue.sort((a, b) =>
-        computeChunkPriorityScore(a.chunkX, a.chunkZ, centerCX, centerCZ, lookX, lookZ) -
-        computeChunkPriorityScore(b.chunkX, b.chunkZ, centerCX, centerCZ, lookX, lookZ)
-      );
+      if (this.meshQueue.length > 1) {
+        this.meshQueue.sort((a, b) =>
+          computeChunkPriorityScore(a.chunkX, a.chunkZ, centerCX, centerCZ, lookX, lookZ) -
+          computeChunkPriorityScore(b.chunkX, b.chunkZ, centerCX, centerCZ, lookX, lookZ)
+        );
+      }
     }
 
     const useWorkers = this.workers.length > 0;

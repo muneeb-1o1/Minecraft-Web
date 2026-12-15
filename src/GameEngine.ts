@@ -2224,6 +2224,12 @@ export class Game {
 
       const lightRefPos = this.isInGame ? this.player.position : this.titleCenter;
       this.world.updateEntityLightGrid(lightRefPos.x, lightRefPos.y, lightRefPos.z, dt);
+      const sectionCullDist = Math.max(fogRange * 1.15, (this.world.renderDistance + 1.5) * 16);
+      this.world.updateSectionVisibility(
+        this.camera,
+        sectionCullDist,
+        this.dayNight.csmEnabled ? 128 : 52
+      );
       const farCascadeTex = this.dayNight.renderFarCascade(this.renderer, this.scene);
       this.world.updateFarCascade(farCascadeTex, this.dayNight.farShadowMatrix);
 

@@ -24,6 +24,10 @@ const _centerSchoolPosScratch = new THREE.Vector3();
 const _separateDirScratch = new THREE.Vector3();
 const _diffScratch = new THREE.Vector3();
 const _zeroKnockbackScratch = new THREE.Vector3(0, 0, 0);
+const _knockbackScratch = new THREE.Vector3();
+const _attackOriginScratch = new THREE.Vector3();
+const _attackAimScratch = new THREE.Vector3();
+const _mobFlowScratch = new THREE.Vector3();
 
 export class Mob {
   public id: number;
@@ -910,7 +914,7 @@ export class Mob {
       if (nearestDist < 2.4 && this.attackCooldown <= 0) {
         this.attackCooldown = 1.2;
         this.sounds.playIronGolemAttack();
-        const knockback = this.wanderDir.clone().setY(0.7).normalize();
+        const knockback = _knockbackScratch.copy(this.wanderDir).setY(0.7).normalize();
         nearestMonster.takeDamage(12, knockback);
         nearestMonster.velocity.y = 8.0; // Mighty uppercut launch into sky!
         for (const arm of this.armMeshes) {
@@ -1364,9 +1368,11 @@ export class Mob {
           this.ghastAttackTimer = 0;
           this.ghastCharging = false;
           this.setPartIdleMaterial(this.ghastBodyMesh, this.ghastCalmMat);
-          const startPos = this.position.clone().add(new THREE.Vector3(0, 0.4, 0));
-          const aimDir = playerPos.clone().add(new THREE.Vector3(0, 1.0, 0)).sub(startPos).normalize();
-          this.onSpawnFireball?.(startPos, aimDir);
+          _attackOriginScratch.set(this.position.x, this.position.y + 0.4, this.position.z);
+          _attackAimScratch
+            .set(playerPos.x - _attackOriginScratch.x, playerPos.y + 1.0 - _attackOriginScratch.y, playerPos.z - _attackOriginScratch.z)
+            .normalize();
+          this.onSpawnFireball?.(_attackOriginScratch, _attackAimScratch);
         }
       } else {
         this.ghastAttackTimer = 0;
@@ -1392,9 +1398,11 @@ export class Mob {
         if (this.attackCooldown <= 0) {
           this.attackCooldown = 2.4;
           this.sounds.playBlazeShoot();
-          const startPos = this.position.clone().add(new THREE.Vector3(0, 1.2, 0));
-          const aimDir = playerPos.clone().add(new THREE.Vector3(0, 0.9, 0)).sub(startPos).normalize();
-          this.onSpawnFireball?.(startPos, aimDir);
+          _attackOriginScratch.set(this.position.x, this.position.y + 1.2, this.position.z);
+          _attackAimScratch
+            .set(playerPos.x - _attackOriginScratch.x, playerPos.y + 0.9 - _attackOriginScratch.y, playerPos.z - _attackOriginScratch.z)
+            .normalize();
+          this.onSpawnFireball?.(_attackOriginScratch, _attackAimScratch);
         }
       } else {
         this.updatePassiveAI(dt, distToPlayer, playerPos, undefined, 0, pathBudget);
@@ -1430,10 +1438,15 @@ export class Mob {
         if (this.attackCooldown <= 0 && distToPlayer < 18) {
           this.attackCooldown = 2.2;
           this.sounds.playBowShoot();
-          const startPos = this.position.clone().add(new THREE.Vector3(0, 1.45, 0));
-          const aimTarget = playerPos.clone().add(new THREE.Vector3(0, 1.05 + distToPlayer * 0.045, 0));
-          const aimDir = aimTarget.sub(startPos).normalize();
-          this.onSpawnArrow?.(startPos, aimDir);
+          _attackOriginScratch.set(this.position.x, this.position.y + 1.45, this.position.z);
+          _attackAimScratch
+            .set(
+              playerPos.x - _attackOriginScratch.x,
+              playerPos.y + 1.05 + distToPlayer * 0.045 - _attackOriginScratch.y,
+              playerPos.z - _attackOriginScratch.z
+            )
+            .normalize();
+          this.onSpawnArrow?.(_attackOriginScratch, _attackAimScratch);
         }
       } else {
         this.updatePassiveAI(dt, distToPlayer, playerPos, undefined, 0, pathBudget);
@@ -1526,9 +1539,15 @@ export class Mob {
       if (distToPlayer < 52 && this.ghastAttackTimer >= 3.2) {
         this.ghastAttackTimer = 0;
         this.sounds.playGhastShoot();
-        const startPos = this.position.clone().add(new THREE.Vector3(Math.sin(angle) * 2.6, 0.2, Math.cos(angle) * 2.6));
-        const aimDir = playerPos.clone().add(new THREE.Vector3(0, 1.0, 0)).sub(startPos).normalize();
-        this.onSpawnFireball?.(startPos, aimDir);
+        _attackOriginScratch.set(
+          this.position.x + Math.sin(angle) * 2.6,
+          this.position.y + 0.2,
+          this.position.z + Math.cos(angle) * 2.6
+        );
+        _attackAimScratch
+          .set(playerPos.x - _attackOriginScratch.x, playerPos.y + 1.0 - _attackOriginScratch.y, playerPos.z - _attackOriginScratch.z)
+          .normalize();
+        this.onSpawnFireball?.(_attackOriginScratch, _attackAimScratch);
       }
     }
   }
@@ -1614,18 +1633,21 @@ export class Mob {
 
     if (!this.isHazardAt(world, lookX, this.position.y, lookZ)) return;
 
-    // Try 90-degree left, 90-degree right, then reverse
-    const candidates: [number, number][] = [
-      [-nz, nx],
-      [nz, -nx],
-      [-nx, -nz]
-    ];
-    for (const [cx, cz] of candidates) {
-      if (!this.isHazardAt(world, this.position.x + cx * probeDist, this.position.y, this.position.z + cz * probeDist)) {
-        this.velocity.x = cx * speed * 0.7;
-        this.velocity.z = cz * speed * 0.7;
-        return;
-      }
+    // Try 90-degree left, 90-degree right, then reverse without allocating candidate arrays
+    if (!this.isHazardAt(world, this.position.x - nz * probeDist, this.position.y, this.position.z + nx * probeDist)) {
+      this.velocity.x = -nz * speed * 0.7;
+      this.velocity.z = nx * speed * 0.7;
+      return;
+    }
+    if (!this.isHazardAt(world, this.position.x + nz * probeDist, this.position.y, this.position.z - nx * probeDist)) {
+      this.velocity.x = nz * speed * 0.7;
+      this.velocity.z = -nx * speed * 0.7;
+      return;
+    }
+    if (!this.isHazardAt(world, this.position.x - nx * probeDist, this.position.y, this.position.z - nz * probeDist)) {
+      this.velocity.x = -nx * speed * 0.7;
+      this.velocity.z = -nz * speed * 0.7;
+      return;
     }
     this.velocity.x = 0;
     this.velocity.z = 0;
@@ -1798,7 +1820,7 @@ export class Mob {
 
       // Water current flow push on mobs
       if (world.fluidSimulator) {
-        const flow = world.fluidSimulator.getFlowVector(this.position.x, this.position.y + 0.3, this.position.z);
+        const flow = world.fluidSimulator.getFlowVector(this.position.x, this.position.y + 0.3, this.position.z, _mobFlowScratch);
         if (flow.lengthSq() > 0.001) {
           this.velocity.x += flow.x * 2.2 * dt;
           this.velocity.z += flow.z * 2.2 * dt;

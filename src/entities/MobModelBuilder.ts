@@ -38,6 +38,132 @@ export interface MobModelHost {
   addMaterial(mat: THREE.MeshLambertMaterial): THREE.MeshLambertMaterial;
 }
 
+export interface StaticGeometryPart {
+  geo: THREE.BufferGeometry;
+  pos?: [number, number, number];
+  rot?: [number, number, number];
+  colorHex?: number;
+}
+
+const _mergeMat = new THREE.Matrix4();
+const _mergePos = new THREE.Vector3();
+const _mergeEuler = new THREE.Euler();
+const _mergeQuat = new THREE.Quaternion();
+const _mergeScale = new THREE.Vector3(1, 1, 1);
+const _mergeNormMat = new THREE.Matrix3();
+const _mergeVec = new THREE.Vector3();
+const _mergeCol = new THREE.Color();
+
+export function mergeStaticBoxParts(
+  parts: ReadonlyArray<StaticGeometryPart>,
+  disposeSources: boolean = true
+): THREE.BufferGeometry {
+  let totalVerts = 0;
+  let totalIndices = 0;
+  let hasColors = false;
+
+  for (let i = 0; i < parts.length; i++) {
+    const posAttr = parts[i].geo.getAttribute('position');
+    const idxAttr = parts[i].geo.getIndex();
+    if (!posAttr) continue;
+    totalVerts += posAttr.count;
+    totalIndices += idxAttr ? idxAttr.count : posAttr.count;
+    if (parts[i].colorHex !== undefined) hasColors = true;
+  }
+
+  const positions = new Float32Array(totalVerts * 3);
+  const normals = new Float32Array(totalVerts * 3);
+  const uvs = new Float32Array(totalVerts * 2);
+  const colors = hasColors ? new Float32Array(totalVerts * 3) : null;
+  const indices = new Uint16Array(totalIndices);
+
+  let vOffset = 0;
+  let iOffset = 0;
+
+  for (let pIdx = 0; pIdx < parts.length; pIdx++) {
+    const part = parts[pIdx];
+    const geo = part.geo;
+    const posAttr = geo.getAttribute('position');
+    const normAttr = geo.getAttribute('normal');
+    const uvAttr = geo.getAttribute('uv');
+    const idxAttr = geo.getIndex();
+    if (!posAttr) continue;
+
+    if (part.pos) _mergePos.set(part.pos[0], part.pos[1], part.pos[2]);
+    else _mergePos.set(0, 0, 0);
+
+    if (part.rot) {
+      _mergeEuler.set(part.rot[0], part.rot[1], part.rot[2]);
+      _mergeQuat.setFromEuler(_mergeEuler);
+    } else {
+      _mergeQuat.identity();
+    }
+
+    _mergeMat.compose(_mergePos, _mergeQuat, _mergeScale);
+    _mergeNormMat.getNormalMatrix(_mergeMat);
+
+    if (colors) {
+      _mergeCol.setHex(part.colorHex ?? 0xffffff);
+    }
+
+    const vCount = posAttr.count;
+    for (let v = 0; v < vCount; v++) {
+      const dst3 = (vOffset + v) * 3;
+      const dst2 = (vOffset + v) * 2;
+
+      _mergeVec.fromBufferAttribute(posAttr, v).applyMatrix4(_mergeMat);
+      positions[dst3] = _mergeVec.x;
+      positions[dst3 + 1] = _mergeVec.y;
+      positions[dst3 + 2] = _mergeVec.z;
+
+      if (normAttr) {
+        _mergeVec.fromBufferAttribute(normAttr, v).applyMatrix3(_mergeNormMat).normalize();
+        normals[dst3] = _mergeVec.x;
+        normals[dst3 + 1] = _mergeVec.y;
+        normals[dst3 + 2] = _mergeVec.z;
+      }
+
+      if (uvAttr) {
+        uvs[dst2] = uvAttr.getX(v);
+        uvs[dst2 + 1] = uvAttr.getY(v);
+      }
+
+      if (colors) {
+        colors[dst3] = _mergeCol.r;
+        colors[dst3 + 1] = _mergeCol.g;
+        colors[dst3 + 2] = _mergeCol.b;
+      }
+    }
+
+    if (idxAttr) {
+      for (let k = 0; k < idxAttr.count; k++) {
+        indices[iOffset++] = idxAttr.getX(k) + vOffset;
+      }
+    } else {
+      for (let k = 0; k < vCount; k++) {
+        indices[iOffset++] = vOffset + k;
+      }
+    }
+
+    vOffset += vCount;
+    if (disposeSources) {
+      geo.dispose();
+    }
+  }
+
+  const merged = new THREE.BufferGeometry();
+  merged.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  merged.setAttribute('normal', new THREE.BufferAttribute(normals, 3));
+  merged.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
+  if (colors) {
+    merged.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+  }
+  merged.setIndex(new THREE.BufferAttribute(indices, 1));
+  merged.computeBoundingBox();
+  merged.computeBoundingSphere();
+  return merged;
+}
+
 export function getSheepFleeceMaterial(
   host: MobModelHost,
   assets: MobSpeciesAssets
@@ -67,7 +193,10 @@ function buildCow(host: MobModelHost) {
         body: new THREE.BoxGeometry(0.85, 0.8, 1.2),
         udder: new THREE.BoxGeometry(0.3, 0.15, 0.35),
         head: new THREE.BoxGeometry(0.55, 0.55, 0.55),
-        horn: new THREE.BoxGeometry(0.1, 0.2, 0.1),
+        horns: mergeStaticBoxParts([
+          { geo: new THREE.BoxGeometry(0.1, 0.2, 0.1), pos: [-0.3, 0.3, 0] },
+          { geo: new THREE.BoxGeometry(0.1, 0.2, 0.1), pos: [0.3, 0.3, 0] },
+        ]),
         leg: new THREE.BoxGeometry(0.25, 0.65, 0.25),
       },
     };
@@ -98,19 +227,12 @@ function buildCow(host: MobModelHost) {
   host.headGroup.position.set(0, 1.25, -0.65);
   host.headGroup.add(head);
 
-  const hornL = host.registerPartMesh(
-    new THREE.Mesh(assets.geometries.horn, assets.materials.horn),
+  const horns = host.registerPartMesh(
+    new THREE.Mesh(assets.geometries.horns, assets.materials.horn),
     assets.materials.horn,
     false
   );
-  hornL.position.set(-0.3, 0.3, 0);
-  const hornR = host.registerPartMesh(
-    new THREE.Mesh(assets.geometries.horn, assets.materials.horn),
-    assets.materials.horn,
-    false
-  );
-  hornR.position.set(0.3, 0.3, 0);
-  host.headGroup.add(hornL, hornR);
+  host.headGroup.add(horns);
 
   const legPositions = [
     [-0.28, 0.32, -0.38],
@@ -260,16 +382,17 @@ function buildChicken(host: MobModelHost) {
       materials: {
         head: new THREE.MeshLambertMaterial({ map: headTex }),
         body: new THREE.MeshLambertMaterial({ color: 0xffffff }),
-        beak: new THREE.MeshLambertMaterial({ color: 0xdf9420 }),
-        wattle: new THREE.MeshLambertMaterial({ color: 0xc42020 }),
+        headFeatures: new THREE.MeshLambertMaterial({ color: 0xffffff, vertexColors: true }),
         leg: new THREE.MeshLambertMaterial({ color: 0xdf9420 }),
       },
       geometries: {
         body: new THREE.BoxGeometry(0.4, 0.35, 0.45),
         wing: new THREE.BoxGeometry(0.06, 0.25, 0.35),
         head: new THREE.BoxGeometry(0.25, 0.35, 0.25),
-        beak: new THREE.BoxGeometry(0.14, 0.09, 0.12),
-        wattle: new THREE.BoxGeometry(0.08, 0.12, 0.08),
+        headFeatures: mergeStaticBoxParts([
+          { geo: new THREE.BoxGeometry(0.14, 0.09, 0.12), pos: [0, -0.05, -0.18], colorHex: 0xdf9420 },
+          { geo: new THREE.BoxGeometry(0.08, 0.12, 0.08), pos: [0, -0.14, -0.12], colorHex: 0xc42020 },
+        ]),
         leg: new THREE.BoxGeometry(0.08, 0.28, 0.08),
       },
     };
@@ -306,19 +429,12 @@ function buildChicken(host: MobModelHost) {
   host.headGroup.position.set(0, 0.65, -0.22);
   host.headGroup.add(head);
 
-  const beak = host.registerPartMesh(
-    new THREE.Mesh(assets.geometries.beak, assets.materials.beak),
-    assets.materials.beak,
+  const headFeatures = host.registerPartMesh(
+    new THREE.Mesh(assets.geometries.headFeatures, assets.materials.headFeatures),
+    assets.materials.headFeatures,
     false
   );
-  beak.position.set(0, -0.05, -0.18);
-  const wattle = host.registerPartMesh(
-    new THREE.Mesh(assets.geometries.wattle, assets.materials.wattle),
-    assets.materials.wattle,
-    false
-  );
-  wattle.position.set(0, -0.14, -0.12);
-  host.headGroup.add(beak, wattle);
+  host.headGroup.add(headFeatures);
 
   const legL = host.registerPartMesh(
     new THREE.Mesh(assets.geometries.leg, assets.materials.leg),
@@ -551,16 +667,17 @@ function buildZombiePigman(host: MobModelHost) {
         head: new THREE.MeshLambertMaterial({ map: headTex }),
         body: new THREE.MeshLambertMaterial({ map: bodyTex }),
         limb: new THREE.MeshLambertMaterial({ map: limbTex }),
-        gold: new THREE.MeshLambertMaterial({ color: 0xf1c40f }),
-        handle: new THREE.MeshLambertMaterial({ color: 0x5a3b23 }),
+        sword: new THREE.MeshLambertMaterial({ color: 0xffffff, vertexColors: true }),
       },
       geometries: {
         body: new THREE.BoxGeometry(0.5, 0.72, 0.3),
         head: new THREE.BoxGeometry(0.48, 0.48, 0.48),
         arm: new THREE.BoxGeometry(0.18, 0.65, 0.18),
-        blade: new THREE.BoxGeometry(0.06, 0.55, 0.04),
-        hilt: new THREE.BoxGeometry(0.16, 0.04, 0.06),
-        handle: new THREE.BoxGeometry(0.04, 0.14, 0.04),
+        sword: mergeStaticBoxParts([
+          { geo: new THREE.BoxGeometry(0.06, 0.55, 0.04), pos: [0, 0.28, 0.15], colorHex: 0xf1c40f },
+          { geo: new THREE.BoxGeometry(0.16, 0.04, 0.06), pos: [0, 0.02, 0.15], colorHex: 0xf1c40f },
+          { geo: new THREE.BoxGeometry(0.04, 0.14, 0.04), pos: [0, -0.06, 0.15], colorHex: 0x5a3b23 },
+        ]),
         leg: new THREE.BoxGeometry(0.22, 0.68, 0.22),
       },
     };
@@ -602,25 +719,12 @@ function buildZombiePigman(host: MobModelHost) {
   armRGroup.add(armR);
 
   const sword = new THREE.Group();
-  const blade = host.registerPartMesh(
-    new THREE.Mesh(assets.geometries.blade, assets.materials.gold),
-    assets.materials.gold,
+  const swordMesh = host.registerPartMesh(
+    new THREE.Mesh(assets.geometries.sword, assets.materials.sword),
+    assets.materials.sword,
     false
   );
-  blade.position.set(0, 0.28, 0.15);
-  const hilt = host.registerPartMesh(
-    new THREE.Mesh(assets.geometries.hilt, assets.materials.gold),
-    assets.materials.gold,
-    false
-  );
-  hilt.position.set(0, 0.02, 0.15);
-  const handle = host.registerPartMesh(
-    new THREE.Mesh(assets.geometries.handle, assets.materials.handle),
-    assets.materials.handle,
-    false
-  );
-  handle.position.set(0, -0.06, 0.15);
-  sword.add(blade, hilt, handle);
+  sword.add(swordMesh);
   sword.position.set(0, -0.55, 0);
   armRGroup.add(sword);
   host.swordMesh = sword;
@@ -909,15 +1013,17 @@ function buildSkeleton(host: MobModelHost) {
     });
     const boneMat = new THREE.MeshLambertMaterial({ map: boneTex });
     const skullMat = new THREE.MeshLambertMaterial({ map: skullTex });
-    const bowMat = new THREE.MeshLambertMaterial({ color: 0x6b4423 });
+    const bowMat = new THREE.MeshLambertMaterial({ color: 0xffffff, vertexColors: true });
     return {
       geometries: {
         body: new THREE.BoxGeometry(0.46, 0.72, 0.24),
         head: new THREE.BoxGeometry(0.44, 0.44, 0.44),
         arm: new THREE.BoxGeometry(0.14, 0.68, 0.14),
         leg: new THREE.BoxGeometry(0.15, 0.72, 0.15),
-        bowStaff: new THREE.BoxGeometry(0.06, 0.54, 0.06),
-        bowString: new THREE.BoxGeometry(0.02, 0.5, 0.02),
+        bow: mergeStaticBoxParts([
+          { geo: new THREE.BoxGeometry(0.06, 0.54, 0.06), pos: [0, -0.28, -0.14], colorHex: 0x6b4423 },
+          { geo: new THREE.BoxGeometry(0.02, 0.5, 0.02), pos: [0, -0.28, -0.04], colorHex: 0xdcdcdc },
+        ]),
       },
       materials: { body: boneMat, skull: skullMat, bow: bowMat },
       textures: { bone: boneTex, skull: skullTex },
@@ -940,11 +1046,8 @@ function buildSkeleton(host: MobModelHost) {
   armR.rotation.x = -Math.PI * 0.46;
 
   const bowGroup = new THREE.Group();
-  const staff = host.registerPartMesh(new THREE.Mesh(assets.geometries.bowStaff, assets.materials.bow), assets.materials.bow, false);
-  staff.position.set(0, -0.28, -0.14);
-  const stringMesh = host.registerPartMesh(new THREE.Mesh(assets.geometries.bowString, assets.materials.body), assets.materials.body, false);
-  stringMesh.position.set(0, -0.28, -0.04);
-  bowGroup.add(staff, stringMesh);
+  const bowMesh = host.registerPartMesh(new THREE.Mesh(assets.geometries.bow, assets.materials.bow), assets.materials.bow, false);
+  bowGroup.add(bowMesh);
   armR.add(bowGroup);
 
   host.group.add(armL, armR);
@@ -970,10 +1073,17 @@ function buildSpider(host: MobModelHost) {
     const eyeMat = new THREE.MeshLambertMaterial({ color: 0xcc1122, emissive: new THREE.Color(0x991111) });
     return {
       geometries: {
-        abdomen: new THREE.BoxGeometry(0.75, 0.48, 0.72),
-        thorax: new THREE.BoxGeometry(0.52, 0.36, 0.42),
+        torso: mergeStaticBoxParts([
+          { geo: new THREE.BoxGeometry(0.75, 0.48, 0.72), pos: [0, 0.36, 0.44] },
+          { geo: new THREE.BoxGeometry(0.52, 0.36, 0.42), pos: [0, 0.32, -0.06] },
+        ]),
         head: new THREE.BoxGeometry(0.46, 0.38, 0.44),
-        eye: new THREE.BoxGeometry(0.08, 0.08, 0.06),
+        eyes: mergeStaticBoxParts([
+          { geo: new THREE.BoxGeometry(0.08, 0.08, 0.06), pos: [-0.14, 0.04, -0.22] },
+          { geo: new THREE.BoxGeometry(0.08, 0.08, 0.06), pos: [0.14, 0.04, -0.22] },
+          { geo: new THREE.BoxGeometry(0.08, 0.08, 0.06), pos: [-0.06, 0.08, -0.22] },
+          { geo: new THREE.BoxGeometry(0.08, 0.08, 0.06), pos: [0.06, 0.08, -0.22] },
+        ]),
         leg: new THREE.BoxGeometry(0.68, 0.1, 0.1),
       },
       materials: { body: bodyMat, eye: eyeMat },
@@ -981,26 +1091,13 @@ function buildSpider(host: MobModelHost) {
     };
   });
 
-  const abdomen = host.registerPartMesh(new THREE.Mesh(assets.geometries.abdomen, assets.materials.body), assets.materials.body, true);
-  abdomen.position.set(0, 0.36, 0.44);
-  const thorax = host.registerPartMesh(new THREE.Mesh(assets.geometries.thorax, assets.materials.body), assets.materials.body, true);
-  thorax.position.set(0, 0.32, -0.06);
-  host.group.add(abdomen, thorax);
+  const torso = host.registerPartMesh(new THREE.Mesh(assets.geometries.torso, assets.materials.body), assets.materials.body, true);
+  host.group.add(torso);
 
   const head = host.registerPartMesh(new THREE.Mesh(assets.geometries.head, assets.materials.body), assets.materials.body, true);
   host.headGroup.position.set(0, 0.36, -0.44);
-  const eyeOffsets = [
-    [-0.14, 0.04, -0.22],
-    [0.14, 0.04, -0.22],
-    [-0.06, 0.08, -0.22],
-    [0.06, 0.08, -0.22],
-  ];
-  for (const [ex, ey, ez] of eyeOffsets) {
-    const eMesh = host.registerPartMesh(new THREE.Mesh(assets.geometries.eye, assets.materials.eye), assets.materials.eye, false);
-    eMesh.position.set(ex, ey, ez);
-    host.headGroup.add(eMesh);
-  }
-  host.headGroup.add(head);
+  const eyes = host.registerPartMesh(new THREE.Mesh(assets.geometries.eyes, assets.materials.eye), assets.materials.eye, false);
+  host.headGroup.add(head, eyes);
 
   for (let i = 0; i < 4; i++) {
     const zPos = 0.22 - i * 0.22;
@@ -1033,7 +1130,10 @@ function buildEnderman(host: MobModelHost) {
       geometries: {
         body: new THREE.BoxGeometry(0.46, 0.72, 0.24),
         head: new THREE.BoxGeometry(0.46, 0.46, 0.46),
-        eye: new THREE.BoxGeometry(0.12, 0.06, 0.04),
+        eyes: mergeStaticBoxParts([
+          { geo: new THREE.BoxGeometry(0.12, 0.06, 0.04), pos: [-0.12, 0.02, -0.23] },
+          { geo: new THREE.BoxGeometry(0.12, 0.06, 0.04), pos: [0.12, 0.02, -0.23] },
+        ]),
         limb: new THREE.BoxGeometry(0.12, 1.48, 0.12),
       },
       materials: { body: bodyMat, eye: eyeMat },
@@ -1047,11 +1147,8 @@ function buildEnderman(host: MobModelHost) {
 
   const head = host.registerPartMesh(new THREE.Mesh(assets.geometries.head, assets.materials.body), assets.materials.body, true);
   host.headGroup.position.set(0, 2.42, 0);
-  const eyeL = host.registerPartMesh(new THREE.Mesh(assets.geometries.eye, assets.materials.eye), assets.materials.eye, false);
-  eyeL.position.set(-0.12, 0.02, -0.23);
-  const eyeR = host.registerPartMesh(new THREE.Mesh(assets.geometries.eye, assets.materials.eye), assets.materials.eye, false);
-  eyeR.position.set(0.12, 0.02, -0.23);
-  host.headGroup.add(head, eyeL, eyeR);
+  const eyes = host.registerPartMesh(new THREE.Mesh(assets.geometries.eyes, assets.materials.eye), assets.materials.eye, false);
+  host.headGroup.add(head, eyes);
 
   const armL = host.registerPartMesh(new THREE.Mesh(assets.geometries.limb, assets.materials.body), assets.materials.body, false);
   armL.position.set(-0.34, 1.46, 0);
@@ -1092,12 +1189,22 @@ function buildEnderDragon(host: MobModelHost) {
     const membraneMat = new THREE.MeshLambertMaterial({ map: membraneTex, side: THREE.DoubleSide });
     return {
       geometries: {
-        torso: new THREE.BoxGeometry(1.4, 1.2, 3.0),
-        neck: new THREE.BoxGeometry(0.65, 0.65, 1.4),
-        head: new THREE.BoxGeometry(0.95, 0.85, 1.15),
-        snout: new THREE.BoxGeometry(0.65, 0.46, 0.75),
-        eye: new THREE.BoxGeometry(0.18, 0.12, 0.08),
-        horn: new THREE.BoxGeometry(0.16, 0.24, 0.5),
+        torsoNeck: mergeStaticBoxParts([
+          { geo: new THREE.BoxGeometry(1.4, 1.2, 3.0), pos: [0, 1.1, 0] },
+          { geo: new THREE.BoxGeometry(0.65, 0.65, 1.4), pos: [0, 1.25, -2.0] },
+        ]),
+        headSnout: mergeStaticBoxParts([
+          { geo: new THREE.BoxGeometry(0.95, 0.85, 1.15), pos: [0, 0, 0] },
+          { geo: new THREE.BoxGeometry(0.65, 0.46, 0.75), pos: [0, -0.1, -0.82] },
+        ]),
+        eyes: mergeStaticBoxParts([
+          { geo: new THREE.BoxGeometry(0.18, 0.12, 0.08), pos: [-0.34, 0.16, -0.58] },
+          { geo: new THREE.BoxGeometry(0.18, 0.12, 0.08), pos: [0.34, 0.16, -0.58] },
+        ]),
+        horns: mergeStaticBoxParts([
+          { geo: new THREE.BoxGeometry(0.16, 0.24, 0.5), pos: [-0.3, 0.48, 0.2] },
+          { geo: new THREE.BoxGeometry(0.16, 0.24, 0.5), pos: [0.3, 0.48, 0.2] },
+        ]),
         tailSeg: new THREE.BoxGeometry(0.45, 0.45, 0.85),
         wingBone: new THREE.BoxGeometry(3.6, 0.16, 0.26),
         wingMembrane: new THREE.BoxGeometry(3.6, 0.05, 1.8),
@@ -1107,27 +1214,14 @@ function buildEnderDragon(host: MobModelHost) {
     };
   });
 
-  const torso = host.registerPartMesh(new THREE.Mesh(assets.geometries.torso, assets.materials.dragon), assets.materials.dragon, true);
-  torso.position.set(0, 1.1, 0);
-  host.group.add(torso);
-
-  const neck = host.registerPartMesh(new THREE.Mesh(assets.geometries.neck, assets.materials.dragon), assets.materials.dragon, false);
-  neck.position.set(0, 1.25, -2.0);
-  host.group.add(neck);
+  const torsoNeck = host.registerPartMesh(new THREE.Mesh(assets.geometries.torsoNeck, assets.materials.dragon), assets.materials.dragon, true);
+  host.group.add(torsoNeck);
 
   host.headGroup.position.set(0, 1.35, -3.0);
-  const head = host.registerPartMesh(new THREE.Mesh(assets.geometries.head, assets.materials.dragon), assets.materials.dragon, true);
-  const snout = host.registerPartMesh(new THREE.Mesh(assets.geometries.snout, assets.materials.dragon), assets.materials.dragon, false);
-  snout.position.set(0, -0.1, -0.82);
-  const eyeL = host.registerPartMesh(new THREE.Mesh(assets.geometries.eye, assets.materials.eye), assets.materials.eye, false);
-  eyeL.position.set(-0.34, 0.16, -0.58);
-  const eyeR = host.registerPartMesh(new THREE.Mesh(assets.geometries.eye, assets.materials.eye), assets.materials.eye, false);
-  eyeR.position.set(0.34, 0.16, -0.58);
-  const hornL = host.registerPartMesh(new THREE.Mesh(assets.geometries.horn, assets.materials.horn), assets.materials.horn, false);
-  hornL.position.set(-0.3, 0.48, 0.2);
-  const hornR = host.registerPartMesh(new THREE.Mesh(assets.geometries.horn, assets.materials.horn), assets.materials.horn, false);
-  hornR.position.set(0.3, 0.48, 0.2);
-  host.headGroup.add(head, snout, eyeL, eyeR, hornL, hornR);
+  const headSnout = host.registerPartMesh(new THREE.Mesh(assets.geometries.headSnout, assets.materials.dragon), assets.materials.dragon, true);
+  const eyes = host.registerPartMesh(new THREE.Mesh(assets.geometries.eyes, assets.materials.eye), assets.materials.eye, false);
+  const horns = host.registerPartMesh(new THREE.Mesh(assets.geometries.horns, assets.materials.horn), assets.materials.horn, false);
+  host.headGroup.add(headSnout, eyes, horns);
 
   for (let t = 0; t < 4; t++) {
     const seg = host.registerPartMesh(new THREE.Mesh(assets.geometries.tailSeg, assets.materials.dragon), assets.materials.dragon, false);
@@ -1162,7 +1256,7 @@ function buildWolf(host: MobModelHost) {
         head: new THREE.MeshLambertMaterial({ map: headTex }),
         body: new THREE.MeshLambertMaterial({ map: bodyTex }),
         fur: new THREE.MeshLambertMaterial({ color: 0xcbc7be }),
-        snout: new THREE.MeshLambertMaterial({ color: 0xe3dfd6 }),
+        headDetails: new THREE.MeshLambertMaterial({ color: 0xffffff, vertexColors: true }),
         collar: new THREE.MeshLambertMaterial({ color: 0xd63232 }),
       },
       geometries: {
@@ -1170,8 +1264,11 @@ function buildWolf(host: MobModelHost) {
         ruff: new THREE.BoxGeometry(0.52, 0.48, 0.34),
         collar: new THREE.BoxGeometry(0.50, 0.46, 0.08),
         head: new THREE.BoxGeometry(0.42, 0.40, 0.42),
-        snout: new THREE.BoxGeometry(0.22, 0.16, 0.18),
-        ear: new THREE.BoxGeometry(0.11, 0.14, 0.08),
+        headDetails: mergeStaticBoxParts([
+          { geo: new THREE.BoxGeometry(0.22, 0.16, 0.18), pos: [0, -0.08, -0.25], colorHex: 0xe3dfd6 },
+          { geo: new THREE.BoxGeometry(0.11, 0.14, 0.08), pos: [-0.14, 0.25, 0.05], colorHex: 0xcbc7be },
+          { geo: new THREE.BoxGeometry(0.11, 0.14, 0.08), pos: [0.14, 0.25, 0.05], colorHex: 0xcbc7be },
+        ]),
         tail: new THREE.BoxGeometry(0.14, 0.14, 0.48),
         leg: new THREE.BoxGeometry(0.14, 0.46, 0.14),
       },
@@ -1196,13 +1293,8 @@ function buildWolf(host: MobModelHost) {
   host.headGroup.position.set(0, 0.64, -0.44);
   host.headGroup.add(head);
 
-  const snout = host.registerPartMesh(new THREE.Mesh(assets.geometries.snout, assets.materials.snout), assets.materials.snout, false);
-  snout.position.set(0, -0.08, -0.25);
-  const earL = host.registerPartMesh(new THREE.Mesh(assets.geometries.ear, assets.materials.fur), assets.materials.fur, false);
-  earL.position.set(-0.14, 0.25, 0.05);
-  const earR = host.registerPartMesh(new THREE.Mesh(assets.geometries.ear, assets.materials.fur), assets.materials.fur, false);
-  earR.position.set(0.14, 0.25, 0.05);
-  host.headGroup.add(snout, earL, earR);
+  const headDetails = host.registerPartMesh(new THREE.Mesh(assets.geometries.headDetails, assets.materials.headDetails), assets.materials.headDetails, false);
+  host.headGroup.add(headDetails);
 
   const tail = host.registerPartMesh(new THREE.Mesh(assets.geometries.tail, assets.materials.fur), assets.materials.fur, false);
   tail.position.set(0, 0.08, 0.48);
@@ -1231,13 +1323,21 @@ function buildRabbit(host: MobModelHost) {
         fur: new THREE.MeshLambertMaterial({ color: 0xc2976e }),
         snowFur: new THREE.MeshLambertMaterial({ color: 0xf4f5f7 }),
         tail: new THREE.MeshLambertMaterial({ color: 0xf7efe4 }),
-        nose: new THREE.MeshLambertMaterial({ color: 0xec929a }),
+        headDetails: new THREE.MeshLambertMaterial({ color: 0xffffff, vertexColors: true }),
       },
       geometries: {
         body: new THREE.BoxGeometry(0.32, 0.28, 0.44),
         head: new THREE.BoxGeometry(0.28, 0.24, 0.28),
-        ear: new THREE.BoxGeometry(0.08, 0.24, 0.06),
-        nose: new THREE.BoxGeometry(0.08, 0.05, 0.04),
+        headDetailsBrown: mergeStaticBoxParts([
+          { geo: new THREE.BoxGeometry(0.08, 0.05, 0.04), pos: [0, -0.02, -0.15], colorHex: 0xec929a },
+          { geo: new THREE.BoxGeometry(0.08, 0.24, 0.06), pos: [-0.07, 0.21, 0.04], colorHex: 0xc2976e },
+          { geo: new THREE.BoxGeometry(0.08, 0.24, 0.06), pos: [0.07, 0.21, 0.04], colorHex: 0xc2976e },
+        ]),
+        headDetailsSnow: mergeStaticBoxParts([
+          { geo: new THREE.BoxGeometry(0.08, 0.05, 0.04), pos: [0, -0.02, -0.15], colorHex: 0xec929a },
+          { geo: new THREE.BoxGeometry(0.08, 0.24, 0.06), pos: [-0.07, 0.21, 0.04], colorHex: 0xf4f5f7 },
+          { geo: new THREE.BoxGeometry(0.08, 0.24, 0.06), pos: [0.07, 0.21, 0.04], colorHex: 0xf4f5f7 },
+        ]),
         tail: new THREE.BoxGeometry(0.12, 0.12, 0.10),
         leg: new THREE.BoxGeometry(0.10, 0.18, 0.14),
       },
@@ -1258,13 +1358,12 @@ function buildRabbit(host: MobModelHost) {
     true
   );
   host.headGroup.position.set(0, 0.39, -0.23);
-  const nose = host.registerPartMesh(new THREE.Mesh(assets.geometries.nose, assets.materials.nose), assets.materials.nose, false);
-  nose.position.set(0, -0.02, -0.15);
-  const earL = host.registerPartMesh(new THREE.Mesh(assets.geometries.ear, limbMat), limbMat, false);
-  earL.position.set(-0.07, 0.21, 0.04);
-  const earR = host.registerPartMesh(new THREE.Mesh(assets.geometries.ear, limbMat), limbMat, false);
-  earR.position.set(0.07, 0.21, 0.04);
-  host.headGroup.add(head, nose, earL, earR);
+  const headDetails = host.registerPartMesh(
+    new THREE.Mesh(isSnow ? assets.geometries.headDetailsSnow : assets.geometries.headDetailsBrown, assets.materials.headDetails),
+    assets.materials.headDetails,
+    false
+  );
+  host.headGroup.add(head, headDetails);
 
   const tail = host.registerPartMesh(new THREE.Mesh(assets.geometries.tail, assets.materials.tail), assets.materials.tail, false);
   tail.position.set(0, 0.04, 0.24);
@@ -1295,8 +1394,18 @@ function buildBee(host: MobModelHost) {
         body: new THREE.BoxGeometry(0.42, 0.36, 0.56),
         face: new THREE.BoxGeometry(0.40, 0.34, 0.06),
         wing: new THREE.BoxGeometry(0.32, 0.02, 0.22),
-        antenna: new THREE.BoxGeometry(0.03, 0.03, 0.12),
-        leg: new THREE.BoxGeometry(0.04, 0.12, 0.04),
+        antennae: mergeStaticBoxParts([
+          { geo: new THREE.BoxGeometry(0.03, 0.03, 0.12), pos: [-0.08, 0.08, -0.06] },
+          { geo: new THREE.BoxGeometry(0.03, 0.03, 0.12), pos: [0.08, 0.08, -0.06] },
+        ]),
+        legs: mergeStaticBoxParts([
+          { geo: new THREE.BoxGeometry(0.04, 0.12, 0.04), pos: [-0.10, 0.12, -0.13] },
+          { geo: new THREE.BoxGeometry(0.04, 0.12, 0.04), pos: [0.10, 0.12, -0.13] },
+          { geo: new THREE.BoxGeometry(0.04, 0.12, 0.04), pos: [-0.10, 0.12, 0] },
+          { geo: new THREE.BoxGeometry(0.04, 0.12, 0.04), pos: [0.10, 0.12, 0] },
+          { geo: new THREE.BoxGeometry(0.04, 0.12, 0.04), pos: [-0.10, 0.12, 0.13] },
+          { geo: new THREE.BoxGeometry(0.04, 0.12, 0.04), pos: [0.10, 0.12, 0.13] },
+        ]),
       },
     };
   });
@@ -1307,11 +1416,8 @@ function buildBee(host: MobModelHost) {
 
   const face = host.registerPartMesh(new THREE.Mesh(assets.geometries.face, assets.materials.head), assets.materials.head, false);
   host.headGroup.position.set(0, 0.34, -0.29);
-  const antL = host.registerPartMesh(new THREE.Mesh(assets.geometries.antenna, assets.materials.antenna), assets.materials.antenna, false);
-  antL.position.set(-0.08, 0.08, -0.06);
-  const antR = host.registerPartMesh(new THREE.Mesh(assets.geometries.antenna, assets.materials.antenna), assets.materials.antenna, false);
-  antR.position.set(0.08, 0.08, -0.06);
-  host.headGroup.add(face, antL, antR);
+  const antennae = host.registerPartMesh(new THREE.Mesh(assets.geometries.antennae, assets.materials.antenna), assets.materials.antenna, false);
+  host.headGroup.add(face, antennae);
 
   const wingL = host.registerPartMesh(new THREE.Mesh(assets.geometries.wing, assets.materials.wing), assets.materials.wing, false);
   wingL.position.set(-0.26, 0.52, -0.02);
@@ -1320,13 +1426,8 @@ function buildBee(host: MobModelHost) {
   host.group.add(wingL, wingR);
   host.wingMeshes.push(wingL, wingR);
 
-  for (let i = -1; i <= 1; i++) {
-    const l = host.registerPartMesh(new THREE.Mesh(assets.geometries.leg, assets.materials.antenna), assets.materials.antenna, false);
-    l.position.set(-0.10, 0.12, i * 0.13);
-    const r = host.registerPartMesh(new THREE.Mesh(assets.geometries.leg, assets.materials.antenna), assets.materials.antenna, false);
-    r.position.set(0.10, 0.12, i * 0.13);
-    host.group.add(l, r);
-  }
+  const legs = host.registerPartMesh(new THREE.Mesh(assets.geometries.legs, assets.materials.antenna), assets.materials.antenna, false);
+  host.group.add(legs);
 }
 
 function buildSquid(host: MobModelHost) {
