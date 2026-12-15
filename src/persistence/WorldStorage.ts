@@ -408,6 +408,7 @@ export class WorldStorage {
           }
         };
         req.onsuccess = () => resolve(req.result);
+        req.onblocked = () => reject(new Error('IndexedDB open blocked'));
         req.onerror = () => reject(req.error || new Error('Failed to open IndexedDB'));
       } catch (err) {
         reject(err);

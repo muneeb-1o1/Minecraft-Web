@@ -4,8 +4,14 @@ import {
   TILE_SIZE,
   clamp01,
   clampByte,
-  createTilePainterContext
+  createTilePainterContext,
+  packColor32,
+  packRgba32
 } from './TextureUtils';
+
+export interface TextureAtlasOptions {
+  deferPbr?: boolean;
+}
 import { paintNaturalBlockTextures } from './BlockTexturePainters';
 import { paintCraftedBlockTextures } from './CraftedTexturePainters';
 import {
@@ -50,11 +56,17 @@ export class TextureAtlas {
   private emissiveBuffer: Uint8ClampedArray = new Uint8ClampedArray(
     TextureAtlas.ATLAS_SIZE * TextureAtlas.ATLAS_SIZE * 4
   );
+  private dirtyPbrTiles: Uint8Array = new Uint8Array(
+    TextureAtlas.TILES_PER_ROW * TextureAtlas.TILES_PER_ROW
+  );
+  private albedoDataScratch: Uint8ClampedArray | null = null;
+  public isPbrReady: boolean = false;
+  private canMeasurePerf: boolean = false;
 
   // Cache 16x16 RGBA pixel buffers for standalone items so extruded geometry works consistently
   private itemGridCache: Map<number, Uint8ClampedArray> = new Map();
 
-  constructor() {
+  constructor(options?: TextureAtlasOptions) {
     if (typeof document === 'undefined') {
       this.canvas = {} as HTMLCanvasElement;
       this.ctx = {} as CanvasRenderingContext2D;
@@ -73,34 +85,20 @@ export class TextureAtlas {
       this.emissiveTexture = new THREE.CanvasTexture(this.emissiveCanvas);
       this.metalnessTexture = new THREE.CanvasTexture(this.metalnessCanvas);
       this.crackTexture = new THREE.CanvasTexture(this.canvas);
+      this.isPbrReady = !options?.deferPbr;
       return;
     }
 
-    const canMeasurePerf =
+    this.canMeasurePerf =
       typeof document !== 'undefined' &&
       typeof performance !== 'undefined' &&
       typeof performance.mark === 'function' &&
       typeof performance.measure === 'function';
-    const markPerf = (name: string) => {
-      if (!canMeasurePerf) return;
-      try {
-        performance.mark(name);
-      } catch {
-        // Ignore Performance API errors
-      }
-    };
-    const measurePerf = (name: string, startMark: string, endMark: string) => {
-      if (!canMeasurePerf) return;
-      try {
-        performance.measure(name, startMark, endMark);
-      } catch {
-        // Ignore Performance API errors
-      }
-    };
 
-    markPerf('mc:texture-atlas:start');
+    this.markPerf('mc:texture-atlas:start');
 
     const size = TextureAtlas.ATLAS_SIZE;
+    const pbrInitSize = options?.deferPbr ? 1 : size;
     this.canvas = document.createElement('canvas');
     this.canvas.width = size;
     this.canvas.height = size;
@@ -108,43 +106,49 @@ export class TextureAtlas {
     this.ctx.imageSmoothingEnabled = false;
 
     this.normalCanvas = document.createElement('canvas');
-    this.normalCanvas.width = size;
-    this.normalCanvas.height = size;
-    this.normalCtx = this.normalCanvas.getContext('2d', { willReadFrequently: true })!;
+    this.normalCanvas.width = pbrInitSize;
+    this.normalCanvas.height = pbrInitSize;
+    this.normalCtx = this.normalCanvas.getContext('2d')!;
     this.normalCtx.imageSmoothingEnabled = false;
 
     this.roughnessCanvas = document.createElement('canvas');
-    this.roughnessCanvas.width = size;
-    this.roughnessCanvas.height = size;
-    this.roughnessCtx = this.roughnessCanvas.getContext('2d', { willReadFrequently: true })!;
+    this.roughnessCanvas.width = pbrInitSize;
+    this.roughnessCanvas.height = pbrInitSize;
+    this.roughnessCtx = this.roughnessCanvas.getContext('2d')!;
     this.roughnessCtx.imageSmoothingEnabled = false;
 
     this.emissiveCanvas = document.createElement('canvas');
     this.emissiveCanvas.width = size;
     this.emissiveCanvas.height = size;
-    this.emissiveCtx = this.emissiveCanvas.getContext('2d', { willReadFrequently: true })!;
+    this.emissiveCtx = this.emissiveCanvas.getContext('2d')!;
     this.emissiveCtx.imageSmoothingEnabled = false;
 
     this.metalnessCanvas = document.createElement('canvas');
-    this.metalnessCanvas.width = size;
-    this.metalnessCanvas.height = size;
-    this.metalnessCtx = this.metalnessCanvas.getContext('2d', { willReadFrequently: true })!;
+    this.metalnessCanvas.width = pbrInitSize;
+    this.metalnessCanvas.height = pbrInitSize;
+    this.metalnessCtx = this.metalnessCanvas.getContext('2d')!;
     this.metalnessCtx.imageSmoothingEnabled = false;
 
     this.heightBuffer.fill(0.5);
     this.roughnessBuffer.fill(0.85);
     this.metalnessBuffer.fill(0.0);
     this.emissiveBuffer.fill(0);
+    this.dirtyPbrTiles.fill(0);
 
-    markPerf('mc:texture-atlas:albedo:start');
+    this.markPerf('mc:texture-atlas:albedo:start');
     this.generateAllTextures();
-    markPerf('mc:texture-atlas:albedo:end');
-    measurePerf('mc:texture-atlas:albedo', 'mc:texture-atlas:albedo:start', 'mc:texture-atlas:albedo:end');
+    this.markPerf('mc:texture-atlas:albedo:end');
+    this.measurePerf('mc:texture-atlas:albedo', 'mc:texture-atlas:albedo:start', 'mc:texture-atlas:albedo:end');
 
-    markPerf('mc:texture-atlas:pbr:start');
-    this.buildNormalRoughnessEmissiveMaps();
-    markPerf('mc:texture-atlas:pbr:end');
-    measurePerf('mc:texture-atlas:pbr', 'mc:texture-atlas:pbr:start', 'mc:texture-atlas:pbr:end');
+    if (options?.deferPbr) {
+      this.buildEmissiveMapOnly();
+    } else {
+      this.markPerf('mc:texture-atlas:pbr:start');
+      this.buildNormalRoughnessEmissiveMaps();
+      this.isPbrReady = true;
+      this.markPerf('mc:texture-atlas:pbr:end');
+      this.measurePerf('mc:texture-atlas:pbr', 'mc:texture-atlas:pbr:start', 'mc:texture-atlas:pbr:end');
+    }
 
     this.texture = new THREE.CanvasTexture(this.canvas);
     this.texture.magFilter = THREE.NearestFilter;
@@ -158,14 +162,14 @@ export class TextureAtlas {
     this.normalTexture.minFilter = THREE.NearestMipmapLinearFilter;
     this.normalTexture.generateMipmaps = true;
     this.normalTexture.colorSpace = THREE.NoColorSpace;
-    this.normalTexture.needsUpdate = true;
+    this.normalTexture.needsUpdate = !options?.deferPbr;
 
     this.roughnessTexture = new THREE.CanvasTexture(this.roughnessCanvas);
     this.roughnessTexture.magFilter = THREE.NearestFilter;
     this.roughnessTexture.minFilter = THREE.NearestMipmapLinearFilter;
     this.roughnessTexture.generateMipmaps = true;
     this.roughnessTexture.colorSpace = THREE.NoColorSpace;
-    this.roughnessTexture.needsUpdate = true;
+    this.roughnessTexture.needsUpdate = !options?.deferPbr;
 
     this.emissiveTexture = new THREE.CanvasTexture(this.emissiveCanvas);
     this.emissiveTexture.magFilter = THREE.NearestFilter;
@@ -179,12 +183,61 @@ export class TextureAtlas {
     this.metalnessTexture.minFilter = THREE.NearestMipmapLinearFilter;
     this.metalnessTexture.generateMipmaps = true;
     this.metalnessTexture.colorSpace = THREE.NoColorSpace;
-    this.metalnessTexture.needsUpdate = true;
+    this.metalnessTexture.needsUpdate = !options?.deferPbr;
 
     this.crackTexture = this.createCrackTexture();
 
-    markPerf('mc:texture-atlas:end');
-    measurePerf('mc:texture-atlas', 'mc:texture-atlas:start', 'mc:texture-atlas:end');
+    this.markPerf('mc:texture-atlas:end');
+    this.measurePerf('mc:texture-atlas', 'mc:texture-atlas:start', 'mc:texture-atlas:end');
+  }
+
+  private markPerf(name: string) {
+    if (!this.canMeasurePerf) return;
+    try {
+      performance.mark(name);
+    } catch {
+      // Ignore Performance API errors
+    }
+  }
+
+  private measurePerf(name: string, startMark: string, endMark: string) {
+    if (!this.canMeasurePerf) return;
+    try {
+      performance.measure(name, startMark, endMark);
+    } catch {
+      // Ignore Performance API errors
+    }
+  }
+
+  public ensurePbrMaps(): boolean {
+    if (this.isPbrReady) return false;
+    this.isPbrReady = true;
+    if (typeof document === 'undefined') return true;
+    const size = TextureAtlas.ATLAS_SIZE;
+    if (this.normalCanvas.width !== size || this.normalCanvas.height !== size) {
+      this.normalCanvas.width = size;
+      this.normalCanvas.height = size;
+      this.normalCtx.imageSmoothingEnabled = false;
+    }
+    if (this.roughnessCanvas.width !== size || this.roughnessCanvas.height !== size) {
+      this.roughnessCanvas.width = size;
+      this.roughnessCanvas.height = size;
+      this.roughnessCtx.imageSmoothingEnabled = false;
+    }
+    if (this.metalnessCanvas.width !== size || this.metalnessCanvas.height !== size) {
+      this.metalnessCanvas.width = size;
+      this.metalnessCanvas.height = size;
+      this.metalnessCtx.imageSmoothingEnabled = false;
+    }
+    this.markPerf('mc:texture-atlas:pbr:start');
+    this.buildNormalRoughnessEmissiveMaps();
+    this.normalTexture.needsUpdate = true;
+    this.roughnessTexture.needsUpdate = true;
+    this.metalnessTexture.needsUpdate = true;
+    this.emissiveTexture.needsUpdate = true;
+    this.markPerf('mc:texture-atlas:pbr:end');
+    this.measurePerf('mc:texture-atlas:pbr', 'mc:texture-atlas:pbr:start', 'mc:texture-atlas:pbr:end');
+    return true;
   }
 
   public setAnisotropy(anisotropy: number) {
@@ -241,55 +294,57 @@ export class TextureAtlas {
   }
 
   private setTileHeight(tileIndex: number, px: number, py: number, h: number) {
-    if (px < 0 || px >= 32 || py < 0 || py >= 32) return;
-    const ox = (tileIndex % TextureAtlas.TILES_PER_ROW) * TextureAtlas.TILE_SIZE;
-    const oy = Math.floor(tileIndex / TextureAtlas.TILES_PER_ROW) * TextureAtlas.TILE_SIZE;
-    this.heightBuffer[(oy + py) * TextureAtlas.ATLAS_SIZE + (ox + px)] = clamp01(h);
+    if ((px | py) < 0 || px >= 32 || py >= 32) return;
+    if (tileIndex >= 0 && tileIndex < 256) this.dirtyPbrTiles[tileIndex] = 1;
+    const ox = (tileIndex & 15) << 5;
+    const oy = (tileIndex >> 4) << 5;
+    this.heightBuffer[((oy + py) << 9) | (ox + px)] = h <= 0 ? 0 : h >= 1 ? 1 : h;
   }
 
   private setTileRoughness(tileIndex: number, px: number, py: number, r: number) {
-    if (px < 0 || px >= 32 || py < 0 || py >= 32) return;
-    const ox = (tileIndex % TextureAtlas.TILES_PER_ROW) * TextureAtlas.TILE_SIZE;
-    const oy = Math.floor(tileIndex / TextureAtlas.TILES_PER_ROW) * TextureAtlas.TILE_SIZE;
-    this.roughnessBuffer[(oy + py) * TextureAtlas.ATLAS_SIZE + (ox + px)] = clamp01(r);
+    if ((px | py) < 0 || px >= 32 || py >= 32) return;
+    if (tileIndex >= 0 && tileIndex < 256) this.dirtyPbrTiles[tileIndex] = 1;
+    const ox = (tileIndex & 15) << 5;
+    const oy = (tileIndex >> 4) << 5;
+    this.roughnessBuffer[((oy + py) << 9) | (ox + px)] = r <= 0 ? 0 : r >= 1 ? 1 : r;
   }
 
   private fillTileRoughness(tileIndex: number, r: number) {
-    const ox = (tileIndex % TextureAtlas.TILES_PER_ROW) * TextureAtlas.TILE_SIZE;
-    const oy = Math.floor(tileIndex / TextureAtlas.TILES_PER_ROW) * TextureAtlas.TILE_SIZE;
+    if (tileIndex >= 0 && tileIndex < 256) this.dirtyPbrTiles[tileIndex] = 1;
+    const ox = (tileIndex & 15) << 5;
+    const oy = (tileIndex >> 4) << 5;
     const v = clamp01(r);
     for (let py = 0; py < 32; py++) {
-      const rowOffset = (oy + py) * TextureAtlas.ATLAS_SIZE + ox;
-      for (let px = 0; px < 32; px++) {
-        this.roughnessBuffer[rowOffset + px] = v;
-      }
+      const rowOffset = ((oy + py) << 9) | ox;
+      this.roughnessBuffer.fill(v, rowOffset, rowOffset + 32);
     }
   }
 
   private setTileMetalness(tileIndex: number, px: number, py: number, m: number) {
-    if (px < 0 || px >= 32 || py < 0 || py >= 32) return;
-    const ox = (tileIndex % TextureAtlas.TILES_PER_ROW) * TextureAtlas.TILE_SIZE;
-    const oy = Math.floor(tileIndex / TextureAtlas.TILES_PER_ROW) * TextureAtlas.TILE_SIZE;
-    this.metalnessBuffer[(oy + py) * TextureAtlas.ATLAS_SIZE + (ox + px)] = clamp01(m);
+    if ((px | py) < 0 || px >= 32 || py >= 32) return;
+    if (tileIndex >= 0 && tileIndex < 256) this.dirtyPbrTiles[tileIndex] = 1;
+    const ox = (tileIndex & 15) << 5;
+    const oy = (tileIndex >> 4) << 5;
+    this.metalnessBuffer[((oy + py) << 9) | (ox + px)] = m <= 0 ? 0 : m >= 1 ? 1 : m;
   }
 
   private fillTileMetalness(tileIndex: number, m: number) {
-    const ox = (tileIndex % TextureAtlas.TILES_PER_ROW) * TextureAtlas.TILE_SIZE;
-    const oy = Math.floor(tileIndex / TextureAtlas.TILES_PER_ROW) * TextureAtlas.TILE_SIZE;
+    if (tileIndex >= 0 && tileIndex < 256) this.dirtyPbrTiles[tileIndex] = 1;
+    const ox = (tileIndex & 15) << 5;
+    const oy = (tileIndex >> 4) << 5;
     const v = clamp01(m);
     for (let py = 0; py < 32; py++) {
-      const rowOffset = (oy + py) * TextureAtlas.ATLAS_SIZE + ox;
-      for (let px = 0; px < 32; px++) {
-        this.metalnessBuffer[rowOffset + px] = v;
-      }
+      const rowOffset = ((oy + py) << 9) | ox;
+      this.metalnessBuffer.fill(v, rowOffset, rowOffset + 32);
     }
   }
 
   private setTileEmissive(tileIndex: number, px: number, py: number, r: number, g: number, b: number, a: number = 255) {
-    if (px < 0 || px >= 32 || py < 0 || py >= 32) return;
-    const ox = (tileIndex % TextureAtlas.TILES_PER_ROW) * TextureAtlas.TILE_SIZE;
-    const oy = Math.floor(tileIndex / TextureAtlas.TILES_PER_ROW) * TextureAtlas.TILE_SIZE;
-    const idx = ((oy + py) * TextureAtlas.ATLAS_SIZE + (ox + px)) * 4;
+    if ((px | py) < 0 || px >= 32 || py >= 32) return;
+    if (tileIndex >= 0 && tileIndex < 256) this.dirtyPbrTiles[tileIndex] = 1;
+    const ox = (tileIndex & 15) << 5;
+    const oy = (tileIndex >> 4) << 5;
+    const idx = (((oy + py) << 9) | (ox + px)) * 4;
     this.emissiveBuffer[idx] = clampByte(r);
     this.emissiveBuffer[idx + 1] = clampByte(g);
     this.emissiveBuffer[idx + 2] = clampByte(b);
@@ -297,8 +352,26 @@ export class TextureAtlas {
   }
 
   private fillTileEmissiveFromAlbedo(tileIndex: number, intensity: number = 1.0) {
-    const ox = (tileIndex % TextureAtlas.TILES_PER_ROW) * TextureAtlas.TILE_SIZE;
-    const oy = Math.floor(tileIndex / TextureAtlas.TILES_PER_ROW) * TextureAtlas.TILE_SIZE;
+    const ox = (tileIndex & 15) << 5;
+    const oy = (tileIndex >> 4) << 5;
+    const atlasBytes = this.albedoDataScratch;
+    if (atlasBytes) {
+      if (tileIndex >= 0 && tileIndex < 256) this.dirtyPbrTiles[tileIndex] = 1;
+      for (let py = 0; py < 32; py++) {
+        const rowBase = ((oy + py) << 9) | ox;
+        for (let px = 0; px < 32; px++) {
+          const idx = (rowBase + px) * 4;
+          const a = atlasBytes[idx + 3];
+          if (a > 10) {
+            this.emissiveBuffer[idx] = clampByte(atlasBytes[idx] * intensity);
+            this.emissiveBuffer[idx + 1] = clampByte(atlasBytes[idx + 1] * intensity);
+            this.emissiveBuffer[idx + 2] = clampByte(atlasBytes[idx + 2] * intensity);
+            this.emissiveBuffer[idx + 3] = clampByte(a);
+          }
+        }
+      }
+      return;
+    }
     const img = this.ctx.getImageData(ox, oy, 32, 32).data;
     for (let py = 0; py < 32; py++) {
       for (let px = 0; px < 32; px++) {
@@ -323,8 +396,8 @@ export class TextureAtlas {
     index: number,
     drawFn: (ctx: CanvasRenderingContext2D, x: number, y: number, tileIndex: number) => void
   ) {
-    const x = (index % TextureAtlas.TILES_PER_ROW) * TextureAtlas.TILE_SIZE;
-    const y = Math.floor(index / TextureAtlas.TILES_PER_ROW) * TextureAtlas.TILE_SIZE;
+    const x = (index & 15) << 5;
+    const y = (index >> 4) << 5;
     this.ctx.save();
     this.ctx.beginPath();
     this.ctx.rect(x, y, TextureAtlas.TILE_SIZE, TextureAtlas.TILE_SIZE);
@@ -334,8 +407,238 @@ export class TextureAtlas {
   }
 
   private generateAllTextures() {
+    const S = TextureAtlas.ATLAS_SIZE;
+    const T = TextureAtlas.TILE_SIZE;
+    const realCtx = this.ctx;
+    const albedoImg =
+      typeof realCtx.createImageData === 'function' && typeof realCtx.putImageData === 'function'
+        ? realCtx.createImageData(S, S)
+        : null;
+    const albedoU32 =
+      albedoImg && albedoImg.data && albedoImg.data.byteLength === S * S * 4
+        ? new Uint32Array(albedoImg.data.buffer, albedoImg.data.byteOffset, S * S)
+        : null;
+
+    if (!albedoImg || !albedoU32) {
+      const painter = createTilePainterContext({
+        drawTile: (index, drawFn) => this.drawTile(index, drawFn),
+        setTileHeight: (tileIndex, px, py, h) => this.setTileHeight(tileIndex, px, py, h),
+        setTileRoughness: (tileIndex, px, py, r) => this.setTileRoughness(tileIndex, px, py, r),
+        fillTileRoughness: (tileIndex, r) => this.fillTileRoughness(tileIndex, r),
+        setTileMetalness: (tileIndex, px, py, m) => this.setTileMetalness(tileIndex, px, py, m),
+        fillTileMetalness: (tileIndex, m) => this.fillTileMetalness(tileIndex, m),
+        setTileEmissive: (tileIndex, px, py, r, g, b, a) => this.setTileEmissive(tileIndex, px, py, r, g, b, a),
+        fillTileEmissiveFromAlbedo: (tileIndex, intensity) => this.fillTileEmissiveFromAlbedo(tileIndex, intensity)
+      });
+      paintNaturalBlockTextures(painter);
+      paintCraftedBlockTextures(painter);
+      return;
+    }
+
+    const albedoBytes = albedoImg.data;
+    this.albedoDataScratch = albedoBytes;
+    const tileFlushImg = realCtx.createImageData(T, T);
+    const tileFlushU32 =
+      tileFlushImg?.data?.byteLength === T * T * 4
+        ? new Uint32Array(tileFlushImg.data.buffer, tileFlushImg.data.byteOffset, T * T)
+        : null;
+
+    let tileX = 0;
+    let tileY = 0;
+    let tileUsedRealCtx = false;
+    let fillColorStr = '#000000';
+    let packedFill = packRgba32(0, 0, 0, 255);
+    let strokeColorStr = '#000000';
+    let curLineWidth = 1;
+    let curFont = '10px sans-serif';
+
+    const promoteToRealCtx = () => {
+      if (tileUsedRealCtx) return;
+      tileUsedRealCtx = true;
+      if (tileFlushImg && tileFlushU32) {
+        for (let py = 0; py < T; py++) {
+          const srcOff = ((tileY + py) << 9) | tileX;
+          tileFlushU32.set(albedoU32.subarray(srcOff, srcOff + T), py * T);
+        }
+        realCtx.putImageData(tileFlushImg, tileX, tileY);
+      }
+      realCtx.save();
+      realCtx.beginPath();
+      realCtx.rect(tileX, tileY, T, T);
+      realCtx.clip();
+      realCtx.fillStyle = fillColorStr;
+      realCtx.strokeStyle = strokeColorStr;
+      realCtx.lineWidth = curLineWidth;
+      realCtx.font = curFont;
+    };
+
+    const fastCtx: any = {
+      get fillStyle() {
+        return fillColorStr;
+      },
+      set fillStyle(val: string | CanvasGradient | CanvasPattern) {
+        if (typeof val === 'string') {
+          fillColorStr = val;
+          packedFill = packColor32(val);
+        } else {
+          promoteToRealCtx();
+        }
+        if (tileUsedRealCtx) {
+          realCtx.fillStyle = val;
+        }
+      },
+      get strokeStyle() {
+        return strokeColorStr;
+      },
+      set strokeStyle(val: string | CanvasGradient | CanvasPattern) {
+        if (typeof val === 'string') strokeColorStr = val;
+        if (tileUsedRealCtx) realCtx.strokeStyle = val;
+      },
+      get lineWidth() {
+        return curLineWidth;
+      },
+      set lineWidth(val: number) {
+        curLineWidth = val;
+        if (tileUsedRealCtx) realCtx.lineWidth = val;
+      },
+      get font() {
+        return curFont;
+      },
+      set font(val: string) {
+        curFont = val;
+        if (tileUsedRealCtx) realCtx.font = val;
+      },
+      createImageData(w: number, h: number) {
+        return realCtx.createImageData(w, h);
+      },
+      putImageData(img: ImageData, dx: number, dy: number) {
+        if (tileUsedRealCtx) {
+          realCtx.putImageData(img, dx, dy);
+          return;
+        }
+        const iw = img.width | 0;
+        const ih = img.height | 0;
+        const startX = Math.max(tileX, dx | 0);
+        const startY = Math.max(tileY, dy | 0);
+        const endX = Math.min(tileX + T, (dx | 0) + iw);
+        const endY = Math.min(tileY + T, (dy | 0) + ih);
+        if (endX <= startX || endY <= startY) return;
+        const srcU32 = new Uint32Array(img.data.buffer, img.data.byteOffset, iw * ih);
+        for (let py = startY; py < endY; py++) {
+          const srcRow = (py - (dy | 0)) * iw;
+          const dstOff = (py << 9) | startX;
+          for (let px = startX; px < endX; px++) {
+            albedoU32[dstOff + (px - startX)] = srcU32[srcRow + (px - (dx | 0))];
+          }
+        }
+      },
+      clearRect(rx: number, ry: number, rw: number, rh: number) {
+        if (tileUsedRealCtx) {
+          realCtx.clearRect(rx, ry, rw, rh);
+          return;
+        }
+        const x0 = Math.max(tileX, Math.floor(rx));
+        const y0 = Math.max(tileY, Math.floor(ry));
+        const x1 = Math.min(tileX + T, Math.floor(rx + rw));
+        const y1 = Math.min(tileY + T, Math.floor(ry + rh));
+        if (x1 <= x0 || y1 <= y0) return;
+        for (let py = y0; py < y1; py++) {
+          const rowStart = (py << 9) | x0;
+          albedoU32.fill(0, rowStart, rowStart + (x1 - x0));
+        }
+      },
+      fillRect(rx: number, ry: number, rw: number, rh: number) {
+        if (tileUsedRealCtx) {
+          realCtx.fillRect(rx, ry, rw, rh);
+          return;
+        }
+        const x0 = Math.max(tileX, Math.floor(rx));
+        const y0 = Math.max(tileY, Math.floor(ry));
+        const x1 = Math.min(tileX + T, Math.floor(rx + rw));
+        const y1 = Math.min(tileY + T, Math.floor(ry + rh));
+        if (x1 <= x0 || y1 <= y0) return;
+        const sa = (packedFill >>> 24) & 255;
+        if (sa === 0) return;
+        if (sa === 255) {
+          const span = x1 - x0;
+          if (span === 1 && y1 - y0 === 1) {
+            albedoU32[(y0 << 9) | x0] = packedFill;
+            return;
+          }
+          for (let py = y0; py < y1; py++) {
+            const rowStart = (py << 9) | x0;
+            albedoU32.fill(packedFill, rowStart, rowStart + span);
+          }
+          return;
+        }
+        const sr = packedFill & 255;
+        const sg = (packedFill >>> 8) & 255;
+        const sb = (packedFill >>> 16) & 255;
+        const inv = 255 - sa;
+        for (let py = y0; py < y1; py++) {
+          const rowBase = py << 9;
+          for (let px = x0; px < x1; px++) {
+            const byteIdx = (rowBase + px) * 4;
+            const dr = albedoBytes[byteIdx];
+            const dg = albedoBytes[byteIdx + 1];
+            const db = albedoBytes[byteIdx + 2];
+            const da = albedoBytes[byteIdx + 3];
+            albedoBytes[byteIdx] = (sr * sa + dr * inv + 127) / 255;
+            albedoBytes[byteIdx + 1] = (sg * sa + dg * inv + 127) / 255;
+            albedoBytes[byteIdx + 2] = (sb * sa + db * inv + 127) / 255;
+            albedoBytes[byteIdx + 3] = Math.min(255, sa + ((da * inv + 127) / 255));
+          }
+        }
+      },
+      beginPath() {
+        promoteToRealCtx();
+        realCtx.beginPath();
+      },
+      moveTo(mx: number, my: number) {
+        promoteToRealCtx();
+        realCtx.moveTo(mx, my);
+      },
+      lineTo(lx: number, ly: number) {
+        promoteToRealCtx();
+        realCtx.lineTo(lx, ly);
+      },
+      stroke() {
+        promoteToRealCtx();
+        realCtx.stroke();
+      },
+      strokeRect(sx: number, sy: number, sw: number, sh: number) {
+        promoteToRealCtx();
+        realCtx.strokeRect(sx, sy, sw, sh);
+      },
+      fillText(text: string, tx: number, ty: number) {
+        promoteToRealCtx();
+        realCtx.fillText(text, tx, ty);
+      }
+    };
+
+    const drawBufferedTile = (
+      index: number,
+      drawFn: (ctx: CanvasRenderingContext2D, x: number, y: number, tileIndex: number) => void
+    ) => {
+      tileX = (index & 15) << 5;
+      tileY = (index >> 4) << 5;
+      tileUsedRealCtx = false;
+      drawFn(fastCtx as CanvasRenderingContext2D, tileX, tileY, index);
+      if (tileUsedRealCtx) {
+        realCtx.restore();
+        const snap = realCtx.getImageData(tileX, tileY, T, T);
+        if (snap?.data?.byteLength === T * T * 4) {
+          const snapU32 = new Uint32Array(snap.data.buffer, snap.data.byteOffset, T * T);
+          for (let py = 0; py < T; py++) {
+            const dstOff = ((tileY + py) << 9) | tileX;
+            albedoU32.set(snapU32.subarray(py * T, (py + 1) * T), dstOff);
+          }
+        }
+      }
+    };
+
     const painter = createTilePainterContext({
-      drawTile: (index, drawFn) => this.drawTile(index, drawFn),
+      drawTile: drawBufferedTile,
       setTileHeight: (tileIndex, px, py, h) => this.setTileHeight(tileIndex, px, py, h),
       setTileRoughness: (tileIndex, px, py, r) => this.setTileRoughness(tileIndex, px, py, r),
       fillTileRoughness: (tileIndex, r) => this.fillTileRoughness(tileIndex, r),
@@ -346,6 +649,34 @@ export class TextureAtlas {
     });
     paintNaturalBlockTextures(painter);
     paintCraftedBlockTextures(painter);
+    realCtx.putImageData(albedoImg, 0, 0);
+    this.albedoDataScratch = null;
+  }
+
+  private buildEmissiveMapOnly() {
+    const S = TextureAtlas.ATLAS_SIZE;
+    const T = TextureAtlas.TILE_SIZE;
+    const emissiveImg = this.emissiveCtx.createImageData(S, S);
+    const eb = this.emissiveBuffer;
+    const pixelCount = S * S;
+    if (emissiveImg.data.byteLength === pixelCount * 4) {
+      const ed32 = new Uint32Array(emissiveImg.data.buffer, emissiveImg.data.byteOffset, pixelCount);
+      ed32.fill(packRgba32(0, 0, 0, 255));
+      for (let tileIdx = 0; tileIdx < this.dirtyPbrTiles.length; tileIdx++) {
+        if (this.dirtyPbrTiles[tileIdx] === 0) continue;
+        const ox = (tileIdx % TextureAtlas.TILES_PER_ROW) * T;
+        const oy = Math.floor(tileIdx / TextureAtlas.TILES_PER_ROW) * T;
+        for (let py = 0; py < T; py++) {
+          const rowBase = (oy + py) * S + ox;
+          for (let px = 0; px < T; px++) {
+            const bufIdx = rowBase + px;
+            const idx = bufIdx * 4;
+            ed32[bufIdx] = packRgba32(eb[idx], eb[idx + 1], eb[idx + 2], 255);
+          }
+        }
+      }
+    }
+    this.emissiveCtx.putImageData(emissiveImg, 0, 0);
   }
 
   private buildNormalRoughnessEmissiveMaps() {
@@ -357,6 +688,7 @@ export class TextureAtlas {
     const emissiveImg = this.emissiveCtx.createImageData(S, S);
     const metalImg = this.metalnessCtx.createImageData(S, S);
 
+    const pixelCount = S * S;
     const nd = normalImg.data;
     const rd = roughImg.data;
     const ed = emissiveImg.data;
@@ -366,11 +698,27 @@ export class TextureAtlas {
     const mb = this.metalnessBuffer;
     const eb = this.emissiveBuffer;
 
+    const nd32 = nd.byteLength === pixelCount * 4 ? new Uint32Array(nd.buffer, nd.byteOffset, pixelCount) : null;
+    const rd32 = rd.byteLength === pixelCount * 4 ? new Uint32Array(rd.buffer, rd.byteOffset, pixelCount) : null;
+    const ed32 = ed.byteLength === pixelCount * 4 ? new Uint32Array(ed.buffer, ed.byteOffset, pixelCount) : null;
+    const md32 = md.byteLength === pixelCount * 4 ? new Uint32Array(md.buffer, md.byteOffset, pixelCount) : null;
+
+    if (nd32 && rd32 && ed32 && md32) {
+      nd32.fill(packRgba32(128, 128, 255, 128));
+      rd32.fill(packRgba32(217, 217, 217, 255));
+      md32.fill(packRgba32(0, 0, 0, 255));
+      ed32.fill(packRgba32(0, 0, 0, 255));
+    }
+
     // Tile-local clamped Sobel-like derivative avoids normal bleeding across neighbor tiles
     const strength = 3.4;
     for (let ty = 0; ty < TextureAtlas.TILES_PER_ROW; ty++) {
       const oy = ty * T;
       for (let tx = 0; tx < TextureAtlas.TILES_PER_ROW; tx++) {
+        const tileIndex = ty * TextureAtlas.TILES_PER_ROW + tx;
+        if (nd32 && rd32 && ed32 && md32 && this.dirtyPbrTiles[tileIndex] === 0) {
+          continue;
+        }
         const ox = tx * T;
         for (let py = 0; py < T; py++) {
           const gy = oy + py;
@@ -389,40 +737,56 @@ export class TextureAtlas {
 
             const dx = (hL - hR) * strength;
             const dy = (hU - hD) * strength;
-            const invLen = 1.0 / Math.sqrt(dx * dx + dy * dy + 1.0);
 
             const bufIdx = rowBase + gx;
             const idx = bufIdx * 4;
 
-            const nxVal = (dx * invLen * 0.5 + 0.5) * 255;
-            const nyVal = (dy * invLen * 0.5 + 0.5) * 255;
-            const nzVal = (invLen * 0.5 + 0.5) * 255;
+            let nxByte = 128;
+            let nyByte = 128;
+            let nzByte = 255;
+            if (dx !== 0 || dy !== 0) {
+              const invLen = 1.0 / Math.sqrt(dx * dx + dy * dy + 1.0);
+              const nxVal = (dx * invLen * 0.5 + 0.5) * 255;
+              const nyVal = (dy * invLen * 0.5 + 0.5) * 255;
+              const nzVal = (invLen * 0.5 + 0.5) * 255;
+              nxByte = nxVal <= 0 ? 0 : nxVal >= 255 ? 255 : (nxVal + 0.5) | 0;
+              nyByte = nyVal <= 0 ? 0 : nyVal >= 255 ? 255 : (nyVal + 0.5) | 0;
+              nzByte = nzVal <= 0 ? 0 : nzVal >= 255 ? 255 : (nzVal + 0.5) | 0;
+            }
             const hVal = hb[bufIdx] * 255;
+            const hByte = hVal <= 0 ? 0 : hVal >= 255 ? 255 : (hVal + 0.5) | 0;
             const rVal = rb[bufIdx] * 255;
-            const mVal = mb[bufIdx] * 255;
-
-            nd[idx] = nxVal <= 0 ? 0 : nxVal >= 255 ? 255 : (nxVal + 0.5) | 0;
-            nd[idx + 1] = nyVal <= 0 ? 0 : nyVal >= 255 ? 255 : (nyVal + 0.5) | 0;
-            nd[idx + 2] = nzVal <= 0 ? 0 : nzVal >= 255 ? 255 : (nzVal + 0.5) | 0;
-            // Pack height into normalTexture.a so parallax relief + puddle crevice pooling share zero extra samplers
-            nd[idx + 3] = hVal <= 0 ? 0 : hVal >= 255 ? 255 : (hVal + 0.5) | 0;
-
             const rByte = rVal <= 0 ? 0 : rVal >= 255 ? 255 : (rVal + 0.5) | 0;
-            rd[idx] = rByte;
-            rd[idx + 1] = rByte;
-            rd[idx + 2] = rByte;
-            rd[idx + 3] = 255;
-
+            const mVal = mb[bufIdx] * 255;
             const mByte = mVal <= 0 ? 0 : mVal >= 255 ? 255 : (mVal + 0.5) | 0;
-            md[idx] = mByte;
-            md[idx + 1] = mByte;
-            md[idx + 2] = mByte;
-            md[idx + 3] = 255;
 
-            ed[idx] = eb[idx];
-            ed[idx + 1] = eb[idx + 1];
-            ed[idx + 2] = eb[idx + 2];
-            ed[idx + 3] = 255;
+            if (nd32 && rd32 && ed32 && md32) {
+              // Pack height into normalTexture.a so parallax relief + puddle crevice pooling share zero extra samplers
+              nd32[bufIdx] = packRgba32(nxByte, nyByte, nzByte, hByte);
+              rd32[bufIdx] = packRgba32(rByte, rByte, rByte, 255);
+              md32[bufIdx] = packRgba32(mByte, mByte, mByte, 255);
+              ed32[bufIdx] = packRgba32(eb[idx], eb[idx + 1], eb[idx + 2], 255);
+            } else {
+              nd[idx] = nxByte;
+              nd[idx + 1] = nyByte;
+              nd[idx + 2] = nzByte;
+              nd[idx + 3] = hByte;
+
+              rd[idx] = rByte;
+              rd[idx + 1] = rByte;
+              rd[idx + 2] = rByte;
+              rd[idx + 3] = 255;
+
+              md[idx] = mByte;
+              md[idx + 1] = mByte;
+              md[idx + 2] = mByte;
+              md[idx + 3] = 255;
+
+              ed[idx] = eb[idx];
+              ed[idx + 1] = eb[idx + 1];
+              ed[idx + 2] = eb[idx + 2];
+              ed[idx + 3] = 255;
+            }
           }
         }
       }

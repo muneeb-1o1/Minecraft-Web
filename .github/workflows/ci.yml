@@ -31,7 +31,7 @@ jobs:
       - name: Build production bundle
         run: npm run build
 
-      - name: Verify Brotli bundle budget (< 512 KB)
+      - name: Verify Brotli & boot-shell bundle budget (< 512 KB total, < 20 KB boot shell)
         run: |
           node -e '
           const fs = require("fs");
@@ -47,13 +47,46 @@ jobs:
             }
           }
           walk("dist");
+          const assetsDir = path.join("dist", "assets");
+          const files = fs.readdirSync(assetsDir);
+          const indexChunks = files.filter((f) => /^index-.*\.js$/.test(f));
+          const gameEngineChunks = files.filter((f) => /^GameEngine-.*\.js$/.test(f));
+          const indexBr = indexChunks.map((f) => fs.statSync(path.join(assetsDir, f + ".br")).size);
           console.log({
             rawKB: (raw / 1024).toFixed(2),
             gzKB: (gz / 1024).toFixed(2),
-            brKB: (br / 1024).toFixed(2)
+            brKB: (br / 1024).toFixed(2),
+            indexBrBytes: indexBr,
+            gameEngineChunks
           });
-          if (br <= 0 || br > 512 * 1024) {
+          if (br <= 0 || br >= 512 * 1024) {
             console.error("Bundle budget exceeded or empty dist/ .br assets:", br);
             process.exit(1);
           }
+          if (indexChunks.length < 1 || indexBr.some((n) => n <= 0 || n >= 20 * 1024)) {
+            console.error("Boot-shell index chunk budget exceeded:", indexBr);
+            process.exit(1);
+          }
+          if (gameEngineChunks.length !== 1) {
+            console.error("Expected single GameEngine chunk, found:", gameEngineChunks);
+            process.exit(1);
+          }
+          if (!fs.existsSync("dist/sw.js") || fs.readFileSync("dist/sw.js", "utf8").includes("__MC_WEB_CACHE_VERSION__")) {
+            console.error("dist/sw.js missing or unstamped");
+            process.exit(1);
+          }
+          if (!fs.existsSync("dist/_headers")) {
+            console.error("dist/_headers missing");
+            process.exit(1);
+          }
           '
+
+      - name: Run headless Chromium smoke benchmark (if browser available)
+        run: |
+          CHROME=$(command -v google-chrome || command -v chromium || command -v chromium-browser || true)
+          if [ -n "$CHROME" ]; then
+            echo "Running npm run smoke with CHROME_BIN=$CHROME"
+            CHROME_BIN="$CHROME" npm run smoke
+          else
+            echo "No system Chromium/Chrome binary found on runner; skipping browser smoke benchmark."
+          fi

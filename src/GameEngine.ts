@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { TextureAtlas } from './textures/TextureAtlas';
 import { SoundManager } from './audio/SoundManager';
 import { World } from './world/World';
+import { MenuWorldPreloader } from './world/MenuWorldPreloader';
 import { TerrainGenerator, BiomeType } from './world/TerrainGenerator';
 import { CHUNK_VOLUME } from './world/Chunk';
 import { Player } from './player/Player';
@@ -171,7 +172,9 @@ export class Game {
   private lastPausedRenderMs: number = 0;
   private titlePanoramaAngle: number = 0.45;
   private titleWarmupFrames: number = 0;
+  private titleWarmupElapsedMs: number = 0;
   private isPureTitleWorld: boolean = true;
+  private menuPreloader: MenuWorldPreloader | null = null;
   private tempLookDir: THREE.Vector3 = new THREE.Vector3();
   private titleCenter: THREE.Vector3 = new THREE.Vector3(0, 62, 0);
   private shaderZenithScratch: THREE.Color = new THREE.Color(0x4688e8);
@@ -231,7 +234,7 @@ export class Game {
     this.sounds = sounds || new SoundManager();
     this.mainMenu = mainMenu || new MainMenu(this.sounds);
     this.mainMenu.attachSoundManager(this.sounds);
-    this.pendingLaunchMeta = initialPendingLaunch ?? null;
+    this.pendingLaunchMeta = initialPendingLaunch ?? this.mainMenu.pendingWorldLaunch ?? null;
     this.mainMenu.onStartWorld = (meta: WorldSaveMetadata) => {
       if (!this.isBootReady) {
         this.pendingLaunchMeta = meta;
@@ -257,7 +260,12 @@ export class Game {
       void this.startWorld(v1Meta);
     };
     this.mainMenu.onDeleteWorld = (worldId: string) => {
+      this.menuPreloader?.invalidate(worldId);
       void WorldStorage.deleteWorld(worldId);
+    };
+    this.mainMenu.onPreloadHint = (meta: WorldSaveMetadata) => {
+      if (!this.isBootReady || this.isInGame || this.isBenchmarkMode) return;
+      this.ensureMenuPreloader().scheduleCandidate(meta, 40);
     };
     this.mainMenu.onHostRoom = (opts) => this.coop.hostFromMenu(opts);
     this.mainMenu.onJoinRoom = (opts) => this.joinCoopRoom(opts);
@@ -355,14 +363,18 @@ export class Game {
       }
     }
 
+    if (!this.pendingLaunchMeta && this.mainMenu.pendingWorldLaunch) {
+      this.pendingLaunchMeta = this.mainMenu.pendingWorldLaunch;
+    }
+
     this.mainMenu.setBootProgress(42, 'Synthesizing PBR Textures & Audio...');
     this.initSystems();
     this.initEvents();
     this.loadPersistedOptions();
     if (this.isBenchmarkMode && this.benchPresetOverride) {
-      this.setGraphicsPreset(this.benchPresetOverride as AnyGraphicsPreset);
+      this.setGraphicsPreset(this.benchPresetOverride as AnyGraphicsPreset, false, true);
     } else if (this.launchPresetOverride) {
-      this.setGraphicsPreset(this.launchPresetOverride);
+      this.setGraphicsPreset(this.launchPresetOverride, false, true);
     }
     if (this.launchVariantOverride) {
       this.setGraphicsVariant(this.launchVariantOverride);
@@ -483,40 +495,131 @@ export class Game {
 
   private ensureSecondaryGuis(): void {
     if (this.tradingGui && this.furnaceGui && this.chestGui && this.enchantingGui && this.brewingGui) return;
-    this.tradingGui = new TradingGUI(this.player, this.inventory, this.atlas, this.sounds, this.dragDrop);
-    this.furnaceGui = new FurnaceGUI(
-      this.player,
-      this.inventory,
-      this.furnaceManager,
-      this.atlas,
-      this.sounds,
-      this.dragDrop
-    );
-    this.chestGui = new ChestGUI(
-      this.player,
-      this.inventory,
-      this.chestManager,
-      this.atlas,
-      this.sounds,
-      this.dragDrop
-    );
-    this.enchantingGui = new EnchantingGUI(
-      this.player,
-      this.inventory,
-      this.atlas,
-      this.interaction.enchantingManager,
-      this.dragDrop
-    );
-    this.brewingGui = new BrewingGUI(
-      this.player,
-      this.inventory,
-      this.brewingManager,
-      this.atlas,
-      this.sounds,
-      this.dragDrop
-    );
-    this.tradingGui.advancements = this.advancements;
-    this.furnaceGui.advancements = this.advancements;
+    if (!this.tradingGui) {
+      this.tradingGui = new TradingGUI(this.player, this.inventory, this.atlas, this.sounds, this.dragDrop);
+      this.tradingGui.advancements = this.advancements;
+    }
+    if (!this.furnaceGui) {
+      this.furnaceGui = new FurnaceGUI(
+        this.player,
+        this.inventory,
+        this.furnaceManager,
+        this.atlas,
+        this.sounds,
+        this.dragDrop
+      );
+      this.furnaceGui.advancements = this.advancements;
+    }
+    if (!this.chestGui) {
+      this.chestGui = new ChestGUI(
+        this.player,
+        this.inventory,
+        this.chestManager,
+        this.atlas,
+        this.sounds,
+        this.dragDrop
+      );
+    }
+    if (!this.enchantingGui) {
+      this.enchantingGui = new EnchantingGUI(
+        this.player,
+        this.inventory,
+        this.atlas,
+        this.interaction.enchantingManager,
+        this.dragDrop
+      );
+    }
+    if (!this.brewingGui) {
+      this.brewingGui = new BrewingGUI(
+        this.player,
+        this.inventory,
+        this.brewingManager,
+        this.atlas,
+        this.sounds,
+        this.dragDrop
+      );
+    }
+  }
+
+  private warmNextSecondaryGui(): boolean {
+    if (!this.tradingGui) {
+      this.tradingGui = new TradingGUI(this.player, this.inventory, this.atlas, this.sounds, this.dragDrop);
+      this.tradingGui.advancements = this.advancements;
+      return false;
+    }
+    if (!this.furnaceGui) {
+      this.furnaceGui = new FurnaceGUI(
+        this.player,
+        this.inventory,
+        this.furnaceManager,
+        this.atlas,
+        this.sounds,
+        this.dragDrop
+      );
+      this.furnaceGui.advancements = this.advancements;
+      return false;
+    }
+    if (!this.chestGui) {
+      this.chestGui = new ChestGUI(
+        this.player,
+        this.inventory,
+        this.chestManager,
+        this.atlas,
+        this.sounds,
+        this.dragDrop
+      );
+      return false;
+    }
+    if (!this.enchantingGui) {
+      this.enchantingGui = new EnchantingGUI(
+        this.player,
+        this.inventory,
+        this.atlas,
+        this.interaction.enchantingManager,
+        this.dragDrop
+      );
+      return false;
+    }
+    if (!this.brewingGui) {
+      this.brewingGui = new BrewingGUI(
+        this.player,
+        this.inventory,
+        this.brewingManager,
+        this.atlas,
+        this.sounds,
+        this.dragDrop
+      );
+      return true;
+    }
+    return true;
+  }
+
+  private ensureMenuPreloader(): MenuWorldPreloader {
+    if (this.menuPreloader) return this.menuPreloader;
+    this.menuPreloader = new MenuWorldPreloader({
+      getActiveWorld: () => this.world,
+      isInGame: () => this.isInGame,
+      isTitleVistaRevealed: () => this.isVistaRevealed,
+      isPureTitleWorld: () => this.isPureTitleWorld,
+      getConfiguredRenderDistance: () => this.options?.currentRenderDistance || 5,
+      getSmoothLighting: () => this.options?.smoothLighting ?? true,
+      loadWorldState: (worldId: string) => WorldStorage.loadWorld(worldId),
+      onStatusChange: (status) => {
+        if (this.isInGame || !this.isVistaRevealed) return;
+        if (status.state === 'preloading') {
+          this.mainMenu.setVistaWarmupStatus(true, status.label || 'Preloading World...', { keepPillVisible: true });
+        } else if (status.state === 'ready') {
+          this.mainMenu.setVistaWarmupStatus(true, 'World Ready');
+        }
+      }
+    });
+    return this.menuPreloader;
+  }
+
+  private scheduleMenuWorldPreload(delayMs: number = 90) {
+    if (this.isInGame || this.isBenchmarkMode) return;
+    const candidate = this.mainMenu.getPrimaryLaunchCandidate();
+    this.ensureMenuPreloader().scheduleCandidate(candidate, delayMs);
   }
 
   private lastAppliedRenderWidth: number = 0;
@@ -564,7 +667,11 @@ export class Game {
     return { width: dimensions.width, height: dimensions.height };
   }
 
-  public setGraphicsPreset(preset: AnyGraphicsPreset, preserveManualOverride: boolean = false) {
+  public setGraphicsPreset(
+    preset: AnyGraphicsPreset,
+    preserveManualOverride: boolean = false,
+    skipPbrEnsure: boolean = false
+  ) {
     const normalized = normalizeGraphicsPreset(preset);
     this.activeGraphicsPreset = normalized;
     this.desiredExposure = null;
@@ -587,7 +694,7 @@ export class Game {
       this.world.renderDistance = cfg.renderDistance;
       this.world.pruneChunksOutsideRenderDistance?.(this.player?.position.x, this.player?.position.z);
     }
-    this.world.setGraphicsPreset(normalized);
+    this.world.setGraphicsPreset(normalized, { skipPbrEnsure });
     this.world.setGraphicsVariant(this.activeGraphicsVariant, normalized);
     this.world.setCutoutShadows(cfg.cutoutShadows);
     this.player?.setDynamicTorchEnabled(cfg.dynamicLightCount > 0);
@@ -779,13 +886,15 @@ export class Game {
   }
 
   private initCoreSystems() {
-    this.atlas = new TextureAtlas();
+    this.atlas = new TextureAtlas({ deferPbr: true });
     this.controls = new Controls(this.canvas);
     this.crafting = new CraftingManager();
     this.inventory = new Inventory();
 
-    // Seed 2026 creates a scenic lake/cherry/alpine vista around spawn
-    this.world = new World(this.scene, this.atlas, 2026, 'default');
+    // Seed 2026 (or already-queued launch target) creates terrain around spawn cleanly
+    const initialSeed = this.pendingLaunchMeta?.seed ?? 2026;
+    const initialWorldType = this.pendingLaunchMeta?.worldType ?? 'default';
+    this.world = new World(this.scene, this.atlas, initialSeed, initialWorldType);
     this.world.setMaxAnisotropy?.(this.renderBackend.capabilities.maxAnisotropy);
     this.dayNight = new DayNightCycle(this.scene);
 
@@ -939,23 +1048,28 @@ export class Game {
   private initContainerAndGameplayCallbacks() {
     // Container Interactions
     this.interaction.onOpenTrading = () => {
-      this.ensureSecondaryGuis();
+      this.mainMenu.pendingWorldLaunch = null;
+    this.ensureSecondaryGuis();
       this.tradingGui?.open();
     };
     this.interaction.onOpenFurnace = (pos) => {
-      this.ensureSecondaryGuis();
+      this.mainMenu.pendingWorldLaunch = null;
+    this.ensureSecondaryGuis();
       this.furnaceGui?.open(pos);
     };
     this.interaction.onOpenChest = (pos) => {
-      this.ensureSecondaryGuis();
+      this.mainMenu.pendingWorldLaunch = null;
+    this.ensureSecondaryGuis();
       this.chestGui?.open(pos);
     };
     this.interaction.onOpenEnchanting = (pos) => {
-      this.ensureSecondaryGuis();
+      this.mainMenu.pendingWorldLaunch = null;
+    this.ensureSecondaryGuis();
       this.enchantingGui?.open(pos);
     };
     this.interaction.onOpenBrewing = (pos) => {
-      this.ensureSecondaryGuis();
+      this.mainMenu.pendingWorldLaunch = null;
+    this.ensureSecondaryGuis();
       this.brewingGui?.open(pos);
     };
 
@@ -975,7 +1089,8 @@ export class Game {
 
     // Mobs
     this.mobManager.onVillagerInteract = () => {
-      this.ensureSecondaryGuis();
+      this.mainMenu.pendingWorldLaunch = null;
+    this.ensureSecondaryGuis();
       this.tradingGui?.open();
     };
     this.mobManager.onPlayerDamage = (dmg) => this.player.takeDamage(dmg);
@@ -1103,6 +1218,10 @@ export class Game {
     };
 
     this.controls.onPointerLock = () => {
+      if (!this.atlas.isPbrReady && this.activeGraphicsPreset !== 'potato' && this.activeGraphicsPreset !== 'low') {
+        this.atlas.ensurePbrMaps();
+      }
+
       if (this.isInGame) {
         this.pauseMenu.close();
         document.getElementById('options-screen')?.classList.add('hidden');
@@ -1129,6 +1248,10 @@ export class Game {
     };
 
     this.controls.onToggleDebug = () => {
+      if (!this.atlas.isPbrReady && this.activeGraphicsPreset !== 'potato' && this.activeGraphicsPreset !== 'low') {
+        this.atlas.ensurePbrMaps();
+      }
+
       if (this.isInGame) {
         this.debugScreen.toggle();
       }
@@ -1357,7 +1480,7 @@ export class Game {
         this.isBenchmarkMode || this.benchPresetOverride
           ? 'medium'
           : detectRecommendedPreset({ rendererStr, maxTextureSize, isMobile: mobile });
-      this.setGraphicsPreset(recommended);
+      this.setGraphicsPreset(recommended, false, true);
       this.setGraphicsVariant('photoreal');
     }
 
@@ -1371,12 +1494,14 @@ export class Game {
 
   private setupTitleVista() {
     this.world.renderDistance = 3;
-    // Warm center chunk + cardinal neighbors immediately and stream remaining vista chunks on Web Workers
+    // Warm center chunk immediately and dispatch surrounding 3D panorama + LODs cleanly on Web Workers
     this.world.generateImmediateSpawnArea(0, 0, { centerOnly: this.world.hasActiveWorkers() });
-    this.world.updateAroundPlayer(0, 0, 0.016);
+    this.world.updateAroundPlayer(0, 0, 0.016, true, 0, -1);
     const spawn = this.world.getSafeSpawnLocation(0, 0);
     this.titleCenter.set(spawn.x, Math.max(TerrainGenerator.SEA_LEVEL + 4, spawn.y + 3), spawn.z);
     this.titleWarmupFrames = 0;
+    this.titleWarmupElapsedMs = 0;
+    this.isVistaRevealed = false;
     this.mainMenu.setVistaWarmupStatus(false, 'Streaming 3D Vista...');
     // Warm golden-hour sunlight slicing across terrain & lakes for the title panorama
     this.dayNight.time = 11350;
@@ -1384,6 +1509,7 @@ export class Game {
     this.dayNight.update(0, this.titleCenter, 1.0, 'overworld');
     this.player.handContainer.visible = false;
     this.player.playerModel.group.visible = false;
+    this.scheduleMenuWorldPreload(120);
   }
 
   private initEvents() {
@@ -1527,6 +1653,7 @@ export class Game {
       };
 
       await WorldStorage.saveWorld(this.currentWorldMeta.id, state);
+      this.menuPreloader?.invalidate(this.currentWorldMeta.id);
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       recordDiagnosticEvent('saveCurrentWorld', msg, err instanceof Error ? err.stack : undefined);
@@ -1544,14 +1671,9 @@ export class Game {
     if (!this.isBootReady) {
       await this.bootPromise;
     }
+    this.mainMenu.pendingWorldLaunch = null;
     this.ensureSecondaryGuis();
     this.mainMenu.hideTitleScreen();
-    this.isInGame = true;
-    this.simClock.reset(true);
-    this.currentWorldMeta = meta;
-    this.autoSaveTimer = 30.0;
-    this.hudVisible = true;
-    this.hud.setHudVisible(true);
     this.fpsGuardian.notifySpawnOrTransition(2.5);
 
     if (!this.storageCheckedOnce && meta.id !== '__bench__' && meta.id !== '__coop_guest__') {
@@ -1565,9 +1687,22 @@ export class Game {
     }
 
     const saved =
-      meta.id === '__bench__' || meta.id === '__coop_guest__'
+      meta.isNewWorld || meta.id === '__bench__' || meta.id === '__coop_guest__'
         ? null
-        : await WorldStorage.loadWorld(meta.id);
+        : await (this.menuPreloader
+            ? this.menuPreloader.consumeSavedState(meta)
+            : WorldStorage.loadWorld(meta.id));
+    const prewarmedPayload = this.menuPreloader
+      ? this.menuPreloader.consumePrewarmedChunks(meta, saved)
+      : null;
+    this.menuPreloader?.cancel();
+
+    this.isInGame = true;
+    this.simClock.reset(true);
+    this.currentWorldMeta = meta;
+    this.autoSaveTimer = 30.0;
+    this.hudVisible = true;
+    this.hud.setHudVisible(true);
 
     // Reset interaction transient entities
     for (const item of this.interaction.itemEntities) item.dispose();
@@ -1582,21 +1717,23 @@ export class Game {
     this.interaction.minecarts = [];
 
     const canReuseWorld =
-      this.isPureTitleWorld &&
+      (this.isPureTitleWorld || this.world.chunks.size === 0) &&
       !saved &&
       !this.benchPresetOverride &&
       this.world.generator.seed === meta.seed &&
       this.world.generator.worldType === meta.worldType &&
       this.world.currentDimension === 'overworld' &&
-      this.world.getDeltaCount() === 0 &&
-      this.world.chunks.size > 0;
+      this.world.getDeltaCount() === 0;
     this.isPureTitleWorld = false;
 
     this.mobManager.dispose();
     if (!canReuseWorld) {
-      // Reinitialize world with chosen seed & worldType
+      // Reuse hot Web Workers cleanly across worlds instead of spawning cold worker threads
+      const recycledWorkers = this.world.detachWorkerPool();
       this.world.dispose();
-      this.world = new World(this.scene, this.atlas, meta.seed, meta.worldType);
+      this.world = new World(this.scene, this.atlas, meta.seed, meta.worldType, {
+        existingWorkers: recycledWorkers
+      });
     }
     this.world.smoothLighting = this.options.smoothLighting;
     this.world.waterShimmer = this.options.waterShimmer;
@@ -1639,7 +1776,8 @@ export class Game {
     };
     this.interaction.mobManager = this.mobManager;
     this.mobManager.onVillagerInteract = () => {
-      this.ensureSecondaryGuis();
+      this.mainMenu.pendingWorldLaunch = null;
+    this.ensureSecondaryGuis();
       this.tradingGui?.open();
     };
     this.mobManager.onPlayerDamage = (dmg) => this.player.takeDamage(dmg);
@@ -1698,6 +1836,9 @@ export class Game {
       if (migrated.dimension && migrated.dimension !== 'overworld') {
         this.world.switchDimension(migrated.dimension);
       }
+      if (prewarmedPayload && prewarmedPayload.chunks.length > 0 && prewarmedPayload.dimension === this.world.currentDimension) {
+        this.world.adoptPrewarmedChunks(prewarmedPayload.chunks);
+      }
 
       this.player.gameMode = migrated.player.gameMode || meta.gameMode;
       this.player.isFlying = migrated.player.isFlying;
@@ -1729,7 +1870,7 @@ export class Game {
       this.weatherSystem.setWeather(migrated.weather || 'clear');
 
       const [px, py, pz] = migrated.player.pos;
-      this.world.generateImmediateSpawnArea(px >> 4, pz >> 4);
+      this.world.generateImmediateSpawnArea(px >> 4, pz >> 4, { centerOnly: this.world.hasActiveWorkers() });
       this.world.updateAroundPlayer(px, pz, 0.016);
       this.player.setPosition(px, py, pz);
 
@@ -1775,7 +1916,10 @@ export class Game {
       this.inventory.clear();
       this.inventory.initDefaultStartingItems();
 
-      this.world.generateImmediateSpawnArea(0, 0);
+      if (prewarmedPayload && prewarmedPayload.chunks.length > 0 && prewarmedPayload.dimension === this.world.currentDimension) {
+        this.world.adoptPrewarmedChunks(prewarmedPayload.chunks);
+      }
+      this.world.generateImmediateSpawnArea(0, 0, { centerOnly: this.world.hasActiveWorkers() });
       this.world.updateAroundPlayer(0, 0, 0.016);
       const spawnLoc = this.world.getSafeSpawnLocation(0, 0);
       this.player.setPosition(spawnLoc.x + 0.5, spawnLoc.y + 1.2, spawnLoc.z + 0.5);
@@ -1862,6 +2006,10 @@ export class Game {
       this.lastTime = now;
 
       this.atlas.update(dt, timeSec);
+
+      if (!this.atlas.isPbrReady && this.activeGraphicsPreset !== 'potato' && this.activeGraphicsPreset !== 'low') {
+        this.atlas.ensurePbrMaps();
+      }
 
       if (this.isInGame) {
         const coopActive = Boolean(this.multiplayer?.isActive);
@@ -2144,16 +2292,18 @@ export class Game {
         );
         if (this.titleWarmupFrames >= 0) {
           this.titleWarmupFrames++;
-          if (this.titleWarmupFrames >= 1) {
+          this.titleWarmupElapsedMs += rawDtMs;
+          const mountedCore = this.world.countMountedChunksInRadius(0, 0, 1);
+          if (this.titleWarmupFrames >= 2 && (mountedCore >= 9 || this.titleWarmupElapsedMs >= 1400)) {
             this.titleWarmupFrames = -1;
             this.isVistaRevealed = true;
             this.revealCanvasVista();
             this.mainMenu.dismissBootSplash();
             this.mainMenu.setVistaWarmupStatus(true, 'World Ready');
           }
-        }
-        if (this.isVistaRevealed) {
-          this.mainMenu.setVistaWarmupStatus(true, 'World Ready');
+        } else if (this.isVistaRevealed) {
+          // Warm one secondary container GUI per idle frame after vista reveal so clicking Play never stalls
+          this.warmNextSecondaryGui();
         }
 
         this.dayNight.update(dt, this.titleCenter, 1.0, 'overworld', 0.68);
@@ -2316,6 +2466,7 @@ export class Game {
   }
 
   public dispose() {
+    this.menuPreloader?.dispose();
     this.coop.teardown();
     MobResourceCache.onMaterialCreated = null;
     this.dayNight?.dispose();
