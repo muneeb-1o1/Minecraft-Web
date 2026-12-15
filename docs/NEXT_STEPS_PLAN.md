@@ -69,15 +69,29 @@ All changes in Wave Next-1 and Wave Next-2+ must uphold the invariants in `AGENT
 
 ---
 
-## 4. Wave Next-2+ Follow-On Opportunities
+## 4. Wave Next-2 Implemented Changes (`N2-1` .. `N2-5`)
 
-Any Wave Next-2+ optimization must be driven strictly by measurements observed via `npm run smoke`:
+Merged via `#38` (`d6e9d03`) and `#39` (`f47658c`):
+- **`N2-1` & `N2-2` (`#38`):** Section-sparse lazy `Chunk` backing (`sectionBlocks` / `sectionLight` / `sectionRgbLight`), `compactSections()`, raw-array caller updates, CPU-scaled Web Worker pool (`computeChunkWorkerPoolSize`), forward-cone look-ahead prioritization (`computeChunkPriorityScore`), and stale worker request cancellation (`cancel` IPC).
+- **`N2-3` .. `N2-5` (`#39`):** Hot-path allocation audit (caller-reused flow vectors & particle pooling), frustum/distance section culling in `World.updateSectionVisibility`, merged static `MobModelBuilder` meshes for draw-call reduction, and `scripts/smoke-bench.mjs --soak` (`npm run smoke:soak`) stability metrics.
 
-1. **Conditional PBR / `OffscreenCanvas` TextureAtlas Synthesis (R3 Rule):**
-   - Only defer `buildNormalRoughnessEmissiveMaps()` or offload `TextureAtlas` synthesis to an `OffscreenCanvas` worker if `npm run smoke` measures **`textureAtlasMs > 150` ms** **and** deferring measurably reduces `enterWorldMs` without regressing `bootMs`.
-2. **Preload Priority Tuning (`injectCriticalPreloadsPlugin`):**
-   - Evaluate from `npm run smoke` telemetry whether preloading `ChunkWorker-*.js` (loaded via `new Worker(...)` rather than main-thread ES import) or `GameEngine-*.js` helps `enterWorldMs` or competes with initial menu paint (`bootMs`), and narrow `priorityPatterns` only if measured evidence warrants it.
-3. **CI Bundle & Smoke Telemetry Parity:**
-   - Extend `.github/workflows/ci.yml` with explicit boot-shell checks (`index-*.js` `< 20 KB`, zero `three-core`, single `GameEngine-*.js`, stamped `sw.js`, `_headers`) and run `npm run smoke` whenever `/usr/bin/google-chrome` or `/usr/bin/chromium` is present on the runner.
-4. **Post-Boot Engine Startup Smoothing:**
-   - Profile secondary GUI initialization (`TradingGUI`, `FurnaceGUI`, `ChestGUI`, `EnchantingGUI`, `BrewingGUI`), worker pool warmup, and initial spawn-vista meshing inside `GameEngine` without splitting `GameEngine` into multiple dynamic chunks.
+---
+
+## 5. Wave Next-3 Implemented Changes (`N3-1` .. `N3-4`)
+
+Triggered directly by `npm run smoke` telemetry on `f47658c` (`textureAtlasMs: 544.5 ms > 150 ms`, `bootMs: 716 ms`, `enterWorldMs: 11230 ms`):
+
+1. **`N3-1` — Zero-Skia Buffered `TextureAtlas` & Conditional Deferred PBR (`src/textures/TextureAtlas.ts`, `src/textures/TextureUtils.ts`, `src/world/World.ts`):**
+   - Replaced per-pixel Canvas2D `fillRect(1,1)` and RegExp `parseColor()` calls in tile painters with packed `Uint32Array` backing buffers (`packColor32`, single `putImageData` flush, with seamless real-context fallback for the 5 vector/text tiles).
+   - Added `{ deferPbr?: boolean }` + idempotent `ensurePbrMaps()` so `potato`/`low` presets skip normal/roughness/metalness `512x512` synthesis and GPU mipmap uploads cleanly, while upgrading automatically when selecting `medium+`.
+   - Measured improvement in headless Chromium (`npm run smoke`): **`textureAtlasMs` `544.5 ms -> 118.3–172.1 ms` (`-68%` to `-78%`)**; **`bootMs` `716 ms -> 200–316 ms`**.
+2. **`N3-2` — Seamless 3D Menu Reveal (`index.html`, `src/styles/main.css`, `src/ui/MainMenu.ts`, `src/GameEngine.ts`):**
+   - Added deep twilight `#critical-boot-css` backdrop and `.title-screen-container.vista-warming` crossfade veil so first paint has zero flat-gradient flash.
+   - Deferred `#webgl-canvas.vista-ready` reveal until core 3×3 spawn vista chunks mount (with a `1400 ms` safety ceiling) so the menu transitions directly onto a cohesive 3D panorama instead of streaming chunks piecemeal in void.
+3. **`N3-3` — Background Playable World Preloading & Hot Worker Pool Reuse (`src/world/MenuWorldPreloader.ts`, `src/world/World.ts`, `src/GameEngine.ts`, `src/ui/MainMenu.ts`):**
+   - Added `MenuWorldPreloader` (prefetches saved world state via `WorldStorage.loadWorld`, runs `generate` + `meshSections` around saved player position on idle Web Workers, emits `onPreloadHint` from world/co-op selection, and cancels safely on target change or `dispose()`).
+   - Added `World.detachWorkerPool()` + `existingWorkers` reuse (`globalWorldRequestId` monotonic IDs), `World.adoptPrewarmedChunks()`, incremental idle `warmNextSecondaryGui()`, immediate `MainMenu.pendingWorldLaunch` tracking, and `{ centerOnly: this.world.hasActiveWorkers() }` spawn streaming.
+   - Measured improvement in headless Chromium (`npm run smoke` / `npm run smoke:soak`): **`enterWorldMs` `11230 ms -> 5882–6593 ms` (`-41%` to `-48%`)**, 15s soak `ok: true`, `heapGrowthMB: -5.95` to `1.24`, `domNodeGrowth: 0`, `errors: []`.
+4. **`N3-4` — CI Boot-Shell & Smoke Telemetry Parity (`.github/workflows/ci.yml`, `vite.config.ts`):**
+   - Evaluated `injectCriticalPreloadsPlugin()` (`ChunkWorker` preload retained alongside `three-core` and `GameEngine` to keep worker startup warm for `enterWorldMs`).
+   - Extended `.github/workflows/ci.yml` to enforce `< 20 KB` boot-shell `.br`, single `GameEngine-*.js`, stamped `sw.js`, `_headers`, `< 512 KB` total `.br`, and execute `npm run smoke` when Chrome/Chromium is present on the runner.

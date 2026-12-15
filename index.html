@@ -11,7 +11,7 @@
   <link rel="icon" type="image/svg+xml" href="/icon.svg">
   <link rel="apple-touch-icon" href="/icon.svg">
   <link rel="manifest" href="/manifest.webmanifest">
-  <style id="critical-boot-css">html,body{margin:0;padding:0;width:100%;height:100%;overflow:hidden;background:#0d1424;color:#fff;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif}.hidden{display:none!important}#game-container{position:fixed;inset:0;background:linear-gradient(180deg,#5b9bd5 0%,#8dc3ed 52%,#f4d79e 88%,#4c7a38 100%)}#webgl-canvas{opacity:0;transition:opacity 0.28s ease}#webgl-canvas.vista-ready{opacity:1}#title-screen{position:fixed;inset:0;z-index:100;display:flex;align-items:center;justify-content:center}</style>
+  <style id="critical-boot-css">html,body{margin:0;padding:0;width:100%;height:100%;overflow:hidden;background:#070b14;color:#fff;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif}.hidden{display:none!important}#game-container{position:fixed;inset:0;background:radial-gradient(ellipse at 50% 38%,#1e314e 0%,#0e192d 55%,#070b14 100%)}#webgl-canvas{opacity:0;transition:opacity 0.55s cubic-bezier(0.22,1,0.36,1)}#webgl-canvas.vista-ready{opacity:1}#title-screen{position:fixed;inset:0;z-index:100;display:flex;align-items:center;justify-content:center}.title-screen-container.vista-warming .title-panorama-overlay{background:radial-gradient(circle at 50% 38%,rgba(28,48,82,.72) 0%,rgba(10,16,28,.96) 76%),linear-gradient(180deg,rgba(16,28,48,.92) 0%,rgba(8,12,20,.98) 100%)}</style>
   <link rel="stylesheet" href="/src/styles/main.css">
 </head>
 <body>
@@ -657,7 +657,7 @@
   </div>
 
   <!-- Main Title Screen -->
-  <div id="title-screen" class="title-screen-container">
+  <div id="title-screen" class="title-screen-container vista-warming">
     <div class="title-panorama-overlay"></div>
     <div class="title-top-actions">
       <button type="button" class="title-pill-btn" id="title-fullscreen-btn" title="Toggle Fullscreen">&#x26F6; Fullscreen</button>
@@ -685,7 +685,7 @@
         <button class="mc-btn title-btn title-btn-milestone" id="play-v1-btn">v1.0.0 Archive</button>
       </div>
 
-      <div id="vista-warming-pill" class="vista-warming-pill ready hidden">Streaming 3D Vista...</div>
+      <div id="vista-warming-pill" class="vista-warming-pill">Preparing 3D World...</div>
 
       <div class="title-footer">
         <span>Minecraft Web &bull; Horizon Edition</span>

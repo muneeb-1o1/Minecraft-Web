@@ -15,6 +15,7 @@ export interface WorldSaveMetadata {
   gameMode: 'survival' | 'creative';
   worldType: 'default' | 'flat' | 'amplified';
   lastPlayed: number;
+  isNewWorld?: boolean;
 }
 
 export class MainMenu {
@@ -42,7 +43,9 @@ export class MainMenu {
   private loadingStatus: HTMLElement | null = null;
 
   private selectedWorldId: string | null = null;
+  public pendingWorldLaunch: WorldSaveMetadata | null = null;
   public onStartWorld?: (meta: WorldSaveMetadata) => Promise<void> | void;
+  public onPreloadHint?: (meta: WorldSaveMetadata) => void;
   public onPlayV1Local?: () => void;
   public onHostRoom?: (opts: { playerName: string; worldMeta?: WorldSaveMetadata; pvp: boolean; relayUrl?: string; preferredMode?: 'creative' | 'survival' }) => Promise<void> | void;
   public onJoinRoom?: (opts: { roomCode: string; playerName: string; relayUrl?: string }) => Promise<void> | void;
@@ -149,7 +152,8 @@ export class MainMenu {
     }
   }
 
-  public setVistaWarmupStatus(ready: boolean, label?: string) {
+  public setVistaWarmupStatus(ready: boolean, label?: string, opts?: { keepPillVisible?: boolean }) {
+    this.titleScreenEl?.classList?.toggle('vista-warming', !ready);
     if (!this.vistaWarmingPill && typeof document !== 'undefined') {
       this.vistaWarmingPill = document.getElementById('vista-warming-pill');
     }
@@ -157,8 +161,24 @@ export class MainMenu {
     if (label) {
       this.vistaWarmingPill.textContent = label;
     }
-    this.vistaWarmingPill.classList.toggle('ready', ready);
-    this.vistaWarmingPill.classList.toggle('hidden', ready);
+    const hidePill = ready && !opts?.keepPillVisible;
+    this.vistaWarmingPill.classList.toggle('ready', hidePill);
+    this.vistaWarmingPill.classList.toggle('hidden', hidePill);
+  }
+
+  public getPrimaryLaunchCandidate(): WorldSaveMetadata {
+    const worlds = this.loadWorldsFromStorage();
+    if (worlds.length > 0) {
+      return { ...worlds.slice().sort((a, b) => (b.lastPlayed || 0) - (a.lastPlayed || 0))[0] };
+    }
+    return {
+      id: '__default_preview__',
+      name: 'Horizon Survival',
+      seed: 2026,
+      gameMode: 'survival',
+      worldType: 'default',
+      lastPlayed: 0
+    };
   }
 
   public syncQuickPlayLabel() {
@@ -221,10 +241,12 @@ export class MainMenu {
       this.sounds.playClick();
       const worlds = this.loadWorldsFromStorage();
       let targetWorld: WorldSaveMetadata;
+      let isFreshWorld = false;
       if (worlds.length > 0) {
         const latest = worlds.slice().sort((a, b) => (b.lastPlayed || 0) - (a.lastPlayed || 0))[0];
         targetWorld = { ...latest, lastPlayed: Date.now() };
       } else {
+        isFreshWorld = true;
         targetWorld = {
           id: `world_${Date.now()}`,
           name: 'Horizon Survival',
@@ -236,7 +258,7 @@ export class MainMenu {
       }
       this.saveWorldToStorage(targetWorld);
       this.syncQuickPlayLabel();
-      this.launchWorld(targetWorld);
+      this.launchWorld(isFreshWorld ? { ...targetWorld, isNewWorld: true } : targetWorld);
     });
 
     // 1. Singleplayer
@@ -436,6 +458,17 @@ export class MainMenu {
       }
     });
 
+    this.coopHostWorldSelect?.addEventListener('change', () => {
+      const selectedId = this.coopHostWorldSelect?.value || '';
+      if (!selectedId || selectedId === '__preset_creative__' || selectedId === '__preset_survival__') {
+        return;
+      }
+      const match = this.loadWorldsFromStorage().find((w) => w.id === selectedId);
+      if (match) {
+        this.onPreloadHint?.({ ...match });
+      }
+    });
+
     // Options Done
     document.getElementById('options-done-btn')?.addEventListener('click', () => {
       this.sounds.playClick();
@@ -581,7 +614,7 @@ export class MainMenu {
 
       this.saveWorldToStorage(meta);
       this.createWorldScreenEl.classList.add('hidden');
-      this.launchWorld(meta);
+      this.launchWorld({ ...meta, isNewWorld: true });
     });
 
     if (typeof window !== 'undefined') {
@@ -679,6 +712,7 @@ export class MainMenu {
         this.selectedWorldId = w.id;
         if (playBtn) playBtn.disabled = false;
         if (exportBtn) exportBtn.disabled = false;
+        this.onPreloadHint?.({ ...w });
       });
 
       item.addEventListener('dblclick', () => {
@@ -711,12 +745,20 @@ export class MainMenu {
   }
 
   public saveWorldToStorage(meta: WorldSaveMetadata) {
+    const persisted: WorldSaveMetadata = {
+      id: meta.id,
+      name: meta.name,
+      seed: meta.seed,
+      gameMode: meta.gameMode,
+      worldType: meta.worldType,
+      lastPlayed: meta.lastPlayed
+    };
     const worlds = this.loadWorldsFromStorage();
-    const existingIdx = worlds.findIndex(w => w.id === meta.id);
+    const existingIdx = worlds.findIndex(w => w.id === persisted.id);
     if (existingIdx >= 0) {
-      worlds[existingIdx] = meta;
+      worlds[existingIdx] = persisted;
     } else {
-      worlds.unshift(meta);
+      worlds.unshift(persisted);
     }
     localStorage.setItem('minecraft_worlds', JSON.stringify(worlds));
     this.syncQuickPlayLabel();
@@ -724,6 +766,7 @@ export class MainMenu {
 
   public async launchWorld(meta: WorldSaveMetadata) {
     this.isBootSplashVisible = false;
+    this.pendingWorldLaunch = meta;
     this.titleScreenEl.classList.add('hidden');
     if (this.loadingScreenEl) {
       this.loadingScreenEl.classList.remove('hidden', 'fade-out', 'boot-active');

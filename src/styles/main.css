@@ -82,7 +82,7 @@ html, body {
   height: 100dvh;
   z-index: 1;
   overflow: hidden;
-  background: linear-gradient(180deg, #5b9bd5 0%, #8dc3ed 52%, #f4d79e 88%, #4c7a38 100%);
+  background: radial-gradient(ellipse at 50% 38%, #1e314e 0%, #0e192d 55%, #070b14 100%);
   touch-action: none;
   user-select: none;
   -webkit-user-select: none;
@@ -97,7 +97,7 @@ html, body {
   top: 0 !important;
   left: 0 !important;
   opacity: 0;
-  transition: opacity 0.28s ease;
+  transition: opacity 0.55s cubic-bezier(0.22, 1, 0.36, 1);
   touch-action: none;
   user-select: none;
   -webkit-user-select: none;
@@ -609,6 +609,13 @@ html, body {
     linear-gradient(to bottom, rgba(6, 10, 18, 0.25) 0%, transparent 25%, transparent 72%, rgba(6, 10, 18, 0.65) 100%);
   z-index: 1;
   pointer-events: none;
+  transition: background 0.55s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.55s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.title-screen-container.vista-warming .title-panorama-overlay {
+  background:
+    radial-gradient(circle at 50% 38%, rgba(28, 48, 82, 0.72) 0%, rgba(10, 16, 28, 0.96) 76%),
+    linear-gradient(180deg, rgba(16, 28, 48, 0.92) 0%, rgba(8, 12, 20, 0.98) 100%);
 }
 
 .title-top-actions {

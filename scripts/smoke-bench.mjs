@@ -458,6 +458,7 @@ async function main() {
         const hud = document.getElementById('hud');
         const canvas = document.getElementById('webgl-canvas');
         const pill = document.getElementById('vista-warming-pill');
+        const g = window.game;
         return {
           readyState: document.readyState,
           titleHidden: title?.classList.contains('hidden'),
@@ -465,9 +466,15 @@ async function main() {
           pillText: pill?.textContent,
           canvasW: canvas?.width,
           canvasH: canvas?.height,
+          hasGame: Boolean(g),
+          isBootReady: g?.isBootReady,
+          isInGame: g?.isInGame,
+          hasAtlas: Boolean(g?.atlas),
+          hasWorld: Boolean(g?.world),
+          worldChunks: g?.world?.chunks?.size,
         };
       })()`).catch(() => null);
-      throw new Error(`World did not finish entering playable HUD state within 25s: ${JSON.stringify(diag)}`);
+      throw new Error(`World did not finish entering playable HUD state within 25s: ${JSON.stringify({ diag, errors })}`);
     }
     const enterWorldMs = Date.now() - enterStart;
 

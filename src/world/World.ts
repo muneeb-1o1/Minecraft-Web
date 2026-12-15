@@ -15,8 +15,11 @@ import {
 import {
   ChunkWorkerRequest,
   ChunkWorkerResponse,
-  WorkerDimension
+  MeshChunkSectionsRequest,
+  WorkerDimension,
+  WorkerWorldType
 } from './ChunkWorker';
+import { computeChunkLighting } from './VoxelLighting';
 import { DistantLodManager } from './DistantLodManager';
 import {
   AnyGraphicsPreset,
@@ -34,6 +37,24 @@ import {
   applyTerrainMaterialShader,
   TerrainUniforms
 } from './shaders/TerrainShader';
+
+export interface WorldOptions {
+  existingWorkers?: Worker[];
+}
+
+export interface PrewarmedChunkPayload {
+  dimension: WorkerDimension;
+  cx: number;
+  cz: number;
+  data: Uint8Array;
+  biomes: Uint8Array;
+  light: Uint8Array;
+  rgbLight: Uint16Array;
+  sectionsResult?: ChunkSectionsMeshResult;
+  includesModifiedChunks: boolean;
+}
+
+let globalWorldRequestId = 1;
 
 export interface RaycastHit {
   hit: boolean;
@@ -153,11 +174,11 @@ export class World {
   private workers: Worker[] = [];
   private workerInFlightCounts: number[] = [];
   private workerRoundRobin: number = 0;
-  private nextRequestId: number = 1;
   private cancelledRequestCount: number = 0;
   private pendingGenRequests: Map<number, { dimension: WorkerDimension; cx: number; cz: number; workerIndex: number }> = new Map();
   private pendingMeshRequests: Map<number, { dimension: WorkerDimension; cx: number; cz: number; meshVersion: number; priority: boolean; workerIndex: number }> = new Map();
   private pendingLodRequests: Map<number, { tx: number; tz: number; dimension: WorkerDimension; workerIndex: number }> = new Map();
+  private pendingExternalRequests: Map<number, { workerIndex: number; resolve: (res: ChunkWorkerResponse | null) => void }> = new Map();
   private lastLodCenterX: number = 0;
   private lastLodCenterZ: number = 0;
   private lastPlayerX: number = NaN;
@@ -213,7 +234,8 @@ export class World {
     scene: THREE.Scene,
     atlas: TextureAtlas,
     seed: number = 2026,
-    worldType: 'default' | 'flat' | 'amplified' = 'default'
+    worldType: 'default' | 'flat' | 'amplified' = 'default',
+    options?: WorldOptions
   ) {
     this.scene = scene;
     this.scene.userData.world = this;
@@ -383,7 +405,7 @@ export class World {
     (this.cutoutMaterial as THREE.Material & { customDepthMaterial?: THREE.Material }).customDepthMaterial = this.cutoutDepthMaterial;
 
     this.initDynamicTorchLights();
-    this.initWorkerPool();
+    this.initWorkerPool(options?.existingWorkers);
   }
 
   private maxDynamicTorchLights: number = 4;
@@ -420,7 +442,22 @@ export class World {
     this.lastChunkCZ = 999999;
   }
 
-  private initWorkerPool() {
+  private allocateRequestId(): number {
+    return globalWorldRequestId++;
+  }
+
+  private initWorkerPool(existingWorkers?: Worker[]) {
+    if (existingWorkers && existingWorkers.length > 0) {
+      for (const w of existingWorkers) {
+        w.onmessage = (event: MessageEvent<ChunkWorkerResponse>) => this.handleWorkerMessage(event.data);
+        w.onerror = () => {
+          // Graceful fallback: pending requests clear so sync path can recover if needed
+        };
+        this.workers.push(w);
+        this.workerInFlightCounts.push(0);
+      }
+      return;
+    }
     if (typeof Worker === 'undefined') return;
     try {
       const concurrency = typeof navigator !== 'undefined' && navigator.hardwareConcurrency
@@ -440,6 +477,66 @@ export class World {
       this.workers = [];
       this.workerInFlightCounts = [];
     }
+  }
+
+  public cancelExternalRequests(): void {
+    if (this.pendingExternalRequests.size === 0) return;
+    const cancelledByWorker = new Map<number, number[]>();
+    for (const [requestId, entry] of this.pendingExternalRequests.entries()) {
+      this.releaseWorkerSlot(entry.workerIndex);
+      let list = cancelledByWorker.get(entry.workerIndex);
+      if (!list) {
+        list = [];
+        cancelledByWorker.set(entry.workerIndex, list);
+      }
+      list.push(requestId);
+      entry.resolve(null);
+    }
+    this.pendingExternalRequests.clear();
+    this.sendCancelRequests(cancelledByWorker);
+  }
+
+  public detachWorkerPool(): Worker[] {
+    if (this.workers.length === 0) return [];
+    const cancelledByWorker = new Map<number, number[]>();
+    const pushCancel = (workerIndex: number, requestId: number) => {
+      let list = cancelledByWorker.get(workerIndex);
+      if (!list) {
+        list = [];
+        cancelledByWorker.set(workerIndex, list);
+      }
+      list.push(requestId);
+    };
+
+    for (const [reqId, meta] of this.pendingGenRequests.entries()) {
+      pushCancel(meta.workerIndex, reqId);
+    }
+    for (const [reqId, meta] of this.pendingMeshRequests.entries()) {
+      pushCancel(meta.workerIndex, reqId);
+    }
+    for (const [reqId, meta] of this.pendingLodRequests.entries()) {
+      pushCancel(meta.workerIndex, reqId);
+    }
+    for (const [reqId, entry] of this.pendingExternalRequests.entries()) {
+      pushCancel(entry.workerIndex, reqId);
+      entry.resolve(null);
+    }
+
+    this.pendingGenRequests.clear();
+    this.pendingMeshRequests.clear();
+    this.pendingLodRequests.clear();
+    this.pendingExternalRequests.clear();
+    this.pendingGenKeys.clear();
+    this.sendCancelRequests(cancelledByWorker);
+
+    const detached = this.workers.slice();
+    for (const w of detached) {
+      w.onmessage = null;
+      w.onerror = null;
+    }
+    this.workers = [];
+    this.workerInFlightCounts = [];
+    return detached;
   }
 
   private pickWorkerIndex(): number {
@@ -647,6 +744,16 @@ export class World {
   }
 
   private handleWorkerMessage(msg: ChunkWorkerResponse) {
+    if ('requestId' in msg) {
+      const ext = this.pendingExternalRequests.get(msg.requestId);
+      if (ext) {
+        this.pendingExternalRequests.delete(msg.requestId);
+        this.releaseWorkerSlot(ext.workerIndex);
+        ext.resolve(msg);
+        return;
+      }
+    }
+
     if (msg.type === 'generated') {
       const meta = this.pendingGenRequests.get(msg.requestId);
       this.pendingGenRequests.delete(msg.requestId);
@@ -928,7 +1035,7 @@ export class World {
     return { totalSections, visibleSections, culledSections };
   }
 
-  public setGraphicsPreset(preset: AnyGraphicsPreset) {
+  public setGraphicsPreset(preset: AnyGraphicsPreset, opts?: { skipPbrEnsure?: boolean }) {
     const normalized = normalizeGraphicsPreset(preset);
     const cfg = GRAPHICS_PRESET_CONFIGS[normalized];
 
@@ -938,6 +1045,10 @@ export class World {
     const prevCutoutHasNormal = Boolean(this.cutoutMaterial.normalMap);
     const prevCutoutHasRoughness = Boolean(this.cutoutMaterial.roughnessMap);
     const prevCutoutHasMetalness = Boolean(this.cutoutMaterial.metalnessMap);
+
+    if (!opts?.skipPbrEnsure && normalized !== 'potato' && normalized !== 'low') {
+      this.atlas.ensurePbrMaps?.();
+    }
 
     if (normalized === 'cinematic' || normalized === 'ultra') {
       const isCin = normalized === 'cinematic';
@@ -1357,6 +1468,231 @@ export class World {
     return this.workers.length > 0;
   }
 
+  public getPendingWorkerWorkCount(): number {
+    return (
+      this.pendingGenRequests.size +
+      this.pendingMeshRequests.size +
+      this.pendingLodRequests.size +
+      this.readyMeshQueue.length
+    );
+  }
+
+  public countMountedChunksInRadius(centerCX: number, centerCZ: number, radiusChunks: number = 1): number {
+    let count = 0;
+    for (let dx = -radiusChunks; dx <= radiusChunks; dx++) {
+      for (let dz = -radiusChunks; dz <= radiusChunks; dz++) {
+        const chunk = this.getChunk(centerCX + dx, centerCZ + dz);
+        if (chunk && chunk.hasMountedMesh()) {
+          count++;
+        }
+      }
+    }
+    return count;
+  }
+
+  public async requestExternalChunkGenerate(
+    cx: number,
+    cz: number,
+    seed: number,
+    worldType: WorkerWorldType,
+    dimension: WorkerDimension
+  ): Promise<{ data: Uint8Array; biomes: Uint8Array; light: Uint8Array; rgbLight: Uint16Array } | null> {
+    if (this.workers.length === 0) {
+      const gen = new TerrainGenerator(seed, worldType);
+      gen.dimension = dimension;
+      const data = gen.generateChunkData(cx, cz);
+      const biomes = gen.generateChunkBiomes(cx, cz);
+      const light = new Uint8Array(CHUNK_VOLUME);
+      const rgbLight = new Uint16Array(CHUNK_VOLUME);
+      const hasSky = dimension === 'overworld' || dimension === 'end';
+      computeChunkLighting(data, undefined, light, hasSky, rgbLight);
+      return { data, biomes, light, rgbLight };
+    }
+
+    const workerIndex = this.pickWorkerIndex();
+    const worker = this.workers[workerIndex];
+    const requestId = this.allocateRequestId();
+    this.workerInFlightCounts[workerIndex]++;
+
+    const res = await new Promise<ChunkWorkerResponse | null>((resolve) => {
+      this.pendingExternalRequests.set(requestId, { workerIndex, resolve });
+      const req: ChunkWorkerRequest = {
+        type: 'generate',
+        requestId,
+        cx,
+        cz,
+        seed,
+        worldType,
+        dimension
+      };
+      worker.postMessage(req);
+    });
+
+    if (!res || res.type !== 'generated') return null;
+    return { data: res.data, biomes: res.biomes, light: res.light, rgbLight: res.rgbLight };
+  }
+
+  public async requestExternalChunkMesh(
+    params: Omit<MeshChunkSectionsRequest, 'type' | 'requestId'>
+  ): Promise<{ sectionsResult: ChunkSectionsMeshResult; light: Uint8Array; rgbLight: Uint16Array } | null> {
+    if (this.workers.length === 0) {
+      const data = params.data.slice();
+      let light: Uint8Array = params.light.slice();
+      const rgbLight = (params.rgbLight ?? new Uint16Array(CHUNK_VOLUME)).slice();
+      const biomes = params.biomes.slice();
+      const hasSky = params.dimension === 'overworld' || params.dimension === 'end';
+      if (params.computeLight) {
+        light = computeChunkLighting(data, params.neighbors, light, hasSky, rgbLight);
+      }
+      const sectionsResult = meshChunkSections(
+        params.cx,
+        params.cz,
+        data,
+        light,
+        biomes,
+        params.neighbors,
+        {
+          smoothLighting: params.smoothLighting,
+          seaLevel: TerrainGenerator.SEA_LEVEL,
+          rgbLight
+        },
+        params.sectionMask
+      );
+      return { sectionsResult, light, rgbLight };
+    }
+
+    const workerIndex = this.pickWorkerIndex();
+    const worker = this.workers[workerIndex];
+    const requestId = this.allocateRequestId();
+    this.workerInFlightCounts[workerIndex]++;
+
+    const dataCopy = params.data.slice();
+    const lightCopy = params.light.slice();
+    const rgbCopy = (params.rgbLight ?? new Uint16Array(CHUNK_VOLUME)).slice();
+    const biomesCopy = params.biomes.slice();
+    const neighborsCopy: NeighborMeshData | undefined = params.neighbors
+      ? {
+          nxEdge: params.neighbors.nxEdge?.slice(),
+          pxEdge: params.neighbors.pxEdge?.slice(),
+          nzEdge: params.neighbors.nzEdge?.slice(),
+          pzEdge: params.neighbors.pzEdge?.slice(),
+          nxEdgeLight: params.neighbors.nxEdgeLight?.slice(),
+          pxEdgeLight: params.neighbors.pxEdgeLight?.slice(),
+          nzEdgeLight: params.neighbors.nzEdgeLight?.slice(),
+          pzEdgeLight: params.neighbors.pzEdgeLight?.slice(),
+          nxEdgeRgbLight: params.neighbors.nxEdgeRgbLight?.slice(),
+          pxEdgeRgbLight: params.neighbors.pxEdgeRgbLight?.slice(),
+          nzEdgeRgbLight: params.neighbors.nzEdgeRgbLight?.slice(),
+          pzEdgeRgbLight: params.neighbors.pzEdgeRgbLight?.slice(),
+          nxEdgeBiomes: params.neighbors.nxEdgeBiomes?.slice(),
+          pxEdgeBiomes: params.neighbors.pxEdgeBiomes?.slice(),
+          nzEdgeBiomes: params.neighbors.nzEdgeBiomes?.slice(),
+          pzEdgeBiomes: params.neighbors.pzEdgeBiomes?.slice()
+        }
+      : undefined;
+
+    const transfers: Transferable[] = [dataCopy.buffer, lightCopy.buffer, rgbCopy.buffer, biomesCopy.buffer];
+    if (neighborsCopy) {
+      for (const edgeArr of Object.values(neighborsCopy)) {
+        if (edgeArr && edgeArr.buffer) transfers.push(edgeArr.buffer);
+      }
+    }
+
+    const res = await new Promise<ChunkWorkerResponse | null>((resolve) => {
+      this.pendingExternalRequests.set(requestId, { workerIndex, resolve });
+      const req: ChunkWorkerRequest = {
+        type: 'meshSections',
+        requestId,
+        cx: params.cx,
+        cz: params.cz,
+        meshVersion: params.meshVersion,
+        sectionMask: params.sectionMask,
+        dimension: params.dimension,
+        smoothLighting: params.smoothLighting,
+        computeLight: params.computeLight,
+        data: dataCopy,
+        light: lightCopy,
+        rgbLight: rgbCopy,
+        biomes: biomesCopy,
+        neighbors: neighborsCopy
+      };
+      worker.postMessage(req, transfers);
+    });
+
+    if (!res || res.type !== 'meshedSections') return null;
+    return { sectionsResult: res.sectionsResult, light: res.light, rgbLight: res.rgbLight };
+  }
+
+  public adoptPrewarmedChunks(entries: PrewarmedChunkPayload[]): number {
+    if (!entries || entries.length === 0) return 0;
+    let adopted = 0;
+
+    for (const entry of entries) {
+      const dimMap = this.getChunkMapForDimension(entry.dimension);
+      const key = this.getChunkKey(entry.cx, entry.cz);
+      let chunk = dimMap.get(key);
+      const sceneTarget = entry.dimension === this.currentDimension ? this.scene : undefined;
+
+      if (chunk) {
+        if (entry.includesModifiedChunks && entry.sectionsResult) {
+          chunk.applySectionMeshes(
+            entry.sectionsResult,
+            this.terrainMaterial,
+            this.cutoutMaterial,
+            this.waterMaterial,
+            sceneTarget,
+            entry.light,
+            this.cutoutShadows,
+            entry.rgbLight
+          );
+          chunk.isLightDirty = false;
+          chunk.dirtySectionsMask = 0;
+          chunk.isDirty = false;
+          this.queuedKeys.delete(key);
+          this.priorityQueuedKeys.delete(key);
+          adopted++;
+        }
+        continue;
+      }
+
+      chunk = new Chunk(entry.cx, entry.cz, entry.data, entry.biomes, entry.light, entry.rgbLight);
+      let deltasApplied = 0;
+      if (!entry.includesModifiedChunks) {
+        deltasApplied = this.applyChunkDeltasToChunk(entry.dimension, chunk);
+      }
+      dimMap.set(key, chunk);
+
+      if (deltasApplied === 0 && entry.sectionsResult) {
+        chunk.applySectionMeshes(
+          entry.sectionsResult,
+          this.terrainMaterial,
+          this.cutoutMaterial,
+          this.waterMaterial,
+          sceneTarget,
+          entry.light,
+          this.cutoutShadows,
+          entry.rgbLight
+        );
+        chunk.isLightDirty = false;
+        chunk.dirtySectionsMask = 0;
+        chunk.isDirty = false;
+      } else {
+        chunk.isLightDirty = true;
+        chunk.markAllSectionsDirty();
+        if (entry.dimension === this.currentDimension) {
+          this.enqueueChunkMesh(chunk);
+        }
+      }
+      adopted++;
+    }
+
+    if (adopted > 0) {
+      this.invalidateChunkCache();
+      this.meshQueue = this.meshQueue.filter((c) => c.isDirty);
+    }
+    return adopted;
+  }
+
   public getChunkKey(cx: number, cz: number): string {
     return `${cx},${cz}`;
   }
@@ -1769,7 +2105,7 @@ export class World {
 
     const workerIndex = this.pickWorkerIndex();
     const worker = this.workers[workerIndex];
-    const requestId = this.nextRequestId++;
+    const requestId = this.allocateRequestId();
 
     this.workerInFlightCounts[workerIndex]++;
     this.pendingGenKeys.add(key);
@@ -1799,7 +2135,7 @@ export class World {
 
     const workerIndex = this.pickWorkerIndex();
     const worker = this.workers[workerIndex];
-    const requestId = this.nextRequestId++;
+    const requestId = this.allocateRequestId();
 
     const sectionMask = chunk.dirtySectionsMask || ALL_SECTIONS_MASK;
     chunk.isMeshing = true;
@@ -2172,7 +2508,7 @@ export class World {
     }
     const workerIndex = this.pickWorkerIndex();
     const worker = this.workers[workerIndex];
-    const requestId = this.nextRequestId++;
+    const requestId = this.allocateRequestId();
     this.workerInFlightCounts[workerIndex]++;
     this.pendingLodRequests.set(requestId, {
       tx,
@@ -2217,7 +2553,7 @@ export class World {
 
     // Mount backlog briskly during initial spawn or priority blasts, otherwise cap uploads per frame
     const effectiveLimit = (hasPriority || this.readyMeshQueue.length > 14)
-      ? Math.min(4, this.readyMeshQueue.length)
+      ? Math.min(6, this.readyMeshQueue.length)
       : maxUploads;
     let mounted = 0;
 
@@ -2865,6 +3201,7 @@ export class World {
   }
 
   public dispose() {
+    this.cancelExternalRequests();
     for (const worker of this.workers) {
       worker.terminate();
     }
