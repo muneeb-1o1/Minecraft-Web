@@ -541,20 +541,20 @@ export class FluidSimulator {
     }
   }
 
-  public getFlowVector(x: number, y: number, z: number): THREE.Vector3 {
+  public getFlowVector(x: number, y: number, z: number, out?: THREE.Vector3): THREE.Vector3 {
+    const flow = out ?? new THREE.Vector3(0, 0, 0);
+    flow.set(0, 0, 0);
     const bx = Math.floor(x);
     const by = Math.floor(y);
     const bz = Math.floor(z);
     if (by < 0 || by >= TerrainGenerator.CHUNK_HEIGHT) {
-      return new THREE.Vector3(0, 0, 0);
+      return flow;
     }
 
     const currentBlock = this.world.getBlock(bx, by, bz);
     if (currentBlock !== Block.WATER && currentBlock !== Block.LAVA) {
-      return new THREE.Vector3(0, 0, 0);
+      return flow;
     }
-
-    const flow = new THREE.Vector3(0, 0, 0);
     const key = packFluidKey(bx, by, bz);
     const cell = this.flowMap.get(key);
     const currentDist = cell ? cell.dist : 0;

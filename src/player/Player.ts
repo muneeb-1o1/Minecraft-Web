@@ -209,6 +209,7 @@ export class Player {
   private readonly _camPos = new THREE.Vector3();
   private readonly _lookTarget = new THREE.Vector3();
   private readonly _camDir = new THREE.Vector3();
+  private readonly _fluidFlow = new THREE.Vector3();
   private readonly _camEuler = new THREE.Euler(0, 0, 0, 'YXZ');
   private readonly _camRayHit: {
     hit: boolean;
@@ -723,7 +724,8 @@ export class Player {
           const flow = this.world.fluidSimulator.getFlowVector(
             this.position.x,
             this.position.y + 0.4,
-            this.position.z
+            this.position.z,
+            this._fluidFlow
           );
           if (flow.lengthSq() > 0.001) {
             const currentForce = 2.4;
@@ -753,7 +755,8 @@ export class Player {
           const flow = this.world.fluidSimulator.getFlowVector(
             this.position.x,
             this.position.y + 0.4,
-            this.position.z
+            this.position.z,
+            this._fluidFlow
           );
           if (flow.lengthSq() > 0.001) {
             const currentForce = 1.0;

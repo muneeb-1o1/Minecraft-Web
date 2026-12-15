@@ -23,6 +23,87 @@ const MIME_TYPES = {
   '.txt': 'text/plain; charset=utf-8',
 };
 
+export function parseSmokeArgs(argv = process.argv.slice(2)) {
+  let soak = false;
+  let soakMs = 15000;
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
+    if (arg === '--soak') {
+      soak = true;
+    } else if (arg.startsWith('--soak-ms=')) {
+      const parsed = Number(arg.slice('--soak-ms='.length));
+      if (Number.isFinite(parsed) && parsed > 0) {
+        soakMs = Math.max(3000, Math.min(120000, Math.round(parsed)));
+      }
+    }
+  }
+  return { soak, soakMs };
+}
+
+export function evaluateSoakMetrics(input) {
+  const frames = Number(input?.frames || 0);
+  const elapsedMs = Math.max(1, Number(input?.elapsedMs || 1500));
+  const avgFps = Number(((frames * 1000) / elapsedMs).toFixed(1));
+  const p95FrameMs =
+    typeof input?.p95FrameMs === 'number' && Number.isFinite(input.p95FrameMs)
+      ? Math.round(input.p95FrameMs * 10) / 10
+      : null;
+  const maxFrameMs =
+    typeof input?.maxFrameMs === 'number' && Number.isFinite(input.maxFrameMs)
+      ? Math.round(input.maxFrameMs * 10) / 10
+      : null;
+  const startHeapMB =
+    typeof input?.startHeapMB === 'number' && Number.isFinite(input.startHeapMB)
+      ? Math.round(input.startHeapMB * 100) / 100
+      : null;
+  const endHeapMB =
+    typeof input?.endHeapMB === 'number' && Number.isFinite(input.endHeapMB)
+      ? Math.round(input.endHeapMB * 100) / 100
+      : null;
+  const heapGrowthMB =
+    startHeapMB !== null && endHeapMB !== null
+      ? Math.round((endHeapMB - startHeapMB) * 100) / 100
+      : null;
+  const startDomNodes =
+    typeof input?.startDomNodes === 'number' && Number.isFinite(input.startDomNodes)
+      ? Math.round(input.startDomNodes)
+      : null;
+  const endDomNodes =
+    typeof input?.endDomNodes === 'number' && Number.isFinite(input.endDomNodes)
+      ? Math.round(input.endDomNodes)
+      : null;
+  const domNodeGrowth =
+    startDomNodes !== null && endDomNodes !== null ? endDomNodes - startDomNodes : null;
+  const errors = Array.isArray(input?.errors) ? input.errors : [];
+  const soak = Boolean(input?.soak);
+
+  const minFrames = soak ? Math.min(20, Math.max(6, Math.floor(elapsedMs / 2500))) : 5;
+  const heapOk = !soak || heapGrowthMB === null || heapGrowthMB <= 96;
+  const domOk = !soak || domNodeGrowth === null || domNodeGrowth <= 250;
+  const ok =
+    frames >= minFrames &&
+    Number(input?.width) > 0 &&
+    Number(input?.height) > 0 &&
+    errors.length === 0 &&
+    heapOk &&
+    domOk;
+
+  return {
+    ok,
+    mode: soak ? 'soak' : 'smoke',
+    frames,
+    avgFps,
+    p95FrameMs,
+    maxFrameMs,
+    startHeapMB,
+    endHeapMB,
+    heapGrowthMB,
+    startDomNodes,
+    endDomNodes,
+    domNodeGrowth,
+  };
+}
+
 function findChromeBinary() {
   const candidates = [
     process.env.CHROME_BIN,
@@ -252,6 +333,7 @@ async function waitUntil(fn, timeoutMs, intervalMs = 100) {
 }
 
 async function main() {
+  const { soak, soakMs } = parseSmokeArgs(process.argv.slice(2));
   if (!fs.existsSync(path.join(distDir, 'index.html'))) {
     console.error(JSON.stringify({ ok: false, error: 'dist/index.html missing — run npm run build first.' }));
     process.exit(1);
@@ -268,13 +350,14 @@ async function main() {
   let chromeProc = null;
   let cdp = null;
 
+  const hardTimeoutMs = soak ? Math.max(75000, soakMs + 60000) : 75000;
   const hardTimeout = setTimeout(() => {
-    console.error(JSON.stringify({ ok: false, error: 'Smoke benchmark exceeded 75s hard timeout.' }));
+    console.error(JSON.stringify({ ok: false, error: `Smoke benchmark exceeded ${Math.round(hardTimeoutMs / 1000)}s hard timeout.` }));
     try {
       chromeProc?.kill('SIGKILL');
     } catch {}
     process.exit(1);
-  }, 75000);
+  }, hardTimeoutMs);
   hardTimeout.unref();
 
   try {
@@ -315,7 +398,7 @@ async function main() {
         const title = document.getElementById('title-screen');
         const btn = document.getElementById('quick-play-btn');
         return Boolean(
-          document.readyState === 'complete' &&
+          document.readyState !== 'loading' &&
           title &&
           btn &&
           !title.classList.contains('hidden')
@@ -324,7 +407,15 @@ async function main() {
     }, 20000, 75);
 
     if (!menuReady) {
-      throw new Error('Title screen and #quick-play-btn did not appear within 20s');
+      const diag = await cdp.evaluate(`(() => ({
+        href: location.href,
+        readyState: document.readyState,
+        hasTitle: Boolean(document.getElementById('title-screen')),
+        titleHidden: document.getElementById('title-screen')?.classList.contains('hidden'),
+        hasBtn: Boolean(document.getElementById('quick-play-btn')),
+        bodyLen: document.body?.innerHTML?.length ?? 0,
+      }))()`).catch((e) => ({ evalError: String(e) }));
+      throw new Error(`Title screen and #quick-play-btn did not appear within 20s: ${JSON.stringify({ diag, errors })}`);
     }
     const bootMs = Date.now() - bootStart;
 
@@ -398,12 +489,35 @@ async function main() {
       };
     })()`);
 
+    const sampleDurationMs = soak ? soakMs : 1500;
+    const minFramesTarget = soak ? 6 : 5;
+    const maxSampleMs = soak ? soakMs + 15000 : 15000;
+
+    if (soak) {
+      await cdp.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'w', code: 'KeyW' }).catch(() => {});
+    }
+
     const rafStats = await cdp.evaluate(`new Promise((resolve) => {
+      const sampleDurationMs = ${sampleDurationMs};
+      const minFramesTarget = ${minFramesTarget};
+      const maxSampleMs = ${maxSampleMs};
+      const readHeapMB = () => {
+        const mem = performance && performance.memory;
+        return mem && typeof mem.usedJSHeapSize === 'number'
+          ? mem.usedJSHeapSize / (1024 * 1024)
+          : null;
+      };
+      const readDomNodes = () => document.getElementsByTagName('*').length;
+
       const warmupStart = performance.now();
       let warmupLeft = 3;
       let frames = 0;
       let start = 0;
+      let prev = 0;
       let warmupMs = 0;
+      let startHeapMB = null;
+      let startDomNodes = null;
+      const frameTimes = [];
       const canvas = document.getElementById('webgl-canvas');
       function step(now) {
         if (warmupLeft > 0) {
@@ -411,17 +525,30 @@ async function main() {
           if (warmupLeft === 0) {
             warmupMs = Math.round(now - warmupStart);
             start = now;
+            prev = now;
+            startHeapMB = readHeapMB();
+            startDomNodes = readDomNodes();
           }
           requestAnimationFrame(step);
           return;
         }
         frames++;
+        frameTimes.push(now - prev);
+        prev = now;
         const elapsed = now - start;
-        if ((elapsed >= 1500 && frames >= 5) || elapsed >= 15000) {
+        if ((elapsed >= sampleDurationMs && frames >= minFramesTarget) || elapsed >= maxSampleMs) {
+          const sorted = frameTimes.slice().sort((a, b) => a - b);
+          const p95Idx = Math.min(sorted.length - 1, Math.floor(sorted.length * 0.95));
           resolve({
             warmupMs,
             frames,
             elapsedMs: elapsed,
+            p95FrameMs: sorted.length > 0 ? sorted[p95Idx] : null,
+            maxFrameMs: sorted.length > 0 ? sorted[sorted.length - 1] : null,
+            startHeapMB,
+            endHeapMB: readHeapMB(),
+            startDomNodes,
+            endDomNodes: readDomNodes(),
             width: canvas ? canvas.width : 0,
             height: canvas ? canvas.height : 0,
           });
@@ -432,26 +559,41 @@ async function main() {
       requestAnimationFrame(step);
     })`, true);
 
-    const frames = Number(rafStats?.frames || 0);
+    if (soak) {
+      await cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'w', code: 'KeyW' }).catch(() => {});
+    }
+
     const warmupMs = Number(rafStats?.warmupMs || 0);
-    const elapsedMs = Math.max(1, Number(rafStats?.elapsedMs || 1500));
-    const avgFps = Number(((frames * 1000) / elapsedMs).toFixed(1));
-    const ok = frames >= 5 && Number(rafStats?.width) > 0 && Number(rafStats?.height) > 0 && errors.length === 0;
+    const evaluated = evaluateSoakMetrics({
+      ...rafStats,
+      soak,
+      errors,
+    });
 
     console.log(JSON.stringify({
-      ok,
+      ok: evaluated.ok,
+      mode: evaluated.mode,
       bootMs,
       enterWorldMs,
       warmupMs,
+      soakDurationMs: soak ? sampleDurationMs : undefined,
       textureAtlasMs: textureAtlasTimings?.textureAtlasMs ?? null,
       textureAtlasAlbedoMs: textureAtlasTimings?.textureAtlasAlbedoMs ?? null,
       textureAtlasPbrMs: textureAtlasTimings?.textureAtlasPbrMs ?? null,
-      frames,
-      avgFps,
+      frames: evaluated.frames,
+      avgFps: evaluated.avgFps,
+      p95FrameMs: evaluated.p95FrameMs,
+      maxFrameMs: evaluated.maxFrameMs,
+      startHeapMB: evaluated.startHeapMB,
+      endHeapMB: evaluated.endHeapMB,
+      heapGrowthMB: evaluated.heapGrowthMB,
+      startDomNodes: evaluated.startDomNodes,
+      endDomNodes: evaluated.endDomNodes,
+      domNodeGrowth: evaluated.domNodeGrowth,
       errors,
     }));
 
-    process.exitCode = ok ? 0 : 1;
+    process.exitCode = evaluated.ok ? 0 : 1;
   } catch (err) {
     console.error(JSON.stringify({
       ok: false,
@@ -461,13 +603,17 @@ async function main() {
   } finally {
     clearTimeout(hardTimeout);
     try {
-      await cdp?.send('Browser.close').catch(() => {});
+      await Promise.race([
+        cdp?.send('Browser.close').catch(() => {}),
+        new Promise((r) => setTimeout(r, 1500)),
+      ]);
     } catch {}
     cdp?.close();
     try {
       chromeProc?.kill('SIGKILL');
     } catch {}
     try {
+      serverObj?.server?.closeAllConnections?.();
       serverObj?.server?.close();
     } catch {}
     try {
@@ -476,4 +622,6 @@ async function main() {
   }
 }
 
-void main();
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  void main();
+}

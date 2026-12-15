@@ -5,6 +5,8 @@ import { Controls } from '../player/Controls';
 import { Block } from '../world/BlockTypes';
 import { SoundManager } from '../audio/SoundManager';
 
+const _boatFlowScratch = new THREE.Vector3();
+
 export class BoatEntity {
   public id: number;
   public position: THREE.Vector3;
@@ -238,7 +240,7 @@ export class BoatEntity {
       this.group.rotation.x = Math.cos(this.waveTimer * 0.7) * 0.025;
 
       if (world.fluidSimulator) {
-        const flow = world.fluidSimulator.getFlowVector(this.position.x, this.position.y, this.position.z);
+        const flow = world.fluidSimulator.getFlowVector(this.position.x, this.position.y, this.position.z, _boatFlowScratch);
         if (flow.lengthSq() > 0.001) {
           this.velocity.x += flow.x * 2.8 * dt;
           this.velocity.z += flow.z * 2.8 * dt;

@@ -6,6 +6,7 @@ import { SoundManager } from '../audio/SoundManager';
 import { TerrainGenerator } from '../world/TerrainGenerator';
 
 const _itemShadowCanvasSize = 32;
+const _itemFlowScratch = new THREE.Vector3();
 let _sharedItemShadowGeo: THREE.CircleGeometry | null = null;
 let _sharedItemShadowMat: THREE.MeshBasicMaterial | null = null;
 
@@ -243,7 +244,7 @@ export class ItemEntity {
 
       // Fluid current forces push dropped items down streams and waterfalls
       if (world.fluidSimulator) {
-        const flow = world.fluidSimulator.getFlowVector(this.position.x, this.position.y, this.position.z);
+        const flow = world.fluidSimulator.getFlowVector(this.position.x, this.position.y, this.position.z, _itemFlowScratch);
         if (flow.lengthSq() > 0.001) {
           const force = blockAtItem === Block.WATER ? 2.6 : 1.2;
           this.velocity.x += flow.x * force * dt;

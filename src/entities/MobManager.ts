@@ -57,6 +57,8 @@ export class MobManager {
   private readonly rayScratch = new THREE.Ray();
   private readonly boxScratch = new THREE.Box3();
   private readonly hitScratch = new THREE.Vector3();
+  private readonly pathBudgetScratch: PathfindBudget = { remainingNodes: 256 };
+  private particlePool: THREE.Mesh[] = [];
 
   // Callbacks
   public onVillagerInteract?: (villager: Mob) => void;
@@ -394,15 +396,21 @@ export class MobManager {
     if (this.remoteGuestMode) return;
 
     this.animTickCounter = (this.animTickCounter + 1) | 0;
-    const pathBudget: PathfindBudget = { remainingNodes: 256 };
+    const pathBudget = this.pathBudgetScratch;
+    pathBudget.remainingNodes = 256;
 
     // Immediately manifest the Ender Dragon when entering The End
-    if (
-      this.world.currentDimension === 'end' &&
-      !this.dragonDefeated &&
-      !this.mobs.some((m) => m.type === MobType.ENDER_DRAGON)
-    ) {
-      this.spawnMob(MobType.ENDER_DRAGON, 0, 74, 0);
+    if (this.world.currentDimension === 'end' && !this.dragonDefeated) {
+      let hasDragon = false;
+      for (let i = 0; i < this.mobs.length; i++) {
+        if (this.mobs[i].type === MobType.ENDER_DRAGON) {
+          hasDragon = true;
+          break;
+        }
+      }
+      if (!hasDragon) {
+        this.spawnMob(MobType.ENDER_DRAGON, 0, 74, 0);
+      }
     }
 
     // 1. Spawner routine (natural mob cap + active dungeon/fortress Block.SPAWNER ticking)
@@ -868,23 +876,47 @@ export class MobManager {
     return false;
   }
 
+  private spawnPooledParticle(
+    geo: THREE.BufferGeometry,
+    mat: THREE.Material,
+    px: number,
+    py: number,
+    pz: number,
+    vx: number,
+    vy: number,
+    vz: number,
+    maxAge: number
+  ) {
+    let mesh = this.particlePool.pop();
+    if (!mesh) {
+      mesh = new THREE.Mesh(geo, mat);
+      mesh.userData = { vel: new THREE.Vector3(vx, vy, vz), age: 0, maxAge };
+    } else {
+      mesh.geometry = geo;
+      mesh.material = mat;
+      mesh.userData.vel.set(vx, vy, vz);
+      mesh.userData.age = 0;
+      mesh.userData.maxAge = maxAge;
+    }
+    mesh.position.set(px, py, pz);
+    this.particleGroup.add(mesh);
+  }
+
   public createHeartParticles(pos: THREE.Vector3) {
     this.particleEmitter?.('heart', pos);
     const count = 6;
     for (let i = 0; i < count; i++) {
-      const mesh = new THREE.Mesh(this.sharedHeartGeo, this.sharedHeartMat);
-      mesh.position.set(
+      this.spawnPooledParticle(
+        this.sharedHeartGeo,
+        this.sharedHeartMat,
         pos.x + (this.rng.next() - 0.5) * 0.6,
         pos.y + 0.6 + this.rng.next() * 0.4,
-        pos.z + (this.rng.next() - 0.5) * 0.6
-      );
-      const vel = new THREE.Vector3(
+        pos.z + (this.rng.next() - 0.5) * 0.6,
         (this.rng.next() - 0.5) * 0.5,
         0.8 + this.rng.next() * 0.6,
-        (this.rng.next() - 0.5) * 0.5
+        (this.rng.next() - 0.5) * 0.5,
+        0.8
       );
-      this.particleGroup.add(mesh);
-      mesh.userData = { vel, age: 0, maxAge: 0.8 };
     }
   }
 
@@ -894,19 +926,17 @@ export class MobManager {
     this.particleEmitter?.('poof', pos);
     const count = 16;
     for (let i = 0; i < count; i++) {
-      const mesh = new THREE.Mesh(this.sharedPoofGeo, this.sharedPoofMat);
-      mesh.position.set(
+      this.spawnPooledParticle(
+        this.sharedPoofGeo,
+        this.sharedPoofMat,
         pos.x + (this.rng.next() - 0.5) * 0.6,
         pos.y + 0.5 + (this.rng.next() - 0.5) * 0.6,
-        pos.z + (this.rng.next() - 0.5) * 0.6
-      );
-      const vel = new THREE.Vector3(
+        pos.z + (this.rng.next() - 0.5) * 0.6,
         (this.rng.next() - 0.5) * 2.5,
         1.0 + this.rng.next() * 1.5,
-        (this.rng.next() - 0.5) * 2.5
+        (this.rng.next() - 0.5) * 2.5,
+        0.6
       );
-      this.particleGroup.add(mesh);
-      mesh.userData = { vel, age: 0, maxAge: 0.6 };
     }
   }
 
@@ -915,37 +945,34 @@ export class MobManager {
     const count = 36;
     for (let i = 0; i < count; i++) {
       const pMat = this.sharedExplosionMats[Math.floor(this.rng.next() * this.sharedExplosionMats.length)];
-      const mesh = new THREE.Mesh(this.sharedExplosionGeo, pMat);
-      mesh.position.set(
+      this.spawnPooledParticle(
+        this.sharedExplosionGeo,
+        pMat,
         pos.x + (this.rng.next() - 0.5) * 0.8,
         pos.y + 0.5 + (this.rng.next() - 0.5) * 0.8,
-        pos.z + (this.rng.next() - 0.5) * 0.8
-      );
-      const vel = new THREE.Vector3(
+        pos.z + (this.rng.next() - 0.5) * 0.8,
         (this.rng.next() - 0.5) * 9.0,
         2.0 + this.rng.next() * 6.0,
-        (this.rng.next() - 0.5) * 9.0
+        (this.rng.next() - 0.5) * 9.0,
+        0.8
       );
-      this.particleGroup.add(mesh);
-      mesh.userData = { vel, age: 0, maxAge: 0.8 };
     }
   }
 
   private spawnBurnParticles(pos: THREE.Vector3) {
     if (this.rng.next() < 0.6) return;
     this.particleEmitter?.('burn', pos);
-    const mesh = new THREE.Mesh(this.sharedBurnGeo, this.sharedBurnMat);
-    mesh.position.set(
+    this.spawnPooledParticle(
+      this.sharedBurnGeo,
+      this.sharedBurnMat,
       pos.x + (this.rng.next() - 0.5) * 0.4,
       pos.y + 1.2 + this.rng.next() * 0.5,
-      pos.z + (this.rng.next() - 0.5) * 0.4
+      pos.z + (this.rng.next() - 0.5) * 0.4,
+      (this.rng.next() - 0.5) * 0.5,
+      1.2 + this.rng.next() * 0.8,
+      (this.rng.next() - 0.5) * 0.5,
+      0.35
     );
-    this.particleGroup.add(mesh);
-    mesh.userData = {
-      vel: new THREE.Vector3((this.rng.next() - 0.5) * 0.5, 1.2 + this.rng.next() * 0.8, (this.rng.next() - 0.5) * 0.5),
-      age: 0,
-      maxAge: 0.35
-    };
   }
 
   private updateParticles(dt: number) {
@@ -959,6 +986,10 @@ export class MobManager {
 
       if (data.age >= data.maxAge) {
         this.particleGroup.remove(p);
+        if (this.particlePool.length < 96) {
+          this.particlePool.push(p);
+          continue;
+        }
         if (p.geometry && !this.sharedGeometriesSet.has(p.geometry) && !MobResourceCache.hasGeometry(p.geometry)) {
           p.geometry.dispose();
         }
@@ -1006,6 +1037,7 @@ export class MobManager {
       }
     }
     this.scene.remove(this.particleGroup);
+    this.particlePool = [];
 
     // Dispose only MobManager's own particle resources; never touch cached MobResourceCache species assets
     for (const geo of this.sharedGeometriesSet) {
