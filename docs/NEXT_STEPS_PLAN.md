@@ -1,6 +1,6 @@
-# Next Steps Plan — Wave Next-1..Next-4 Implementation Log
+# Next Steps Plan — Wave Next-1..Next-5 Implementation Log
 
-This document tracks the **Wave Next-1..Next-4** performance, boot-shell, bundle, worker-offload, and E2E verification improvements on `muneeb-1o1/Minecraft-Web`.
+This document tracks the **Wave Next-1..Next-5** performance, boot-shell, bundle, worker-offload, spawn/transition, and audio/sky initialization improvements on `muneeb-1o1/Minecraft-Web`.
 
 ---
 
@@ -117,3 +117,20 @@ Triggered directly by `npm run smoke` telemetry on `f47658c` (`textureAtlasMs: 5
    - Added `"smoke:e2e": "node scripts/smoke-bench.mjs --preset=medium --e2e"` in `package.json`.
 4. **`N4-4` — Documentation & Wave Next-4 Verification Suite (`docs/architecture/README.md`, `docs/NEXT_STEPS_PLAN.md`, `test/wave-next-4.test.ts`):**
    - Updated architecture and Wave Next-1..Next-4 implementation docs and added `test/wave-next-4.test.ts` verifying `PbrAtlasBuilder` determinism/tile clamping/parity, `TextureAtlas({ deferPbr: true })` async coalescing/fallback/perf marks, `World.requestExternalAtlasPbr` worker IPC/no-worker null fallback, `parseSmokeArgs` `--preset`/`--e2e`, and `< 380 KB` `dist/` bundle acceptance.
+
+---
+
+## 7. Wave Next-5 Implemented Changes (N5-1 .. N5-3)
+
+1. **`N5-1` — Spawn Cross Priority, Loaded-Chunk Herd Placement & Transition Loop Guard (`src/world/World.ts`, `src/entities/MobManager.ts`, `src/GameEngine.ts`):**
+   - Updated `World.getSafeSpawnLocation()` to floor `(targetX, targetZ)` to `(centerX, centerZ)`, check the center column first, and search via `findSpot()` across already-loaded cardinal cross chunks (`maxRadius = 16`, `loadedOnly = true`, `cardinalOnly = true`) and other loaded chunks within radius `16` (`this.getChunk(...)`) before falling back to radius `32` synchronous chunk generation.
+   - Updated `MobManager.spawnNaturalHerds()` to pick initial herd, bee, village `(23, 7)`, and fish positions only inside already-loaded chunks via `tryPickLoadedSurface()` and `this.world.getChunk(...)` guards (with loaded cardinal-cross fallbacks), avoiding synchronous outer-chunk generation during `startWorld()`.
+   - Added `private isTransitioningWorld: boolean = false` around `Game.startWorld()` in a `try/finally` block and an early-return skip in `Game.startLoop()` (resetting `lastTime`, `lastRenderTime`, and `this.simClock.reset()`) so title-vista rendering does not starve async IndexedDB `WorldStorage.loadWorld()` callbacks. Updated `Game.setupTitleVista()` to restore `this.isPureTitleWorld` when returning to an unmodified overworld title vista (`currentDimension === 'overworld' && getDeltaCount() === 0 && !isV1LegacyMode`), while keeping zero dynamic `import()` calls in `src/GameEngine.ts`.
+2. **`N5-2` — Lazy Moon Phase Painting & Deferred Audio Buffer / Reverb IR Synthesis (`src/gameplay/DayNightCycle.ts`, `src/audio/SoundManager.ts`, `src/audio/AmbientMusicPlayer.ts`):**
+   - Updated `DayNightCycle` (`normalizeMoonPhase()`, `ensureMoonPhaseTexture()`, `createMoonPhaseTextures()`, `setMoonPhase()`) to paint only the active initial moon phase (`currentMoonPhase`, default `4`) during construction (`1` `256x256` canvas instead of `8`) and lazily paint/cache remaining phases when `update()` crosses a day boundary, `setDayCount()` changes day, or `setMoonPhase()` switches phase.
+   - Updated `SoundManager.ensureContext()` to defer `initCachedNoiseBuffers()` (`1.0 s` white, `3.0 s` white, and `3.0 s` pink noise buffers) via `scheduleDeferredTask(..., 0)` (with closed-context guards), while retaining synchronous per-buffer fallback inside `getNoiseBuffer()` (`ensureWhiteNoiseBuffer()`, `ensurePinkNoiseBuffer()`) for immediate noise SFX.
+   - Updated `AmbientMusicPlayer.initReverbBus()` to wire dry playback and the lightweight cross-delayed echo tail (`delayL`/`delayR`) immediately while deferring the `2.6 s` stereo `Math.pow` impulse-response `AudioBuffer` + `ConvolverNode` setup into `attachConvolverReverb()` via `setTimeout(..., 60)`.
+3. **`N5-3` — Mob Material Culling, Dead CSS Trim & Wave Next-5 Verification (`src/entities/MobModelBuilder.ts`, `src/styles/main.css`, `test/wave-next-5.test.ts`):**
+   - Updated `MobModelBuilder.ts` to drop redundant `side: THREE.DoubleSide` on closed `BoxGeometry` parts in `buildBee()` (`wing`) and `buildEnderDragon()` (`membrane`), and converted `buildFish()` `dorsal` and `fin` geometries from `PlaneGeometry` + `DoubleSide` to thin `BoxGeometry(..., ..., 0.015)` with `FrontSide` (keeping `tail` as `PlaneGeometry` + `DoubleSide`).
+   - Removed the unused `.v1-milestone-meta` CSS rule from `src/styles/main.css`.
+   - Added `test/wave-next-5.test.ts` covering `World.getSafeSpawnLocation()`, `MobManager.spawnNaturalHerds()`, `DayNightCycle` lazy moon textures, `SoundManager`/`AmbientMusicPlayer` deferred synthesis + sync fallback, `GameEngine.ts` `isTransitioningWorld`/`isPureTitleWorld`/zero dynamic `import()`, and `MobModelBuilder`/CSS invariants (full build, test, and Chrome smoke/e2e/soak gates run in post-edit verification).

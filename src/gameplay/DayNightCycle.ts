@@ -199,9 +199,9 @@ export class DayNightCycle {
     this.sunGlowMesh.renderOrder = -10;
     this.celestialGroup.add(this.sunGlowMesh);
 
-    // Moon Phase Textures (8 authentic lunar phases rotating through cycles)
+    // Moon Phase Textures (8 authentic lunar phases rotating through cycles; only active phase painted eagerly)
     this.moonTextures = this.createMoonPhaseTextures();
-    const initialMoonTex = this.moonTextures[this.currentMoonPhase] || this.createMoonTexture(this.currentMoonPhase);
+    const initialMoonTex = this.ensureMoonPhaseTexture(this.currentMoonPhase);
     const moonGeo = new THREE.PlaneGeometry(40 * celestialScale, 40 * celestialScale);
     const moonMat = new THREE.MeshBasicMaterial({
       map: initialMoonTex,
@@ -578,14 +578,23 @@ export class DayNightCycle {
     return tex;
   }
 
+  private normalizeMoonPhase(phase: number): number {
+    return ((Math.floor(phase) % 8) + 8) % 8;
+  }
+
+  public ensureMoonPhaseTexture(phase: number): THREE.CanvasTexture {
+    const normalized = this.normalizeMoonPhase(phase);
+    const existing = this.moonTextures[normalized];
+    if (existing) return existing;
+    const texture = this.createMoonTexture(normalized);
+    this.moonTextures[normalized] = texture;
+    return texture;
+  }
+
   private createMoonPhaseTextures(): THREE.CanvasTexture[] {
-    if (typeof document === 'undefined') {
-      return [new THREE.CanvasTexture({} as HTMLCanvasElement)];
-    }
-    const textures: THREE.CanvasTexture[] = [];
-    for (let p = 0; p < 8; p++) {
-      textures.push(this.createMoonTexture(p));
-    }
+    const textures = new Array<THREE.CanvasTexture>(8);
+    const activePhase = this.normalizeMoonPhase(this.currentMoonPhase);
+    textures[activePhase] = this.createMoonTexture(activePhase);
     return textures;
   }
 
@@ -1397,9 +1406,10 @@ export class DayNightCycle {
   }
 
   public setMoonPhase(phase: number) {
-    this.currentMoonPhase = ((Math.floor(phase) % 8) + 8) % 8;
-    if (this.moonMesh && this.moonTextures[this.currentMoonPhase]) {
-      (this.moonMesh.material as THREE.MeshBasicMaterial).map = this.moonTextures[this.currentMoonPhase];
+    this.currentMoonPhase = this.normalizeMoonPhase(phase);
+    const texture = this.ensureMoonPhaseTexture(this.currentMoonPhase);
+    if (this.moonMesh) {
+      (this.moonMesh.material as THREE.MeshBasicMaterial).map = texture;
       (this.moonMesh.material as THREE.MeshBasicMaterial).needsUpdate = true;
     }
   }

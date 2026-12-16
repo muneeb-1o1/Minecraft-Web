@@ -616,13 +616,13 @@ function buildFish(host: MobModelHost, variant: 'cod' | 'salmon' = host.fishVari
       materials: {
         body: new THREE.MeshLambertMaterial({ map: bodyTex }),
         tail: new THREE.MeshLambertMaterial({ map: tailTex, transparent: true, side: THREE.DoubleSide }),
-        fin: new THREE.MeshLambertMaterial({ color: finColor, side: THREE.DoubleSide }),
+        fin: new THREE.MeshLambertMaterial({ color: finColor }),
       },
       geometries: {
         body: isSalmon ? new THREE.BoxGeometry(0.22, 0.28, 0.62) : new THREE.BoxGeometry(0.2, 0.26, 0.52),
         tail: isSalmon ? new THREE.PlaneGeometry(0.26, 0.32) : new THREE.PlaneGeometry(0.24, 0.28),
-        dorsal: new THREE.PlaneGeometry(0.28, 0.14),
-        fin: new THREE.PlaneGeometry(0.12, 0.09),
+        dorsal: new THREE.BoxGeometry(0.28, 0.14, 0.015),
+        fin: new THREE.BoxGeometry(0.12, 0.09, 0.015),
       },
     };
   });
@@ -874,7 +874,7 @@ function buildEnderDragon(host: MobModelHost) {
     const dragonMat = new THREE.MeshLambertMaterial({ map: scaleTex });
     const hornMat = new THREE.MeshLambertMaterial({ color: 0x3f3f46 });
     const eyeMat = new THREE.MeshLambertMaterial({ color: 0xf0abfc, emissive: new THREE.Color(0xc026d3) });
-    const membraneMat = new THREE.MeshLambertMaterial({ map: membraneTex, side: THREE.DoubleSide });
+    const membraneMat = new THREE.MeshLambertMaterial({ map: membraneTex });
     return {
       geometries: {
         torsoNeck: mergeStaticBoxParts([
@@ -1055,7 +1055,7 @@ function buildBee(host: MobModelHost) {
       materials: {
         head: new THREE.MeshLambertMaterial({ map: headTex }),
         body: new THREE.MeshLambertMaterial({ map: bodyTex }),
-        wing: new THREE.MeshLambertMaterial({ color: 0xeef9ff, transparent: true, opacity: 0.78, side: THREE.DoubleSide }),
+        wing: new THREE.MeshLambertMaterial({ color: 0xeef9ff, transparent: true, opacity: 0.78 }),
         antenna: new THREE.MeshLambertMaterial({ color: 0x261d14 }),
       },
       geometries: {

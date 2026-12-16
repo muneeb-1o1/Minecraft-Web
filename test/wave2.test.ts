@@ -131,7 +131,8 @@ test('MobManager & Mob: daylight burn rate and ground drag are invariant across 
     const mgr = new MobManager(scene, world as any, silentSounds);
     const exposed = mgr.spawnMob(MobType.ZOMBIE, 2.5, 4, 2.5);
     const sheltered = mgr.spawnMob(MobType.ZOMBIE, 12.5, 4, 2.5);
-    const farPlayer = new THREE.Vector3(35, 4, 35);
+    // ~31.8m from exposed (2.5,4,2.5): stays outside 18m zombie aggro and inside 54m despawn even after max 9m/3s wander
+    const farPlayer = new THREE.Vector3(25, 4, 25);
     const dayCycle = { isDay: true } as any;
 
     const clock = new SimulationClock(0.05, 4, 0.1);

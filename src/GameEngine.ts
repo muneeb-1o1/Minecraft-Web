@@ -175,6 +175,7 @@ export class Game {
   private titleWarmupFrames: number = 0;
   private titleWarmupElapsedMs: number = 0;
   private isPureTitleWorld: boolean = true;
+  private isTransitioningWorld: boolean = false;
   private menuPreloader: MenuWorldPreloader | null = null;
   private tempLookDir: THREE.Vector3 = new THREE.Vector3();
   private titleCenter: THREE.Vector3 = new THREE.Vector3(0, 62, 0);
@@ -388,6 +389,8 @@ export class Game {
       this.world.hasActiveWorkers()
     ) {
       void this.warmupAtlasPbr();
+      // Yield one macrotask so newly spawned ChunkWorkers start fetching modules before synchronous spawn/render work
+      await new Promise<void>((resolve) => setTimeout(resolve, 0));
     }
 
     const activeCfg = GRAPHICS_PRESET_CONFIGS[this.activeGraphicsPreset];
@@ -691,7 +694,34 @@ export class Game {
     }
     const targetWorld = this.world;
     const promise = this.atlas
-      .ensurePbrMapsAsync((input) => targetWorld.requestExternalAtlasPbr(input))
+      .ensurePbrMapsAsync(
+        (input) =>
+          new Promise<Awaited<ReturnType<typeof targetWorld.requestExternalAtlasPbr>>>((resolve) => {
+            let settled = false;
+            const timer = setTimeout(() => {
+              if (!settled) {
+                settled = true;
+                resolve(null);
+              }
+            }, 2000);
+            void targetWorld.requestExternalAtlasPbr(input).then(
+              (res) => {
+                if (!settled) {
+                  settled = true;
+                  clearTimeout(timer);
+                  resolve(res);
+                }
+              },
+              () => {
+                if (!settled) {
+                  settled = true;
+                  clearTimeout(timer);
+                  resolve(null);
+                }
+              }
+            );
+          })
+      )
       .then((applied) => {
         if (applied) {
           this.pausedRenderDirty = true;
@@ -770,14 +800,6 @@ export class Game {
         this.options.syncAllUI();
       }
       this.applyResolution(this.currentResolutionPreset, this.currentRenderScale);
-    if (
-      !this.atlas.isPbrReady &&
-      this.activeGraphicsPreset !== 'potato' &&
-      this.activeGraphicsPreset !== 'low' &&
-      this.world.hasActiveWorkers()
-    ) {
-      void this.warmupAtlasPbr();
-    }
     }
     this.pausedRenderDirty = true;
   }
@@ -1563,20 +1585,16 @@ export class Game {
     this.dayNight.update(0, this.titleCenter, 1.0, 'overworld');
     this.player.handContainer.visible = false;
     this.player.playerModel.group.visible = false;
+    this.isPureTitleWorld =
+      this.world.currentDimension === 'overworld' &&
+      this.world.getDeltaCount() === 0 &&
+      !this.isV1LegacyMode;
     this.scheduleMenuWorldPreload(120);
   }
 
   private initEvents() {
     window.addEventListener('resize', () => {
       this.applyResolution(this.currentResolutionPreset, this.currentRenderScale);
-    if (
-      !this.atlas.isPbrReady &&
-      this.activeGraphicsPreset !== 'potato' &&
-      this.activeGraphicsPreset !== 'low' &&
-      this.world.hasActiveWorkers()
-    ) {
-      void this.warmupAtlasPbr();
-    }
     });
 
     const flushSave = () => {
@@ -1730,282 +1748,287 @@ export class Game {
   }
 
   private async startWorld(meta: WorldSaveMetadata) {
-    if (!this.isBootReady) {
-      await this.bootPromise;
-    }
-    this.mainMenu.pendingWorldLaunch = null;
-    this.ensureSecondaryGuis();
-    this.mainMenu.hideTitleScreen();
-    this.fpsGuardian.notifySpawnOrTransition(2.5);
-
-    if (!this.storageCheckedOnce && meta.id !== '__bench__' && meta.id !== '__coop_guest__') {
-      this.storageCheckedOnce = true;
-      void WorldStorage.requestPersistentStorage();
-      void WorldStorage.checkStorageQuota().then((q) => {
-        if (q?.nearFull) {
-          this.player?.showToast('Browser storage nearly full — export .mcweb backup');
-        }
-      });
-    }
-
-    const saved =
-      meta.isNewWorld || meta.id === '__bench__' || meta.id === '__coop_guest__'
-        ? null
-        : await (this.menuPreloader
-            ? this.menuPreloader.consumeSavedState(meta)
-            : WorldStorage.loadWorld(meta.id));
-    const prewarmedPayload = this.menuPreloader
-      ? this.menuPreloader.consumePrewarmedChunks(meta, saved)
-      : null;
-    this.menuPreloader?.cancel();
-
-    this.isInGame = true;
-    this.simClock.reset(true);
-    this.currentWorldMeta = meta;
-    this.autoSaveTimer = 30.0;
-    this.hudVisible = true;
-    this.hud.setHudVisible(true);
-
-    // Reset interaction transient entities
-    for (const item of this.interaction.itemEntities) item.dispose();
-    for (const orb of this.interaction.experienceOrbs) orb.dispose();
-    for (const arrow of this.interaction.arrows) arrow.dispose();
-    for (const boat of this.interaction.boats) boat.dispose();
-    for (const cart of this.interaction.minecarts) cart.dispose();
-    this.interaction.itemEntities = [];
-    this.interaction.experienceOrbs = [];
-    this.interaction.arrows = [];
-    this.interaction.boats = [];
-    this.interaction.minecarts = [];
-
-    const canReuseWorld =
-      (this.isPureTitleWorld || this.world.chunks.size === 0) &&
-      !saved &&
-      !this.benchPresetOverride &&
-      this.world.generator.seed === meta.seed &&
-      this.world.generator.worldType === meta.worldType &&
-      this.world.currentDimension === 'overworld' &&
-      this.world.getDeltaCount() === 0;
-    this.isPureTitleWorld = false;
-
-    this.mobManager.dispose();
-    if (!canReuseWorld) {
-      // Reuse hot Web Workers cleanly across worlds instead of spawning cold worker threads
-      const recycledWorkers = this.world.detachWorkerPool();
-      this.world.dispose();
-      this.world = new World(this.scene, this.atlas, meta.seed, meta.worldType, {
-        existingWorkers: recycledWorkers
-      });
-    }
-    this.world.smoothLighting = this.options.smoothLighting;
-    this.world.waterShimmer = this.options.waterShimmer;
-    this.options.world = this.world;
-    this.debugScreen.world = this.world;
-    this.player.world = this.world;
-    this.interaction.world = this.world;
-    this.splashSystem.world = this.world;
-    this.weatherSystem.world = this.world;
-    this.weatherSystem.setSeed(this.world.generator.seed);
-    this.atmosphere.resetColumnCache();
-    this.lastBiomeBlockX = Number.NaN;
-    this.lastBiomeBlockZ = Number.NaN;
-
-    if (!canReuseWorld) {
-      // Reapply current graphics preset & variant (preserving user's custom scale if locked)
-      this.setGraphicsPreset((this.benchPresetOverride as AnyGraphicsPreset | null) || this.options.currentGraphicsPreset, true);
-      this.setGraphicsVariant(this.activeGraphicsVariant);
-    }
-    this.wireEntityMaterials();
-    if (!this.benchPresetOverride) {
-      this.world.renderDistance = this.options.currentRenderDistance || 6;
-    }
-
-    this.mobManager = new MobManager(this.scene, this.world, this.sounds);
-    this.mobManager.setSeed(this.world.generator.seed);
-    this.mobManager.setMobCapForPreset(this.activeGraphicsPreset);
-    this.mobManager.particleSystem = this.particleEmitter;
-    this.mobManager.particleEmitter = (type, pos) => {
-      if (type === 'explosion') {
-        this.particleEmitter.spawnEmbers(pos, 18);
-        this.particleEmitter.spawnDust(pos, 16, 0x555555);
-      } else if (type === 'burn') {
-        this.particleEmitter.spawnEmbers(pos, 5);
-      } else if (type === 'heart') {
-        this.particleEmitter.spawnCritStars(pos, 4);
-      } else {
-        this.particleEmitter.spawnDust(pos, 8, 0xe8eef5);
+    this.isTransitioningWorld = true;
+    try {
+      if (!this.isBootReady) {
+        await this.bootPromise;
       }
-    };
-    this.interaction.mobManager = this.mobManager;
-    this.mobManager.onVillagerInteract = () => {
       this.mainMenu.pendingWorldLaunch = null;
-    this.ensureSecondaryGuis();
-      this.tradingGui?.open();
-    };
-    this.mobManager.onPlayerDamage = (dmg) => this.player.takeDamage(dmg);
-    this.mobManager.onSpawnDropItem = (id, count, pos) => {
-      if (count <= 0) return;
-      this.interaction.spawnDroppedItem(id, count, pos);
-      this.interaction.spawnExperienceOrbs(pos, 2, 1);
-    };
-    this.mobManager.onDragonDefeated = () => {
-      this.advancements.award('free_the_end');
-      this.interaction.spawnExperienceOrbs(new THREE.Vector3(0, 58, 0), 120, 6);
-    };
+      this.ensureSecondaryGuis();
+      this.mainMenu.hideTitleScreen();
+      this.fpsGuardian.notifySpawnOrTransition(2.5);
 
-    this.furnaceManager = new FurnaceManager();
-    if (this.furnaceGui) this.furnaceGui.furnaceManager = this.furnaceManager;
-    this.brewingManager = new BrewingManager();
-    if (this.brewingGui) this.brewingGui.brewingManager = this.brewingManager;
-    this.interaction.brewingManager = this.brewingManager;
-    this.chestManager = new ChestManager();
-    if (this.chestGui) this.chestGui.chestManager = this.chestManager;
-    this.interaction.chestManager = this.chestManager;
+      if (!this.storageCheckedOnce && meta.id !== '__bench__' && meta.id !== '__coop_guest__') {
+        this.storageCheckedOnce = true;
+        void WorldStorage.requestPersistentStorage();
+        void WorldStorage.checkStorageQuota().then((q) => {
+          if (q?.nearFull) {
+            this.player?.showToast('Browser storage nearly full — export .mcweb backup');
+          }
+        });
+      }
 
-    this.redstoneManager.dispose();
-    this.redstoneManager = new RedstoneManager(this.world, this.sounds, this.scene);
-    this.redstoneManager.particleEmitter = this.particleEmitter;
-    this.redstoneManager.setEntities(this.player, this.mobManager);
-    this.interaction.redstoneManager = this.redstoneManager;
-    this.redstoneManager.onSpawnDropItem = (id, count, pos) => {
-      this.interaction.spawnDroppedItem(id, count, pos);
-    };
+      const saved =
+        meta.isNewWorld || meta.id === '__bench__' || meta.id === '__coop_guest__'
+          ? null
+          : await (this.menuPreloader
+              ? this.menuPreloader.consumeSavedState(meta)
+              : WorldStorage.loadWorld(meta.id));
+      const prewarmedPayload = this.menuPreloader
+        ? this.menuPreloader.consumePrewarmedChunks(meta, saved)
+        : null;
+      this.menuPreloader?.cancel();
 
-    this.coop.wireGameplaySyncCallbacks();
-    this.syncManagersDimension(this.world.currentDimension);
+      this.isInGame = true;
+      this.simClock.reset(true);
+      this.currentWorldMeta = meta;
+      this.autoSaveTimer = 30.0;
+      this.hudVisible = true;
+      this.hud.setHudVisible(true);
 
-    this.dayNight.isTimeAdvancing = true;
+      // Reset interaction transient entities
+      for (const item of this.interaction.itemEntities) item.dispose();
+      for (const orb of this.interaction.experienceOrbs) orb.dispose();
+      for (const arrow of this.interaction.arrows) arrow.dispose();
+      for (const boat of this.interaction.boats) boat.dispose();
+      for (const cart of this.interaction.minecarts) cart.dispose();
+      this.interaction.itemEntities = [];
+      this.interaction.experienceOrbs = [];
+      this.interaction.arrows = [];
+      this.interaction.boats = [];
+      this.interaction.minecarts = [];
 
-    if (saved) {
-      const migrated = migrateWorldState(saved);
-      // Restore saved chunks before spawn generation
-      const imported: any[] = [];
-      const unpack = (dim: 'overworld' | 'nether' | 'end', list: { cx: number; cz: number; rle: number[] }[]) => {
-        for (const item of list || []) {
-          imported.push({
-            dimension: dim,
-            cx: item.cx,
-            cz: item.cz,
-            data: rleDecode(new Uint8Array(item.rle), CHUNK_VOLUME)
-          });
+      const canReuseWorld =
+        (this.isPureTitleWorld || this.world.chunks.size === 0) &&
+        !saved &&
+        !this.benchPresetOverride &&
+        this.world.generator.seed === meta.seed &&
+        this.world.generator.worldType === meta.worldType &&
+        this.world.currentDimension === 'overworld' &&
+        this.world.getDeltaCount() === 0;
+      this.isPureTitleWorld = false;
+
+      this.mobManager.dispose();
+      if (!canReuseWorld) {
+        // Reuse hot Web Workers cleanly across worlds instead of spawning cold worker threads
+        const recycledWorkers = this.world.detachWorkerPool();
+        this.world.dispose();
+        this.world = new World(this.scene, this.atlas, meta.seed, meta.worldType, {
+          existingWorkers: recycledWorkers
+        });
+      }
+      this.world.smoothLighting = this.options.smoothLighting;
+      this.world.waterShimmer = this.options.waterShimmer;
+      this.options.world = this.world;
+      this.debugScreen.world = this.world;
+      this.player.world = this.world;
+      this.interaction.world = this.world;
+      this.splashSystem.world = this.world;
+      this.weatherSystem.world = this.world;
+      this.weatherSystem.setSeed(this.world.generator.seed);
+      this.atmosphere.resetColumnCache();
+      this.lastBiomeBlockX = Number.NaN;
+      this.lastBiomeBlockZ = Number.NaN;
+
+      if (!canReuseWorld) {
+        // Reapply current graphics preset & variant (preserving user's custom scale if locked)
+        this.setGraphicsPreset((this.benchPresetOverride as AnyGraphicsPreset | null) || this.options.currentGraphicsPreset, true);
+        this.setGraphicsVariant(this.activeGraphicsVariant);
+      }
+      this.wireEntityMaterials();
+      if (!this.benchPresetOverride) {
+        this.world.renderDistance = this.options.currentRenderDistance || 6;
+      }
+
+      this.mobManager = new MobManager(this.scene, this.world, this.sounds);
+      this.mobManager.setSeed(this.world.generator.seed);
+      this.mobManager.setMobCapForPreset(this.activeGraphicsPreset);
+      this.mobManager.particleSystem = this.particleEmitter;
+      this.mobManager.particleEmitter = (type, pos) => {
+        if (type === 'explosion') {
+          this.particleEmitter.spawnEmbers(pos, 18);
+          this.particleEmitter.spawnDust(pos, 16, 0x555555);
+        } else if (type === 'burn') {
+          this.particleEmitter.spawnEmbers(pos, 5);
+        } else if (type === 'heart') {
+          this.particleEmitter.spawnCritStars(pos, 4);
+        } else {
+          this.particleEmitter.spawnDust(pos, 8, 0xe8eef5);
         }
       };
-      unpack('overworld', migrated.modifiedChunks?.overworld);
-      unpack('nether', migrated.modifiedChunks?.nether);
-      unpack('end', migrated.modifiedChunks?.end);
-      this.world.importModifiedChunks(imported);
+      this.interaction.mobManager = this.mobManager;
+      this.mobManager.onVillagerInteract = () => {
+        this.mainMenu.pendingWorldLaunch = null;
+        this.ensureSecondaryGuis();
+        this.tradingGui?.open();
+      };
+      this.mobManager.onPlayerDamage = (dmg) => this.player.takeDamage(dmg);
+      this.mobManager.onSpawnDropItem = (id, count, pos) => {
+        if (count <= 0) return;
+        this.interaction.spawnDroppedItem(id, count, pos);
+        this.interaction.spawnExperienceOrbs(pos, 2, 1);
+      };
+      this.mobManager.onDragonDefeated = () => {
+        this.advancements.award('free_the_end');
+        this.interaction.spawnExperienceOrbs(new THREE.Vector3(0, 58, 0), 120, 6);
+      };
 
-      if (migrated.dimension && migrated.dimension !== 'overworld') {
-        this.world.switchDimension(migrated.dimension);
-      }
-      if (prewarmedPayload && prewarmedPayload.chunks.length > 0 && prewarmedPayload.dimension === this.world.currentDimension) {
-        this.world.adoptPrewarmedChunks(prewarmedPayload.chunks);
-      }
+      this.furnaceManager = new FurnaceManager();
+      if (this.furnaceGui) this.furnaceGui.furnaceManager = this.furnaceManager;
+      this.brewingManager = new BrewingManager();
+      if (this.brewingGui) this.brewingGui.brewingManager = this.brewingManager;
+      this.interaction.brewingManager = this.brewingManager;
+      this.chestManager = new ChestManager();
+      if (this.chestGui) this.chestGui.chestManager = this.chestManager;
+      this.interaction.chestManager = this.chestManager;
 
-      this.player.gameMode = migrated.player.gameMode || meta.gameMode;
-      this.player.isFlying = migrated.player.isFlying;
-      this.player.health = migrated.player.health ?? 20;
-      this.player.hunger = migrated.player.hunger ?? 20;
-      this.player.saturation = migrated.player.saturation ?? 5.0;
-      this.player.air = migrated.player.air ?? 300;
-      this.player.xp = migrated.player.xp ?? 0;
-      this.player.level = migrated.player.level ?? 0;
-      this.player.yaw = migrated.player.yaw ?? 0;
-      this.player.pitch = migrated.player.pitch ?? 0;
-      this.player.respawnPoint = migrated.player.respawnPoint
-        ? new THREE.Vector3(...migrated.player.respawnPoint)
-        : null;
+      this.redstoneManager.dispose();
+      this.redstoneManager = new RedstoneManager(this.world, this.sounds, this.scene);
+      this.redstoneManager.particleEmitter = this.particleEmitter;
+      this.redstoneManager.setEntities(this.player, this.mobManager);
+      this.interaction.redstoneManager = this.redstoneManager;
+      this.redstoneManager.onSpawnDropItem = (id, count, pos) => {
+        this.interaction.spawnDroppedItem(id, count, pos);
+      };
 
-      this.inventory.deserialize(JSON.stringify(migrated.inventory));
-      this.chestManager.deserialize(migrated.chests);
-      this.furnaceManager.deserialize(migrated.furnaces);
-      if (migrated.brewingStands ?? migrated.brewing) {
-        this.brewingManager.deserialize(migrated.brewingStands ?? migrated.brewing);
-      }
-      this.mobManager.dragonDefeated = Boolean(migrated.endState?.dragonDefeated ?? migrated.dragonDefeated);
-      this.potionManager.deserialize((migrated.activePotions || []) as any);
-      this.redstoneManager.loadLevers(migrated.redstoneLevers || []);
-      this.advancements.deserialize(migrated.advancements || []);
+      this.coop.wireGameplaySyncCallbacks();
+      this.syncManagersDimension(this.world.currentDimension);
 
-      this.dayNight.dayCount = migrated.dayCount ?? 0;
-      this.dayNight.setTime(migrated.time ?? 4500);
-      this.weatherSystem.setWeather(migrated.weather || 'clear');
+      this.dayNight.isTimeAdvancing = true;
 
-      const [px, py, pz] = migrated.player.pos;
-      this.world.generateImmediateSpawnArea(px >> 4, pz >> 4, { centerOnly: this.world.hasActiveWorkers() });
-      this.world.updateAroundPlayer(px, pz, 0.016);
-      this.player.setPosition(px, py, pz);
+      if (saved) {
+        const migrated = migrateWorldState(saved);
+        // Restore saved chunks before spawn generation
+        const imported: any[] = [];
+        const unpack = (dim: 'overworld' | 'nether' | 'end', list: { cx: number; cz: number; rle: number[] }[]) => {
+          for (const item of list || []) {
+            imported.push({
+              dimension: dim,
+              cx: item.cx,
+              cz: item.cz,
+              data: rleDecode(new Uint8Array(item.rle), CHUNK_VOLUME)
+            });
+          }
+        };
+        unpack('overworld', migrated.modifiedChunks?.overworld);
+        unpack('nether', migrated.modifiedChunks?.nether);
+        unpack('end', migrated.modifiedChunks?.end);
+        this.world.importModifiedChunks(imported);
 
-      for (const sm of migrated.mobs || []) {
-        if (sm.dimension && sm.dimension !== this.world.currentDimension) continue;
-        const spawned = this.mobManager.spawnMob(sm.type as MobType, sm.pos[0], sm.pos[1], sm.pos[2]);
-        spawned.health = Math.max(1, Math.min(spawned.maxHealth, sm.health ?? spawned.maxHealth));
-        if (sm.isBaby) {
-          spawned.isBaby = true;
-          spawned.group.scale.set(0.5, 0.5, 0.5);
+        if (migrated.dimension && migrated.dimension !== 'overworld') {
+          this.world.switchDimension(migrated.dimension);
         }
-        if (sm.isAngry) {
-          spawned.isAngry = true;
-          spawned.isHostile = true;
+        if (prewarmedPayload && prewarmedPayload.chunks.length > 0 && prewarmedPayload.dimension === this.world.currentDimension) {
+          this.world.adoptPrewarmedChunks(prewarmedPayload.chunks);
+        }
+
+        this.player.gameMode = migrated.player.gameMode || meta.gameMode;
+        this.player.isFlying = migrated.player.isFlying;
+        this.player.health = migrated.player.health ?? 20;
+        this.player.hunger = migrated.player.hunger ?? 20;
+        this.player.saturation = migrated.player.saturation ?? 5.0;
+        this.player.air = migrated.player.air ?? 300;
+        this.player.xp = migrated.player.xp ?? 0;
+        this.player.level = migrated.player.level ?? 0;
+        this.player.yaw = migrated.player.yaw ?? 0;
+        this.player.pitch = migrated.player.pitch ?? 0;
+        this.player.respawnPoint = migrated.player.respawnPoint
+          ? new THREE.Vector3(...migrated.player.respawnPoint)
+          : null;
+
+        this.inventory.deserialize(JSON.stringify(migrated.inventory));
+        this.chestManager.deserialize(migrated.chests);
+        this.furnaceManager.deserialize(migrated.furnaces);
+        if (migrated.brewingStands ?? migrated.brewing) {
+          this.brewingManager.deserialize(migrated.brewingStands ?? migrated.brewing);
+        }
+        this.mobManager.dragonDefeated = Boolean(migrated.endState?.dragonDefeated ?? migrated.dragonDefeated);
+        this.potionManager.deserialize((migrated.activePotions || []) as any);
+        this.redstoneManager.loadLevers(migrated.redstoneLevers || []);
+        this.advancements.deserialize(migrated.advancements || []);
+
+        this.dayNight.dayCount = migrated.dayCount ?? 0;
+        this.dayNight.setTime(migrated.time ?? 4500);
+        this.weatherSystem.setWeather(migrated.weather || 'clear');
+
+        const [px, py, pz] = migrated.player.pos;
+        this.world.generateImmediateSpawnArea(px >> 4, pz >> 4, { centerOnly: this.world.hasActiveWorkers() });
+        this.world.updateAroundPlayer(px, pz, 0.016);
+        this.player.setPosition(px, py, pz);
+
+        for (const sm of migrated.mobs || []) {
+          if (sm.dimension && sm.dimension !== this.world.currentDimension) continue;
+          const spawned = this.mobManager.spawnMob(sm.type as MobType, sm.pos[0], sm.pos[1], sm.pos[2]);
+          spawned.health = Math.max(1, Math.min(spawned.maxHealth, sm.health ?? spawned.maxHealth));
+          if (sm.isBaby) {
+            spawned.isBaby = true;
+            spawned.group.scale.set(0.5, 0.5, 0.5);
+          }
+          if (sm.isAngry) {
+            spawned.isAngry = true;
+            spawned.isHostile = true;
+          }
+        }
+        for (const di of migrated.droppedItems || []) {
+          const entity = this.interaction.spawnDroppedItem(
+            di.id,
+            di.count,
+            new THREE.Vector3(di.pos[0], di.pos[1], di.pos[2]),
+            di.durability,
+            di.maxDurability,
+            di.enchantments
+          );
+          if (entity) entity.age = di.age ?? 0;
+        }
+        for (const sv of migrated.vehicles || []) {
+          if (sv.dimension && sv.dimension !== this.world.currentDimension) continue;
+          this.interaction.spawnVehicle(sv.kind, new THREE.Vector3(sv.pos[0], sv.pos[1], sv.pos[2]), sv.yaw ?? 0);
+        }
+      } else {
+        this.potionManager.clearEffects();
+        this.player.gameMode = meta.gameMode;
+        this.player.isFlying = false;
+        this.player.health = 20;
+        this.player.hunger = 20;
+        this.player.saturation = 5.0;
+        this.player.air = 300;
+        this.player.xp = 0;
+        this.player.level = 0;
+        this.player.respawnPoint = null;
+        this.inventory.clear();
+        this.inventory.initDefaultStartingItems();
+
+        if (prewarmedPayload && prewarmedPayload.chunks.length > 0 && prewarmedPayload.dimension === this.world.currentDimension) {
+          this.world.adoptPrewarmedChunks(prewarmedPayload.chunks);
+        }
+        this.world.generateImmediateSpawnArea(0, 0, { centerOnly: this.world.hasActiveWorkers() });
+        this.world.updateAroundPlayer(0, 0, 0.016);
+        const spawnLoc = this.world.getSafeSpawnLocation(0, 0);
+        this.player.setPosition(spawnLoc.x + 0.5, spawnLoc.y + 1.2, spawnLoc.z + 0.5);
+        this.dayNight.dayCount = 0;
+        this.dayNight.setTime(4200); // Bright golden morning
+        this.weatherSystem.setWeather('clear');
+        if (meta.id !== '__coop_guest__') {
+          this.mobManager.spawnNaturalHerds(this.player.position);
         }
       }
-      for (const di of migrated.droppedItems || []) {
-        const entity = this.interaction.spawnDroppedItem(
-          di.id,
-          di.count,
-          new THREE.Vector3(di.pos[0], di.pos[1], di.pos[2]),
-          di.durability,
-          di.maxDurability,
-          di.enchantments
-        );
-        if (entity) entity.age = di.age ?? 0;
-      }
-      for (const sv of migrated.vehicles || []) {
-        if (sv.dimension && sv.dimension !== this.world.currentDimension) continue;
-        this.interaction.spawnVehicle(sv.kind, new THREE.Vector3(sv.pos[0], sv.pos[1], sv.pos[2]), sv.yaw ?? 0);
-      }
-    } else {
-      this.potionManager.clearEffects();
-      this.player.gameMode = meta.gameMode;
-      this.player.isFlying = false;
-      this.player.health = 20;
-      this.player.hunger = 20;
-      this.player.saturation = 5.0;
-      this.player.air = 300;
-      this.player.xp = 0;
-      this.player.level = 0;
-      this.player.respawnPoint = null;
-      this.inventory.clear();
-      this.inventory.initDefaultStartingItems();
 
-      if (prewarmedPayload && prewarmedPayload.chunks.length > 0 && prewarmedPayload.dimension === this.world.currentDimension) {
-        this.world.adoptPrewarmedChunks(prewarmedPayload.chunks);
-      }
-      this.world.generateImmediateSpawnArea(0, 0, { centerOnly: this.world.hasActiveWorkers() });
-      this.world.updateAroundPlayer(0, 0, 0.016);
-      const spawnLoc = this.world.getSafeSpawnLocation(0, 0);
-      this.player.setPosition(spawnLoc.x + 0.5, spawnLoc.y + 1.2, spawnLoc.z + 0.5);
-      this.dayNight.dayCount = 0;
-      this.dayNight.setTime(4200); // Bright golden morning
-      this.weatherSystem.setWeather('clear');
-      if (meta.id !== '__coop_guest__') {
-        this.mobManager.spawnNaturalHerds(this.player.position);
-      }
+      this.controls.setCreativeModeUi(this.player.gameMode === 'creative');
+      this.controls.setFlightUiState(this.player.isFlying);
+      this.player.setHeldItem(this.inventory.getSelectedItem()?.id || 0);
+      this.player.handContainer.visible = true;
+      this.dayNight.update(0, this.player.position, this.weatherSystem.getSunAttenuation(), this.world.currentDimension);
+
+      this.deathScreen.hide();
+      this.revealCanvasVista();
+      this.hud.show();
+      this.hud.setFpsPillVisible(this.options.showFps);
+      this.coop.syncMenusAndHud();
+      this.sounds.startAmbientMusic();
+      this.controls.lockPointer();
+    } finally {
+      this.isTransitioningWorld = false;
     }
-
-    this.controls.setCreativeModeUi(this.player.gameMode === 'creative');
-    this.controls.setFlightUiState(this.player.isFlying);
-    this.player.setHeldItem(this.inventory.getSelectedItem()?.id || 0);
-    this.player.handContainer.visible = true;
-    this.dayNight.update(0, this.player.position, this.weatherSystem.getSunAttenuation(), this.world.currentDimension);
-
-    this.deathScreen.hide();
-    this.revealCanvasVista();
-    this.hud.show();
-    this.hud.setFpsPillVisible(this.options.showFps);
-    this.coop.syncMenusAndHud();
-    this.sounds.startAmbientMusic();
-    this.controls.lockPointer();
   }
 
   private quitToTitle() {
@@ -2053,6 +2076,12 @@ export class Game {
       requestAnimationFrame(loop);
 
       const now = performance.now();
+      if (this.isTransitioningWorld) {
+        this.lastTime = now;
+        this.lastRenderTime = now;
+        this.simClock.reset();
+        return;
+      }
       if (this.fpsInterval > 0) {
         const elapsed = now - this.lastRenderTime;
         if (elapsed < this.fpsInterval - 0.5) return;

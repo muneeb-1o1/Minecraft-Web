@@ -543,12 +543,22 @@ export class World {
   private pickWorkerIndex(): number {
     const count = this.workers.length;
     if (count <= 1) return 0;
+    const hasExtOnWorker = (idx: number): boolean => {
+      for (const entry of this.pendingExternalRequests.values()) {
+        if (entry.workerIndex === idx) return true;
+      }
+      return false;
+    };
+    const effectiveLoad = (idx: number): number => {
+      const base = this.workerInFlightCounts[idx] ?? 0;
+      return this.pendingExternalRequests.size > 0 && hasExtOnWorker(idx) ? base + 4 : base;
+    };
     const start = this.workerRoundRobin % count;
     let bestIdx = start;
-    let bestLoad = this.workerInFlightCounts[start] ?? 0;
+    let bestLoad = effectiveLoad(start);
     for (let offset = 1; offset < count; offset++) {
       const idx = (start + offset) % count;
-      const load = this.workerInFlightCounts[idx] ?? 0;
+      const load = effectiveLoad(idx);
       if (load < bestLoad) {
         bestLoad = load;
         bestIdx = idx;
@@ -2935,25 +2945,64 @@ export class World {
       );
     };
 
-    const initialY = this.getSafeSpawnHeight(targetX, targetZ);
-    if (isOpenDrySpot(targetX, initialY, targetZ) && initialY >= TerrainGenerator.SEA_LEVEL + 3) {
-      return { x: targetX, y: initialY, z: targetZ };
+    const centerX = Math.floor(targetX);
+    const centerZ = Math.floor(targetZ);
+
+    const initialY = this.getSafeSpawnHeight(centerX, centerZ);
+    if (isOpenDrySpot(centerX, initialY, centerZ) && initialY >= TerrainGenerator.SEA_LEVEL + 3) {
+      return { x: centerX, y: initialY, z: centerZ };
     }
 
-    for (let r = 2; r <= 32; r += 2) {
-      for (let dx = -r; dx <= r; dx += 2) {
-        for (let dz = -r; dz <= r; dz += 2) {
-          const testX = targetX + dx;
-          const testZ = targetZ + dz;
-          const y = this.getSafeSpawnHeight(testX, testZ);
-          if (isOpenDrySpot(testX, y, testZ)) {
-            return { x: testX, y, z: testZ };
+    const findSpot = (
+      maxRadius: number,
+      loadedOnly: boolean,
+      cardinalOnly: boolean
+    ): { x: number; y: number; z: number } | null => {
+      for (let r = 2; r <= maxRadius; r += 2) {
+        if (cardinalOnly) {
+          const offsets: readonly [number, number][] = [
+            [0, -r],
+            [-r, 0],
+            [r, 0],
+            [0, r]
+          ];
+          for (let i = 0; i < offsets.length; i++) {
+            const testX = centerX + offsets[i][0];
+            const testZ = centerZ + offsets[i][1];
+            if (loadedOnly && !this.getChunk(testX >> 4, testZ >> 4)) continue;
+            const y = this.getSafeSpawnHeight(testX, testZ);
+            if (isOpenDrySpot(testX, y, testZ)) {
+              return { x: testX, y, z: testZ };
+            }
+          }
+          continue;
+        }
+        for (let dx = -r; dx <= r; dx += 2) {
+          for (let dz = -r; dz <= r; dz += 2) {
+            if (Math.abs(dx) !== r && Math.abs(dz) !== r) continue;
+            const testX = centerX + dx;
+            const testZ = centerZ + dz;
+            if (loadedOnly && !this.getChunk(testX >> 4, testZ >> 4)) continue;
+            const y = this.getSafeSpawnHeight(testX, testZ);
+            if (isOpenDrySpot(testX, y, testZ)) {
+              return { x: testX, y, z: testZ };
+            }
           }
         }
       }
-    }
+      return null;
+    };
 
-    return { x: targetX, y: Math.max(initialY, TerrainGenerator.SEA_LEVEL + 2), z: targetZ };
+    // Prioritize already-generated cardinal cross chunks, then other loaded chunks within radius 16, before syncing new chunks
+    return (
+      findSpot(16, true, true) ??
+      findSpot(16, true, false) ??
+      findSpot(32, false, false) ?? {
+        x: centerX,
+        y: Math.max(initialY, TerrainGenerator.SEA_LEVEL + 2),
+        z: centerZ
+      }
+    );
   }
 
   public switchDimension(dim: WorkerDimension) {
