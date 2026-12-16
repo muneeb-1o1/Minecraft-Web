@@ -9,6 +9,8 @@ export class AmbientMusicPlayer {
   private isMusicPlaying: boolean = false;
   private musicTimer: number | null = null;
   private musicReverbInput: GainNode | null = null;
+  private reverbInitTimer: ReturnType<typeof setTimeout> | null = null;
+  private reverbBusCtx: AudioContext | null = null;
   private musicPhraseStep: number = 0;
 
   constructor(host: MusicAudioHost) {
@@ -19,30 +21,21 @@ export class AmbientMusicPlayer {
     const musicGain = this.host.getMusicGain();
     if (!musicGain) return;
 
-    this.musicReverbInput = ctx.createGain();
-    this.musicReverbInput.gain.setValueAtTime(1.0, ctx.currentTime);
-
-    // Algorithmic stereo impulse response + feedback delay tail for lush C418 spatial depth
-    const convolver = ctx.createConvolver();
-    const irSeconds = 2.6;
-    const irLength = Math.floor(ctx.sampleRate * irSeconds);
-    const irBuffer = ctx.createBuffer(2, irLength, ctx.sampleRate);
-    for (let ch = 0; ch < 2; ch++) {
-      const chData = irBuffer.getChannelData(ch);
-      let lp = 0;
-      for (let i = 0; i < irLength; i++) {
-        const decay = Math.pow(1 - i / irLength, 2.4);
-        const white = (Math.random() * 2 - 1) * decay;
-        lp = lp * 0.72 + white * 0.28;
-        chData[i] = lp * 0.45;
-      }
+    if (this.reverbBusCtx === ctx && this.musicReverbInput) {
+      return;
     }
-    convolver.buffer = irBuffer;
 
-    const wetGain = ctx.createGain();
-    wetGain.gain.setValueAtTime(0.42, ctx.currentTime);
+    if (this.reverbInitTimer !== null) {
+      clearTimeout(this.reverbInitTimer);
+      this.reverbInitTimer = null;
+    }
 
-    // Cross-delayed warm echo tail
+    this.reverbBusCtx = ctx;
+    const reverbInput = ctx.createGain();
+    reverbInput.gain.setValueAtTime(1.0, ctx.currentTime);
+    this.musicReverbInput = reverbInput;
+
+    // Cross-delayed warm echo tail (lightweight nodes wired immediately; dry playback stays instant)
     const delayL = ctx.createDelay(1.0);
     const delayR = ctx.createDelay(1.0);
     delayL.delayTime.setValueAtTime(0.36, ctx.currentTime);
@@ -60,11 +53,7 @@ export class AmbientMusicPlayer {
     const delayOutGain = ctx.createGain();
     delayOutGain.gain.setValueAtTime(0.22, ctx.currentTime);
 
-    this.musicReverbInput.connect(convolver);
-    convolver.connect(wetGain);
-    wetGain.connect(musicGain);
-
-    this.musicReverbInput.connect(delayL);
+    reverbInput.connect(delayL);
     delayL.connect(fbL);
     fbL.connect(delayR);
     delayR.connect(fbR);
@@ -74,6 +63,59 @@ export class AmbientMusicPlayer {
     delayL.connect(delayOutGain);
     delayR.connect(delayOutGain);
     delayOutGain.connect(musicGain);
+
+    // Defer heavy 2.6s stereo Math.pow impulse-response AudioBuffer synthesis off startWorld()
+    const scheduler =
+      typeof window !== 'undefined' && typeof window.setTimeout === 'function'
+        ? window.setTimeout.bind(window)
+        : setTimeout;
+    const handle = scheduler(() => {
+      this.reverbInitTimer = null;
+      this.attachConvolverReverb(ctx, reverbInput, musicGain);
+    }, 60) as ReturnType<typeof setTimeout>;
+    const maybeTimer = handle as unknown as { unref?: () => void } | null;
+    if (maybeTimer && typeof maybeTimer.unref === 'function') {
+      maybeTimer.unref();
+    }
+    this.reverbInitTimer = handle;
+  }
+
+  private attachConvolverReverb(
+    ctx: AudioContext,
+    reverbInput: GainNode,
+    musicGain: GainNode
+  ): void {
+    if (this.reverbBusCtx !== ctx || this.musicReverbInput !== reverbInput || ctx.state === 'closed') {
+      return;
+    }
+
+    // Algorithmic stereo impulse response for lush C418 spatial depth
+    const convolver = ctx.createConvolver();
+    const irSeconds = 2.6;
+    const irLength = Math.max(1, Math.floor(ctx.sampleRate * irSeconds));
+    const irBuffer = ctx.createBuffer(2, irLength, ctx.sampleRate);
+    const ch0 = irBuffer.getChannelData(0);
+    const ch1 = irBuffer.getChannelData(1);
+    const invLength = 1 / irLength;
+    let lp0 = 0;
+    let lp1 = 0;
+    for (let i = 0; i < irLength; i++) {
+      const decay = Math.pow(1 - i * invLength, 2.4);
+      const white0 = (Math.random() * 2 - 1) * decay;
+      const white1 = (Math.random() * 2 - 1) * decay;
+      lp0 = lp0 * 0.72 + white0 * 0.28;
+      lp1 = lp1 * 0.72 + white1 * 0.28;
+      ch0[i] = lp0 * 0.45;
+      ch1[i] = lp1 * 0.45;
+    }
+    convolver.buffer = irBuffer;
+
+    const wetGain = ctx.createGain();
+    wetGain.gain.setValueAtTime(0.42, ctx.currentTime);
+
+    reverbInput.connect(convolver);
+    convolver.connect(wetGain);
+    wetGain.connect(musicGain);
   }
 
   // C418-inspired emotional generative ambient soundtrack (Rhodes harmonic tones + lush pad + stereo reverb/delay)

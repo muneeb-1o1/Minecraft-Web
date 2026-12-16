@@ -9,6 +9,7 @@ import {
   NeighborMeshData
 } from './ChunkMesher';
 import { buildLodTileBuffers, LodTileBuffers } from './LodBuilder';
+import { buildPbrAtlasMaps } from '../textures/PbrAtlasBuilder';
 
 export type WorkerDimension = 'overworld' | 'nether' | 'end';
 export type WorkerWorldType = 'default' | 'flat' | 'amplified';
@@ -65,6 +66,18 @@ export interface GenerateLodTileRequest {
   worldType: WorkerWorldType;
 }
 
+export interface BuildPbrAtlasRequest {
+  type: 'buildPbr';
+  requestId: number;
+  heightBuffer: Float32Array;
+  roughnessBuffer: Float32Array;
+  metalnessBuffer: Float32Array;
+  emissiveBuffer: Uint8ClampedArray;
+  dirtyPbrTiles?: Uint8Array;
+  atlasSize?: number;
+  tileSize?: number;
+}
+
 export interface CancelChunkRequests {
   type: 'cancel';
   requestIds: number[];
@@ -75,6 +88,7 @@ export type ChunkWorkerRequest =
   | MeshChunkRequest
   | MeshChunkSectionsRequest
   | GenerateLodTileRequest
+  | BuildPbrAtlasRequest
   | CancelChunkRequests;
 
 export interface GenerateChunkResponse {
@@ -116,11 +130,21 @@ export interface LodTileGeneratedResponse {
   buffers: LodTileBuffers;
 }
 
+export interface PbrAtlasBuiltResponse {
+  type: 'pbrBuilt';
+  requestId: number;
+  normalData: Uint8ClampedArray;
+  roughnessData: Uint8ClampedArray;
+  emissiveData: Uint8ClampedArray;
+  metalnessData: Uint8ClampedArray;
+}
+
 export type ChunkWorkerResponse =
   | GenerateChunkResponse
   | MeshChunkResponse
   | MeshChunkSectionsResponse
-  | LodTileGeneratedResponse;
+  | LodTileGeneratedResponse
+  | PbrAtlasBuiltResponse;
 
 let cachedGen: TerrainGenerator | null = null;
 let cachedSeed = 0;
@@ -331,6 +355,34 @@ if (typeof self !== 'undefined' && typeof workerSelf.postMessage === 'function')
         },
         transfers
       );
+      return;
+    }
+
+    if (req.type === 'buildPbr') {
+      const built = buildPbrAtlasMaps({
+        heightBuffer: req.heightBuffer,
+        roughnessBuffer: req.roughnessBuffer,
+        metalnessBuffer: req.metalnessBuffer,
+        emissiveBuffer: req.emissiveBuffer,
+        dirtyPbrTiles: req.dirtyPbrTiles,
+        atlasSize: req.atlasSize,
+        tileSize: req.tileSize
+      });
+      const transfers: Transferable[] = [
+        built.normalData.buffer,
+        built.roughnessData.buffer,
+        built.emissiveData.buffer,
+        built.metalnessData.buffer
+      ];
+      const response: PbrAtlasBuiltResponse = {
+        type: 'pbrBuilt',
+        requestId: req.requestId,
+        normalData: built.normalData,
+        roughnessData: built.roughnessData,
+        emissiveData: built.emissiveData,
+        metalnessData: built.metalnessData
+      };
+      workerSelf.postMessage(response, transfers);
     }
   };
 }

@@ -22,6 +22,7 @@ export class SoundManager {
   private noiseBuffer1s: AudioBuffer | null = null;
   private noiseBuffer3s: AudioBuffer | null = null;
   private pinkNoiseBuffer3s: AudioBuffer | null = null;
+  private noiseBufferTimer: ReturnType<typeof setTimeout> | null = null;
 
 
   // Concurrent SFX voice limiter & anti-distortion cooldown tracking
@@ -136,8 +137,16 @@ export class SoundManager {
       this.ambienceGain.gain.setValueAtTime(this.ambienceVolume, this.ctx.currentTime);
       this.ambienceGain.connect(this.masterGain);
 
-      this.initCachedNoiseBuffers(this.ctx);
-      this.musicPlayer.initReverbBus(this.ctx);
+      const createdCtx = this.ctx;
+      if (this.noiseBufferTimer !== null) {
+        clearTimeout(this.noiseBufferTimer);
+      }
+      this.noiseBufferTimer = this.scheduleDeferredTask(() => {
+        this.noiseBufferTimer = null;
+        if (this.ctx !== createdCtx || createdCtx.state === 'closed') return;
+        this.initCachedNoiseBuffers(createdCtx);
+      }, 0);
+      this.musicPlayer.initReverbBus(createdCtx);
     }
 
     if (this.ctx.state === 'suspended') {
@@ -152,28 +161,46 @@ export class SoundManager {
     return this.ctx;
   }
 
-  private initCachedNoiseBuffers(ctx: AudioContext) {
+  private scheduleDeferredTask(fn: () => void, delayMs: number): ReturnType<typeof setTimeout> {
+    const scheduler =
+      typeof window !== 'undefined' && typeof window.setTimeout === 'function'
+        ? window.setTimeout.bind(window)
+        : setTimeout;
+    const handle = scheduler(fn, delayMs) as ReturnType<typeof setTimeout>;
+    const maybeTimer = handle as unknown as { unref?: () => void } | null;
+    if (maybeTimer && typeof maybeTimer.unref === 'function') {
+      maybeTimer.unref();
+    }
+    return handle;
+  }
+
+  private ensureWhiteNoiseBuffer(ctx: AudioContext, durationSeconds: 1.0 | 3.0): AudioBuffer {
+    if (durationSeconds === 1.0 && this.noiseBuffer1s) return this.noiseBuffer1s;
+    if (durationSeconds === 3.0 && this.noiseBuffer3s) return this.noiseBuffer3s;
+
     const rate = ctx.sampleRate;
-
-    // 1-second white noise buffer
-    const len1 = Math.max(1, Math.floor(rate * 1.0));
-    this.noiseBuffer1s = ctx.createBuffer(1, len1, rate);
-    const out1 = this.noiseBuffer1s.getChannelData(0);
-    for (let i = 0; i < len1; i++) {
-      out1[i] = Math.random() * 2 - 1;
+    const len = Math.max(1, Math.floor(rate * durationSeconds));
+    const buffer = ctx.createBuffer(1, len, rate);
+    const out = buffer.getChannelData(0);
+    for (let i = 0; i < len; i++) {
+      out[i] = Math.random() * 2 - 1;
     }
 
-    // 3-second white noise buffer
+    if (durationSeconds === 1.0) {
+      this.noiseBuffer1s = buffer;
+    } else {
+      this.noiseBuffer3s = buffer;
+    }
+    return buffer;
+  }
+
+  private ensurePinkNoiseBuffer(ctx: AudioContext): AudioBuffer {
+    if (this.pinkNoiseBuffer3s) return this.pinkNoiseBuffer3s;
+
+    const rate = ctx.sampleRate;
     const len3 = Math.max(1, Math.floor(rate * 3.0));
-    this.noiseBuffer3s = ctx.createBuffer(1, len3, rate);
-    const out3 = this.noiseBuffer3s.getChannelData(0);
-    for (let i = 0; i < len3; i++) {
-      out3[i] = Math.random() * 2 - 1;
-    }
-
-    // 3-second warm pink noise buffer (Voss-McCartney style 3-pole filter)
-    this.pinkNoiseBuffer3s = ctx.createBuffer(1, len3, rate);
-    const pinkOut = this.pinkNoiseBuffer3s.getChannelData(0);
+    const buffer = ctx.createBuffer(1, len3, rate);
+    const pinkOut = buffer.getChannelData(0);
     let b0 = 0, b1 = 0, b2 = 0, b3 = 0, b4 = 0, b5 = 0, b6 = 0;
     for (let i = 0; i < len3; i++) {
       const white = Math.random() * 2 - 1;
@@ -187,13 +214,25 @@ export class SoundManager {
       b6 = white * 0.115926;
       pinkOut[i] = Math.max(-1, Math.min(1, sample));
     }
+    this.pinkNoiseBuffer3s = buffer;
+    return buffer;
+  }
+
+  private initCachedNoiseBuffers(ctx: AudioContext) {
+    this.ensureWhiteNoiseBuffer(ctx, 1.0);
+    this.ensureWhiteNoiseBuffer(ctx, 3.0);
+    this.ensurePinkNoiseBuffer(ctx);
   }
 
   private getNoiseBuffer(duration: number, pink: boolean = false): AudioBuffer {
-    this.ensureContext();
-    if (pink && this.pinkNoiseBuffer3s) return this.pinkNoiseBuffer3s;
-    if (duration <= 1.0 && this.noiseBuffer1s) return this.noiseBuffer1s;
-    return this.noiseBuffer3s || this.noiseBuffer1s!;
+    const ctx = this.ensureContext();
+    if (pink) {
+      return this.pinkNoiseBuffer3s ?? this.ensurePinkNoiseBuffer(ctx);
+    }
+    if (duration <= 1.0) {
+      return this.noiseBuffer1s ?? this.ensureWhiteNoiseBuffer(ctx, 1.0);
+    }
+    return this.noiseBuffer3s ?? this.ensureWhiteNoiseBuffer(ctx, 3.0);
   }
 
   private createNoiseSource(duration: number, startTime: number, pink: boolean = false): AudioBufferSourceNode {

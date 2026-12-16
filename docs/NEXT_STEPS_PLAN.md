@@ -1,6 +1,6 @@
-# Next Steps Plan — Wave Next-1 & Follow-On Roadmap
+# Next Steps Plan — Wave Next-1..Next-5 Implementation Log
 
-This document tracks the **Wave Next-1 (Boot-Shell Decoupling & Startup Optimization)** engineering changes on `muneeb-1o1/Minecraft-Web` and defines the guarded roadmap for Wave Next-2+.
+This document tracks the **Wave Next-1..Next-5** performance, boot-shell, bundle, worker-offload, spawn/transition, and audio/sky initialization improvements on `muneeb-1o1/Minecraft-Web`.
 
 ---
 
@@ -72,8 +72,11 @@ All changes in Wave Next-1 and Wave Next-2+ must uphold the invariants in `AGENT
 ## 4. Wave Next-2 Implemented Changes (`N2-1` .. `N2-5`)
 
 Merged via `#38` (`d6e9d03`) and `#39` (`f47658c`):
-- **`N2-1` & `N2-2` (`#38`):** Section-sparse lazy `Chunk` backing (`sectionBlocks` / `sectionLight` / `sectionRgbLight`), `compactSections()`, raw-array caller updates, CPU-scaled Web Worker pool (`computeChunkWorkerPoolSize`), forward-cone look-ahead prioritization (`computeChunkPriorityScore`), and stale worker request cancellation (`cancel` IPC).
-- **`N2-3` .. `N2-5` (`#39`):** Hot-path allocation audit (caller-reused flow vectors & particle pooling), frustum/distance section culling in `World.updateSectionVisibility`, merged static `MobModelBuilder` meshes for draw-call reduction, and `scripts/smoke-bench.mjs --soak` (`npm run smoke:soak`) stability metrics.
+- **`N2-1` (`#38`) — Section-Sparse `Chunk` Backing (`src/world/Chunk.ts`, `src/world/World.ts`):** Replaced eager flat `65536`-element chunk arrays with lazy `16 × 16 × 16` section arrays (`sectionBlocks`, `sectionLight`, `sectionRgbLight`), added `compactSections()` and `getSparseMemoryStats()`, and added zero-materialization `extractNeighborEdgeInto()` + raw-array caller updates across `World.ts`.
+- **`N2-2` (`#38`) — Scaled Chunk Worker Pool & Look-Ahead Scheduling (`src/world/World.ts`, `src/world/ChunkWorker.ts`):** Scaled worker pool up to 6 `ChunkWorker` instances (`computeChunkWorkerPoolSize()`), added forward-cone chunk prioritization (`computeChunkPriorityScore()`), and added `cancel` IPC (`markWorkerRequestsCancelled()`, `consumeCancelledWorkerRequest()`) to drop stale out-of-range jobs.
+- **`N2-3` (`#39`) — Hot-Path Zero-Allocation Audit (`src/world/FluidSimulator.ts`, `src/entities/MobManager.ts`):** Updated `FluidSimulator.getFlowVector()` to mutate and return caller-reused `THREE.Vector3` scratch vectors and added `particlePool` reuse in `MobManager` (`updateParticles()`).
+- **`N2-4` (`#39`) — Per-Section Frustum Culling & Static Mob Merging (`src/world/World.ts`, `src/entities/MobModelBuilder.ts`):** Added `World.updateSectionVisibility()` (`shadowGuardRadius = 52`) and `mergeStaticBoxParts()` in `MobModelBuilder.ts` to merge static vertex-colored sub-parts and cut mob draw calls.
+- **`N2-5` (`#39`) — Headless Chromium Soak Harness (`scripts/smoke-bench.mjs`, `package.json`):** Added `parseSmokeArgs()` (`--soak`, `--soak-ms=<ms>`) and `evaluateSoakMetrics()` (`npm run smoke:soak`) gating `heapGrowthMB <= 96` and `domNodeGrowth <= 250`.
 
 ---
 
@@ -95,3 +98,39 @@ Triggered directly by `npm run smoke` telemetry on `f47658c` (`textureAtlasMs: 5
 4. **`N3-4` — CI Boot-Shell & Smoke Telemetry Parity (`.github/workflows/ci.yml`, `vite.config.ts`):**
    - Evaluated `injectCriticalPreloadsPlugin()` (`ChunkWorker` preload retained alongside `three-core` and `GameEngine` to keep worker startup warm for `enterWorldMs`).
    - Extended `.github/workflows/ci.yml` to enforce `< 20 KB` boot-shell `.br`, single `GameEngine-*.js`, stamped `sw.js`, `_headers`, `< 512 KB` total `.br`, and execute `npm run smoke` when Chrome/Chromium is present on the runner.
+
+---
+
+## 6. Wave Next-4 Implemented Changes (`N4-1` .. `N4-4`)
+
+1. **`N4-1` — Shared `world-core` Chunk, Worker Deduplication & `< 380 KB` Brotli Bundle (`vite.config.ts`, `src/styles/main.css`, `src/entities/MobModelBuilder.ts`):**
+   - Added `dedupChunkWorkerPlugin()` (`virtual:chunk-worker-url`) in `vite.config.ts` to emit a single `ChunkWorker-*.js` chunk and rewrite `new URL('./ChunkWorker.ts', import.meta.url)` in `World.ts` at build time, while routing pure DOM-free/Three-free shared world modules (`BlockTypes.ts`, `ChunkMesher.ts`, `TerrainGenerator.ts`, `StructureGenerator.ts`, `VoxelLighting.ts`, `LodBuilder.ts`, `Noise.ts`) into `manualChunks` (`world-core-*.js`) and preloading `/^world-core-.*\.js$/` in `injectCriticalPreloadsPlugin()`.
+   - Refined `compactGlslPlugin()` (`compactGlslCodeSegment()`, `compactGlslChunk()`) to remove redundant GLSL whitespace safely while preserving `#` directive line breaks and two-character operators (`++`, `--`, `<=`, `>=`, `==`, `!=`, `&&`, `||`, etc.).
+   - Trimmed unused `.loading-*` / `.enchanted-slot` CSS rules from `src/styles/main.css` and extracted shared `addPart()`, `addLegs()`, and `addMirrorPair()` helpers in `src/entities/MobModelBuilder.ts`.
+   - Measured `dist/` build output: **`363.61 KB`** total `.br` (`1747.29 KB` raw, `443.22 KB` `.gz`), `index-*.js.br: 15.08 KB` (`< 20 KB`), `world-core-*.js.br: 24.94 KB`, `ChunkWorker-*.js.br: 1.09 KB`, `PbrAtlasBuilder-*.js.br: 3.78 KB`, `GameEngine-*.js.br: 202.18 KB`, `three-core-*.js.br: 99.58 KB`.
+2. **`N4-2` — Off-Thread Worker-Backed `PbrAtlasBuilder` (`src/textures/PbrAtlasBuilder.ts`, `src/textures/TextureAtlas.ts`, `src/world/ChunkWorker.ts`, `src/world/World.ts`, `src/GameEngine.ts`):**
+   - Extracted pure DOM-free / Three-free Sobel PBR map synthesis (`PbrAtlasInput`, `PbrAtlasPixelBuffers`, `buildPbrAtlasMaps()`, reusing `packRgba32` from `TextureUtils.ts`) into `src/textures/PbrAtlasBuilder.ts` with bit-for-bit pixel parity against `TextureAtlas.buildNormalRoughnessEmissiveMaps()`.
+   - Added `BuildPbrAtlasRequest` (`type: 'buildPbr'`) and `PbrAtlasBuiltResponse` (`type: 'pbrBuilt'`) with zero-copy 4-buffer transfers to `ChunkWorker.ts`, plus `World.requestExternalAtlasPbr(input)` cloning input buffers and returning `null` cleanly when `workers.length === 0`.
+   - Added `applyPbrPixelBuffers()` and `ensurePbrMapsAsync(offload?: PbrOffloadFn)` with in-flight promise coalescing and synchronous `ensurePbrMaps()` fallback in `TextureAtlas.ts` (resizing deferred `1x1` canvases to `512x512` before `putImageData`, marking textures `needsUpdate = true`, and emitting `'mc:texture-atlas:pbr'` marks/measures), driven non-blockingly by `GameEngine.warmupAtlasPbr()` on `medium+` presets.
+3. **`N4-3` — Preset Launch & Full UI Round-Trip Chrome E2E (`scripts/smoke-bench.mjs`, `package.json`):**
+   - Extended `parseSmokeArgs(argv)` to support `--preset=<potato|low|medium|high|ultra|cinematic>` and `--e2e` while keeping `{ soak, soakMs }` return compatibility, navigating Chrome to `/?preset=...`, measuring `textureAtlasPbrMs` on `medium+` tiers, and executing full UI round-trip E2E (`Escape` -> `#pause-menu` -> `#save-quit-btn` -> `#title-screen` & `window.game.isInGame === false` -> `#singleplayer-btn` -> `#world-list .world-item` -> `#play-selected-world-btn` -> `#hud` re-entry with 0 errors).
+   - Added `"smoke:e2e": "node scripts/smoke-bench.mjs --preset=medium --e2e"` in `package.json`.
+4. **`N4-4` — Documentation & Wave Next-4 Verification Suite (`docs/architecture/README.md`, `docs/NEXT_STEPS_PLAN.md`, `test/wave-next-4.test.ts`):**
+   - Updated architecture and Wave Next-1..Next-4 implementation docs and added `test/wave-next-4.test.ts` verifying `PbrAtlasBuilder` determinism/tile clamping/parity, `TextureAtlas({ deferPbr: true })` async coalescing/fallback/perf marks, `World.requestExternalAtlasPbr` worker IPC/no-worker null fallback, `parseSmokeArgs` `--preset`/`--e2e`, and `< 380 KB` `dist/` bundle acceptance.
+
+---
+
+## 7. Wave Next-5 Implemented Changes (N5-1 .. N5-3)
+
+1. **`N5-1` — Spawn Cross Priority, Loaded-Chunk Herd Placement & Transition Loop Guard (`src/world/World.ts`, `src/entities/MobManager.ts`, `src/GameEngine.ts`):**
+   - Updated `World.getSafeSpawnLocation()` to floor `(targetX, targetZ)` to `(centerX, centerZ)`, check the center column first, and search via `findSpot()` across already-loaded cardinal cross chunks (`maxRadius = 16`, `loadedOnly = true`, `cardinalOnly = true`) and other loaded chunks within radius `16` (`this.getChunk(...)`) before falling back to radius `32` synchronous chunk generation.
+   - Updated `MobManager.spawnNaturalHerds()` to pick initial herd, bee, village `(23, 7)`, and fish positions only inside already-loaded chunks via `tryPickLoadedSurface()` and `this.world.getChunk(...)` guards (with loaded cardinal-cross fallbacks), avoiding synchronous outer-chunk generation during `startWorld()`.
+   - Added `private isTransitioningWorld: boolean = false` around `Game.startWorld()` in a `try/finally` block and an early-return skip in `Game.startLoop()` (resetting `lastTime`, `lastRenderTime`, and `this.simClock.reset()`) so title-vista rendering does not starve async IndexedDB `WorldStorage.loadWorld()` callbacks. Updated `Game.setupTitleVista()` to restore `this.isPureTitleWorld` when returning to an unmodified overworld title vista (`currentDimension === 'overworld' && getDeltaCount() === 0 && !isV1LegacyMode`), while keeping zero dynamic `import()` calls in `src/GameEngine.ts`.
+2. **`N5-2` — Lazy Moon Phase Painting & Deferred Audio Buffer / Reverb IR Synthesis (`src/gameplay/DayNightCycle.ts`, `src/audio/SoundManager.ts`, `src/audio/AmbientMusicPlayer.ts`):**
+   - Updated `DayNightCycle` (`normalizeMoonPhase()`, `ensureMoonPhaseTexture()`, `createMoonPhaseTextures()`, `setMoonPhase()`) to paint only the active initial moon phase (`currentMoonPhase`, default `4`) during construction (`1` `256x256` canvas instead of `8`) and lazily paint/cache remaining phases when `update()` crosses a day boundary, `setDayCount()` changes day, or `setMoonPhase()` switches phase.
+   - Updated `SoundManager.ensureContext()` to defer `initCachedNoiseBuffers()` (`1.0 s` white, `3.0 s` white, and `3.0 s` pink noise buffers) via `scheduleDeferredTask(..., 0)` (with closed-context guards), while retaining synchronous per-buffer fallback inside `getNoiseBuffer()` (`ensureWhiteNoiseBuffer()`, `ensurePinkNoiseBuffer()`) for immediate noise SFX.
+   - Updated `AmbientMusicPlayer.initReverbBus()` to wire dry playback and the lightweight cross-delayed echo tail (`delayL`/`delayR`) immediately while deferring the `2.6 s` stereo `Math.pow` impulse-response `AudioBuffer` + `ConvolverNode` setup into `attachConvolverReverb()` via `setTimeout(..., 60)`.
+3. **`N5-3` — Mob Material Culling, Dead CSS Trim & Wave Next-5 Verification (`src/entities/MobModelBuilder.ts`, `src/styles/main.css`, `test/wave-next-5.test.ts`):**
+   - Updated `MobModelBuilder.ts` to drop redundant `side: THREE.DoubleSide` on closed `BoxGeometry` parts in `buildBee()` (`wing`) and `buildEnderDragon()` (`membrane`), and converted `buildFish()` `dorsal` and `fin` geometries from `PlaneGeometry` + `DoubleSide` to thin `BoxGeometry(..., ..., 0.015)` with `FrontSide` (keeping `tail` as `PlaneGeometry` + `DoubleSide`).
+   - Removed the unused `.v1-milestone-meta` CSS rule from `src/styles/main.css`.
+   - Added `test/wave-next-5.test.ts` covering `World.getSafeSpawnLocation()`, `MobManager.spawnNaturalHerds()`, `DayNightCycle` lazy moon textures, `SoundManager`/`AmbientMusicPlayer` deferred synthesis + sync fallback, `GameEngine.ts` `isTransitioningWorld`/`isPureTitleWorld`/zero dynamic `import()`, and `MobModelBuilder`/CSS invariants (full build, test, and Chrome smoke/e2e/soak gates run in post-edit verification).

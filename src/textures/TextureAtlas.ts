@@ -8,10 +8,17 @@ import {
   packColor32,
   packRgba32
 } from './TextureUtils';
+import {
+  buildPbrAtlasMaps,
+  type PbrAtlasInput,
+  type PbrAtlasPixelBuffers
+} from './PbrAtlasBuilder';
 
 export interface TextureAtlasOptions {
   deferPbr?: boolean;
 }
+
+export type PbrOffloadFn = (input: PbrAtlasInput) => Promise<PbrAtlasPixelBuffers | null>;
 import { paintNaturalBlockTextures } from './BlockTexturePainters';
 import { paintCraftedBlockTextures } from './CraftedTexturePainters';
 import {
@@ -62,6 +69,7 @@ export class TextureAtlas {
   private albedoDataScratch: Uint8ClampedArray | null = null;
   public isPbrReady: boolean = false;
   private canMeasurePerf: boolean = false;
+  private pbrInFlightPromise: Promise<boolean> | null = null;
 
   // Cache 16x16 RGBA pixel buffers for standalone items so extruded geometry works consistently
   private itemGridCache: Map<number, Uint8ClampedArray> = new Map();
@@ -209,10 +217,7 @@ export class TextureAtlas {
     }
   }
 
-  public ensurePbrMaps(): boolean {
-    if (this.isPbrReady) return false;
-    this.isPbrReady = true;
-    if (typeof document === 'undefined') return true;
+  private ensurePbrCanvasSizes() {
     const size = TextureAtlas.ATLAS_SIZE;
     if (this.normalCanvas.width !== size || this.normalCanvas.height !== size) {
       this.normalCanvas.width = size;
@@ -229,6 +234,13 @@ export class TextureAtlas {
       this.metalnessCanvas.height = size;
       this.metalnessCtx.imageSmoothingEnabled = false;
     }
+  }
+
+  public ensurePbrMaps(): boolean {
+    if (this.isPbrReady) return false;
+    this.isPbrReady = true;
+    if (typeof document === 'undefined') return true;
+    this.ensurePbrCanvasSizes();
     this.markPerf('mc:texture-atlas:pbr:start');
     this.buildNormalRoughnessEmissiveMaps();
     this.normalTexture.needsUpdate = true;
@@ -238,6 +250,83 @@ export class TextureAtlas {
     this.markPerf('mc:texture-atlas:pbr:end');
     this.measurePerf('mc:texture-atlas:pbr', 'mc:texture-atlas:pbr:start', 'mc:texture-atlas:pbr:end');
     return true;
+  }
+
+  public applyPbrPixelBuffers(buffers: PbrAtlasPixelBuffers): boolean {
+    if (this.isPbrReady) return false;
+    const S = TextureAtlas.ATLAS_SIZE;
+    const expectedBytes = S * S * 4;
+    if (
+      !buffers ||
+      buffers.normalData?.length !== expectedBytes ||
+      buffers.roughnessData?.length !== expectedBytes ||
+      buffers.emissiveData?.length !== expectedBytes ||
+      buffers.metalnessData?.length !== expectedBytes
+    ) {
+      return false;
+    }
+    this.isPbrReady = true;
+    if (typeof document === 'undefined') return true;
+
+    this.ensurePbrCanvasSizes();
+    this.markPerf('mc:texture-atlas:pbr:start');
+
+    const putChannel = (ctx: CanvasRenderingContext2D, src: Uint8ClampedArray) => {
+      const img = ctx.createImageData(S, S);
+      if (img?.data && img.data.length === expectedBytes) {
+        img.data.set(src);
+      }
+      ctx.putImageData(img, 0, 0);
+    };
+
+    putChannel(this.normalCtx, buffers.normalData);
+    putChannel(this.roughnessCtx, buffers.roughnessData);
+    putChannel(this.emissiveCtx, buffers.emissiveData);
+    putChannel(this.metalnessCtx, buffers.metalnessData);
+
+    this.normalTexture.needsUpdate = true;
+    this.roughnessTexture.needsUpdate = true;
+    this.metalnessTexture.needsUpdate = true;
+    this.emissiveTexture.needsUpdate = true;
+
+    this.markPerf('mc:texture-atlas:pbr:end');
+    this.measurePerf('mc:texture-atlas:pbr', 'mc:texture-atlas:pbr:start', 'mc:texture-atlas:pbr:end');
+    return true;
+  }
+
+  public ensurePbrMapsAsync(offload?: PbrOffloadFn): Promise<boolean> {
+    if (this.isPbrReady) return Promise.resolve(false);
+    if (this.pbrInFlightPromise) return this.pbrInFlightPromise;
+
+    const promise = (async (): Promise<boolean> => {
+      try {
+        if (this.isPbrReady) return false;
+        if (offload) {
+          const buffers = await offload({
+            heightBuffer: this.heightBuffer,
+            roughnessBuffer: this.roughnessBuffer,
+            metalnessBuffer: this.metalnessBuffer,
+            emissiveBuffer: this.emissiveBuffer,
+            dirtyPbrTiles: this.dirtyPbrTiles,
+            atlasSize: TextureAtlas.ATLAS_SIZE,
+            tileSize: TextureAtlas.TILE_SIZE
+          });
+          if (this.isPbrReady) return false;
+          if (buffers && this.applyPbrPixelBuffers(buffers)) {
+            return true;
+          }
+        }
+        return this.ensurePbrMaps();
+      } catch {
+        if (this.isPbrReady) return false;
+        return this.ensurePbrMaps();
+      } finally {
+        this.pbrInFlightPromise = null;
+      }
+    })();
+
+    this.pbrInFlightPromise = promise;
+    return promise;
   }
 
   public setAnisotropy(anisotropy: number) {
@@ -688,109 +777,23 @@ export class TextureAtlas {
     const emissiveImg = this.emissiveCtx.createImageData(S, S);
     const metalImg = this.metalnessCtx.createImageData(S, S);
 
-    const pixelCount = S * S;
-    const nd = normalImg.data;
-    const rd = roughImg.data;
-    const ed = emissiveImg.data;
-    const md = metalImg.data;
-    const hb = this.heightBuffer;
-    const rb = this.roughnessBuffer;
-    const mb = this.metalnessBuffer;
-    const eb = this.emissiveBuffer;
-
-    const nd32 = nd.byteLength === pixelCount * 4 ? new Uint32Array(nd.buffer, nd.byteOffset, pixelCount) : null;
-    const rd32 = rd.byteLength === pixelCount * 4 ? new Uint32Array(rd.buffer, rd.byteOffset, pixelCount) : null;
-    const ed32 = ed.byteLength === pixelCount * 4 ? new Uint32Array(ed.buffer, ed.byteOffset, pixelCount) : null;
-    const md32 = md.byteLength === pixelCount * 4 ? new Uint32Array(md.buffer, md.byteOffset, pixelCount) : null;
-
-    if (nd32 && rd32 && ed32 && md32) {
-      nd32.fill(packRgba32(128, 128, 255, 128));
-      rd32.fill(packRgba32(217, 217, 217, 255));
-      md32.fill(packRgba32(0, 0, 0, 255));
-      ed32.fill(packRgba32(0, 0, 0, 255));
-    }
-
-    // Tile-local clamped Sobel-like derivative avoids normal bleeding across neighbor tiles
-    const strength = 3.4;
-    for (let ty = 0; ty < TextureAtlas.TILES_PER_ROW; ty++) {
-      const oy = ty * T;
-      for (let tx = 0; tx < TextureAtlas.TILES_PER_ROW; tx++) {
-        const tileIndex = ty * TextureAtlas.TILES_PER_ROW + tx;
-        if (nd32 && rd32 && ed32 && md32 && this.dirtyPbrTiles[tileIndex] === 0) {
-          continue;
-        }
-        const ox = tx * T;
-        for (let py = 0; py < T; py++) {
-          const gy = oy + py;
-          const rowBase = gy * S;
-          const ymRow = (oy + (py > 0 ? py - 1 : 0)) * S;
-          const ypRow = (oy + (py < T - 1 ? py + 1 : T - 1)) * S;
-          for (let px = 0; px < T; px++) {
-            const gx = ox + px;
-            const xm = ox + (px > 0 ? px - 1 : 0);
-            const xp = ox + (px < T - 1 ? px + 1 : T - 1);
-
-            const hL = hb[rowBase + xm];
-            const hR = hb[rowBase + xp];
-            const hU = hb[ymRow + gx];
-            const hD = hb[ypRow + gx];
-
-            const dx = (hL - hR) * strength;
-            const dy = (hU - hD) * strength;
-
-            const bufIdx = rowBase + gx;
-            const idx = bufIdx * 4;
-
-            let nxByte = 128;
-            let nyByte = 128;
-            let nzByte = 255;
-            if (dx !== 0 || dy !== 0) {
-              const invLen = 1.0 / Math.sqrt(dx * dx + dy * dy + 1.0);
-              const nxVal = (dx * invLen * 0.5 + 0.5) * 255;
-              const nyVal = (dy * invLen * 0.5 + 0.5) * 255;
-              const nzVal = (invLen * 0.5 + 0.5) * 255;
-              nxByte = nxVal <= 0 ? 0 : nxVal >= 255 ? 255 : (nxVal + 0.5) | 0;
-              nyByte = nyVal <= 0 ? 0 : nyVal >= 255 ? 255 : (nyVal + 0.5) | 0;
-              nzByte = nzVal <= 0 ? 0 : nzVal >= 255 ? 255 : (nzVal + 0.5) | 0;
-            }
-            const hVal = hb[bufIdx] * 255;
-            const hByte = hVal <= 0 ? 0 : hVal >= 255 ? 255 : (hVal + 0.5) | 0;
-            const rVal = rb[bufIdx] * 255;
-            const rByte = rVal <= 0 ? 0 : rVal >= 255 ? 255 : (rVal + 0.5) | 0;
-            const mVal = mb[bufIdx] * 255;
-            const mByte = mVal <= 0 ? 0 : mVal >= 255 ? 255 : (mVal + 0.5) | 0;
-
-            if (nd32 && rd32 && ed32 && md32) {
-              // Pack height into normalTexture.a so parallax relief + puddle crevice pooling share zero extra samplers
-              nd32[bufIdx] = packRgba32(nxByte, nyByte, nzByte, hByte);
-              rd32[bufIdx] = packRgba32(rByte, rByte, rByte, 255);
-              md32[bufIdx] = packRgba32(mByte, mByte, mByte, 255);
-              ed32[bufIdx] = packRgba32(eb[idx], eb[idx + 1], eb[idx + 2], 255);
-            } else {
-              nd[idx] = nxByte;
-              nd[idx + 1] = nyByte;
-              nd[idx + 2] = nzByte;
-              nd[idx + 3] = hByte;
-
-              rd[idx] = rByte;
-              rd[idx + 1] = rByte;
-              rd[idx + 2] = rByte;
-              rd[idx + 3] = 255;
-
-              md[idx] = mByte;
-              md[idx + 1] = mByte;
-              md[idx + 2] = mByte;
-              md[idx + 3] = 255;
-
-              ed[idx] = eb[idx];
-              ed[idx + 1] = eb[idx + 1];
-              ed[idx + 2] = eb[idx + 2];
-              ed[idx + 3] = 255;
-            }
-          }
-        }
+    buildPbrAtlasMaps(
+      {
+        heightBuffer: this.heightBuffer,
+        roughnessBuffer: this.roughnessBuffer,
+        metalnessBuffer: this.metalnessBuffer,
+        emissiveBuffer: this.emissiveBuffer,
+        dirtyPbrTiles: this.dirtyPbrTiles,
+        atlasSize: S,
+        tileSize: T
+      },
+      {
+        normalData: normalImg.data,
+        roughnessData: roughImg.data,
+        emissiveData: emissiveImg.data,
+        metalnessData: metalImg.data
       }
-    }
+    );
 
     this.normalCtx.putImageData(normalImg, 0, 0);
     this.roughnessCtx.putImageData(roughImg, 0, 0);

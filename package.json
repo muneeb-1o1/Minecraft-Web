@@ -9,6 +9,7 @@
     "preview": "vite preview",
     "test": "tsx --test test/*.test.ts",
     "smoke": "node scripts/smoke-bench.mjs",
+    "smoke:e2e": "node scripts/smoke-bench.mjs --preset=medium --e2e",
     "smoke:soak": "node scripts/smoke-bench.mjs --soak"
   },
   "dependencies": {

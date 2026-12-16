@@ -322,48 +322,92 @@ export class MobManager {
 
   // Spawn natural herds, village villagers, bees/rabbits, and swimming fish
   public spawnNaturalHerds(playerPos: THREE.Vector3) {
-    // 1. Natural animal herd (2-3 cows/sheep/pigs/rabbits)
+    const playerCX = Math.floor(playerPos.x) >> 4;
+    const playerCZ = Math.floor(playerPos.z) >> 4;
+    const tryPickLoadedSurface = (
+      attempts: number,
+      minDist: number,
+      maxDist: number,
+      baseAngle: number,
+      requireGrass: boolean
+    ): { x: number; y: number; z: number } | null => {
+      for (let i = 0; i < attempts; i++) {
+        const angle = i < 4 ? baseAngle + i * (Math.PI * 0.5) : this.rng.next() * Math.PI * 2;
+        const dist = minDist + this.rng.next() * (maxDist - minDist);
+        const cx = Math.floor(playerPos.x + Math.sin(angle) * dist);
+        const cz = Math.floor(playerPos.z + Math.cos(angle) * dist);
+        if (!this.world.getChunk(cx >> 4, cz >> 4)) continue;
+        const cy = this.world.getSafeSpawnHeight(cx, cz);
+        const below = this.world.getBlock(cx, cy - 1, cz);
+        if (requireGrass) {
+          if (below === Block.GRASS || below === Block.MOSS_BLOCK) {
+            return { x: cx, y: cy, z: cz };
+          }
+        } else if (cy >= 48 && below !== Block.WATER && below !== Block.LAVA && BLOCK_DEFS[below]?.solid) {
+          return { x: cx, y: cy, z: cz };
+        }
+      }
+      const cardinalTargets: readonly [number, number][] = [
+        [(playerCX - 1) * 16 + 8, playerCZ * 16 + 8],
+        [(playerCX + 1) * 16 + 8, playerCZ * 16 + 8],
+        [playerCX * 16 + 8, (playerCZ - 1) * 16 + 8],
+        [playerCX * 16 + 8, (playerCZ + 1) * 16 + 8],
+        [playerCX * 16 + 8, playerCZ * 16 + 8]
+      ];
+      for (let i = 0; i < cardinalTargets.length; i++) {
+        const [cx, cz] = cardinalTargets[i];
+        if (!this.world.getChunk(cx >> 4, cz >> 4)) continue;
+        const cy = this.world.getSafeSpawnHeight(cx, cz);
+        const below = this.world.getBlock(cx, cy - 1, cz);
+        if (requireGrass ? below === Block.GRASS || below === Block.MOSS_BLOCK : cy >= 48) {
+          return { x: cx, y: cy, z: cz };
+        }
+      }
+      return null;
+    };
+
+    // 1. Natural animal herd (2-3 cows/sheep/pigs/rabbits) inside already-generated chunks only
     const animalTypes = [MobType.COW, MobType.SHEEP, MobType.PIG, MobType.RABBIT];
     const herdType = animalTypes[Math.floor(this.rng.next() * animalTypes.length)];
     const herdAngle = this.rng.next() * Math.PI * 2;
-    const herdDist = 24 + this.rng.next() * 10;
-    const centerX = Math.floor(playerPos.x + Math.sin(herdAngle) * herdDist);
-    const centerZ = Math.floor(playerPos.z + Math.cos(herdAngle) * herdDist);
-
     const herdCount = 2 + Math.floor(this.rng.next() * 2); // 2 or 3 animals
-    for (let i = 0; i < herdCount; i++) {
-      const offsetX = centerX + Math.floor((this.rng.next() - 0.5) * 5);
-      const offsetZ = centerZ + Math.floor((this.rng.next() - 0.5) * 5);
-      const y = this.world.getSafeSpawnHeight(offsetX, offsetZ);
-      const blockBelow = this.world.getBlock(offsetX, y - 1, offsetZ);
-      if (blockBelow === Block.GRASS || blockBelow === Block.MOSS_BLOCK) {
-        this.spawnMob(herdType, offsetX + 0.5, y + 0.1, offsetZ + 0.5);
+    const herdAnchor = tryPickLoadedSurface(10, 10, 24, herdAngle, true);
+    if (herdAnchor) {
+      for (let i = 0; i < herdCount; i++) {
+        const offsetX = herdAnchor.x + Math.floor((this.rng.next() - 0.5) * 5);
+        const offsetZ = herdAnchor.z + Math.floor((this.rng.next() - 0.5) * 5);
+        if (!this.world.getChunk(offsetX >> 4, offsetZ >> 4)) continue;
+        const y = this.world.getSafeSpawnHeight(offsetX, offsetZ);
+        const blockBelow = this.world.getBlock(offsetX, y - 1, offsetZ);
+        if (blockBelow === Block.GRASS || blockBelow === Block.MOSS_BLOCK) {
+          this.spawnMob(herdType, offsetX + 0.5, y + 0.1, offsetZ + 0.5);
+        }
       }
     }
 
-    // 1b. Pair of buzzing bees near Cherry Grove / wildflower meadows
-    const beeAngle = herdAngle + 1.4;
-    const bx = Math.floor(playerPos.x + Math.sin(beeAngle) * 18);
-    const bz = Math.floor(playerPos.z + Math.cos(beeAngle) * 18);
-    const by = this.world.getSafeSpawnHeight(bx, bz);
-    if (by >= 48) {
-      this.spawnMob(MobType.BEE, bx + 0.5, by + 1.3, bz + 0.5);
+    // 1b. Buzzing bee near loaded spawn cross / wildflower meadows
+    const beeSpot = tryPickLoadedSurface(6, 10, 20, herdAngle + 1.4, false);
+    if (beeSpot && beeSpot.y >= 48) {
+      this.spawnMob(MobType.BEE, beeSpot.x + 0.5, beeSpot.y + 1.3, beeSpot.z + 0.5);
     }
 
     // 2. Spawn Villagers and an Iron Golem guardian in the guaranteed spawn village at chunk (1, 0)
-    const v1Y = this.world.getSafeSpawnHeight(23, 7);
-    if (v1Y > 10) {
-      this.spawnMob(MobType.VILLAGER, 23.5, v1Y + 0.1, 7.5);
-      const v2Y = this.world.getSafeSpawnHeight(25, 8);
-      this.spawnMob(MobType.VILLAGER, 25.5, v2Y + 0.1, 8.5);
-      const gY = this.world.getSafeSpawnHeight(24, 9);
-      this.spawnMob(MobType.IRON_GOLEM, 24.5, gY + 0.1, 9.5);
+    if (this.world.getChunk(23 >> 4, 7 >> 4)) {
+      const v1Y = this.world.getSafeSpawnHeight(23, 7);
+      if (v1Y > 10) {
+        this.spawnMob(MobType.VILLAGER, 23.5, v1Y + 0.1, 7.5);
+        const v2Y = this.world.getSafeSpawnHeight(25, 8);
+        this.spawnMob(MobType.VILLAGER, 25.5, v2Y + 0.1, 8.5);
+        const gY = this.world.getSafeSpawnHeight(24, 9);
+        this.spawnMob(MobType.IRON_GOLEM, 24.5, gY + 0.1, 9.5);
+      }
     }
 
-    // 3. Search nearby water to spawn swimming fish schools
+    // 3. Search nearby loaded water chunks to spawn swimming fish schools
     for (let search = 0; search < 32; search++) {
       const fx = Math.floor(playerPos.x + (this.rng.next() - 0.5) * 48);
       const fz = Math.floor(playerPos.z + (this.rng.next() - 0.5) * 48);
+      if (!this.world.getChunk(fx >> 4, fz >> 4)) continue;
       for (let fy = 20; fy <= 48; fy++) {
         if (this.world.getBlock(fx, fy, fz) === Block.WATER) {
           const fishType = this.rng.next() < 0.5 ? MobType.COD : MobType.SALMON;
