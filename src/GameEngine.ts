@@ -20,6 +20,7 @@ import { MainMenu, WorldSaveMetadata } from './ui/MainMenu';
 import { Chat } from './gameplay/Chat';
 import { OptionsManager } from './ui/Options';
 import { MobResourceCache, MobType } from './entities/Mob';
+import { getSharedContactShadowResources } from './entities/MobTextures';
 import { MobManager } from './entities/MobManager';
 import { FurnaceManager } from './gameplay/FurnaceManager';
 import { BrewingManager } from './gameplay/BrewingManager';
@@ -29,7 +30,7 @@ import { WeatherSystem } from './gameplay/WeatherSystem';
 import { PotionManager } from './gameplay/PotionManager';
 import { AdvancementManager } from './gameplay/Advancements';
 import { DeathScreen } from './ui/DeathScreen';
-import { Block, BLOCK_DEFS, ItemId } from './world/BlockTypes';
+import { Block, ItemId } from './world/BlockTypes';
 import { RedstoneManager } from './gameplay/RedstoneManager';
 import { RenderBackend } from './render/RenderBackend';
 import { isExternalRelayUrl, parseLaunchParams } from './config/ShareLink';
@@ -176,6 +177,9 @@ export class Game {
   private titleWarmupElapsedMs: number = 0;
   private isPureTitleWorld: boolean = true;
   private isTransitioningWorld: boolean = false;
+  private idleShaderWarmupStep: number = 0;
+  private idleShaderWarmupDone: boolean = false;
+  private warmupProbeMaterials: Map<string, THREE.Material> = new Map();
   private menuPreloader: MenuWorldPreloader | null = null;
   private tempLookDir: THREE.Vector3 = new THREE.Vector3();
   private titleCenter: THREE.Vector3 = new THREE.Vector3(0, 62, 0);
@@ -311,8 +315,7 @@ export class Game {
       get tempLookDir() { return gameRef.tempLookDir; },
       startWorld: (meta) => this.startWorld(meta),
       quitToTitle: () => this.quitToTitle(),
-      syncManagersDimension: (dim) => this.syncManagersDimension(dim),
-      ensureSecondaryGuis: () => this.ensureSecondaryGuis()
+      syncManagersDimension: (dim) => this.syncManagersDimension(dim)
     });
 
     this.bootPromise = Promise.resolve().then(() => this.bootstrapAsync());
@@ -505,12 +508,15 @@ export class Game {
     return pipe;
   }
 
-  private ensureSecondaryGuis(): void {
-    if (this.tradingGui && this.furnaceGui && this.chestGui && this.enchantingGui && this.brewingGui) return;
+  private ensureTradingGui(): TradingGUI {
     if (!this.tradingGui) {
       this.tradingGui = new TradingGUI(this.player, this.inventory, this.atlas, this.sounds, this.dragDrop);
       this.tradingGui.advancements = this.advancements;
     }
+    return this.tradingGui;
+  }
+
+  private ensureFurnaceGui(): FurnaceGUI {
     if (!this.furnaceGui) {
       this.furnaceGui = new FurnaceGUI(
         this.player,
@@ -522,6 +528,10 @@ export class Game {
       );
       this.furnaceGui.advancements = this.advancements;
     }
+    return this.furnaceGui;
+  }
+
+  private ensureChestGui(): ChestGUI {
     if (!this.chestGui) {
       this.chestGui = new ChestGUI(
         this.player,
@@ -532,6 +542,10 @@ export class Game {
         this.dragDrop
       );
     }
+    return this.chestGui;
+  }
+
+  private ensureEnchantingGui(): EnchantingGUI {
     if (!this.enchantingGui) {
       this.enchantingGui = new EnchantingGUI(
         this.player,
@@ -541,6 +555,10 @@ export class Game {
         this.dragDrop
       );
     }
+    return this.enchantingGui;
+  }
+
+  private ensureBrewingGui(): BrewingGUI {
     if (!this.brewingGui) {
       this.brewingGui = new BrewingGUI(
         this.player,
@@ -550,60 +568,259 @@ export class Game {
         this.sounds,
         this.dragDrop
       );
+    }
+    return this.brewingGui;
+  }
+
+  private disposeWarmupProbeMaterials(): void {
+    for (const mat of this.warmupProbeMaterials.values()) {
+      mat.dispose();
+    }
+    this.warmupProbeMaterials.clear();
+  }
+
+  private patchWarmupEntityMaterial<T extends THREE.Material>(mat: T): T {
+    if (this.world?.patchEntityMaterial) {
+      return this.world.patchEntityMaterial(mat);
+    }
+    return mat;
+  }
+
+  private createWarmupProbeGeometry(includeWaterAttr: boolean = false): THREE.BufferGeometry {
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.Float32BufferAttribute([0, 0, 0, 1, 0, 0, 0, 1, 0], 3));
+    geo.setAttribute('normal', new THREE.Float32BufferAttribute([0, 0, 1, 0, 0, 1, 0, 0, 1], 3));
+    geo.setAttribute('uv', new THREE.Float32BufferAttribute([0, 0, 1, 0, 0, 1], 2));
+    geo.setAttribute('color', new THREE.Float32BufferAttribute([1, 1, 1, 1, 1, 1, 1, 1, 1], 3));
+    if (includeWaterAttr) {
+      geo.setAttribute('aIsWater', new THREE.Float32BufferAttribute([0, 0, 0], 1));
+    }
+    return geo;
+  }
+
+  private getIdleShaderProbeSpec(index: number): {
+    key: string;
+    build: () => THREE.Material | null;
+    includeWaterAttr?: boolean;
+    keepPersistent?: boolean;
+  } | null {
+    switch (index) {
+      case 0:
+        return {
+          key: 'std-map',
+          build: () =>
+            this.patchWarmupEntityMaterial(
+              new THREE.MeshStandardMaterial({
+                map: this.atlas?.texture,
+                roughness: 0.78,
+                metalness: 0.02
+              })
+            )
+        };
+      case 1:
+        return {
+          key: 'std-map-emissive',
+          build: () =>
+            this.patchWarmupEntityMaterial(
+              new THREE.MeshStandardMaterial({
+                map: this.atlas?.texture,
+                emissiveMap: this.atlas?.emissiveTexture,
+                emissive: new THREE.Color(0xffaa33),
+                emissiveIntensity: 1.5,
+                roughness: 0.15
+              })
+            )
+        };
+      case 2:
+        return {
+          key: 'std-map-vcol',
+          build: () =>
+            this.patchWarmupEntityMaterial(
+              new THREE.MeshStandardMaterial({
+                map: this.atlas?.texture,
+                vertexColors: true,
+                roughness: 0.7,
+                metalness: 0.2,
+                emissive: new THREE.Color(0x9b4dff),
+                emissiveIntensity: 0.35
+              })
+            )
+        };
+      case 3:
+        return {
+          key: 'std-vcol',
+          build: () =>
+            this.patchWarmupEntityMaterial(
+              new THREE.MeshStandardMaterial({
+                vertexColors: true,
+                roughness: 0.4,
+                metalness: 0.15
+              })
+            )
+        };
+      case 4:
+        return {
+          key: 'std-color',
+          build: () =>
+            this.patchWarmupEntityMaterial(
+              new THREE.MeshStandardMaterial({
+                color: 0xffffff,
+                roughness: 0.8
+              })
+            )
+        };
+      case 5:
+        return {
+          key: 'mob-map',
+          build: () =>
+            this.patchWarmupEntityMaterial(
+              new THREE.MeshLambertMaterial({
+                map: this.atlas?.texture
+              })
+            )
+        };
+      case 6:
+        return {
+          key: 'mob-color',
+          build: () =>
+            this.patchWarmupEntityMaterial(
+              new THREE.MeshLambertMaterial({
+                color: 0xffffff
+              })
+            )
+        };
+      case 7:
+        return {
+          key: 'mob-color-vcol',
+          build: () =>
+            this.patchWarmupEntityMaterial(
+              new THREE.MeshLambertMaterial({
+                color: 0xffffff,
+                vertexColors: true
+              })
+            )
+        };
+      case 8:
+        return {
+          key: 'mob-color-trans',
+          build: () =>
+            this.patchWarmupEntityMaterial(
+              new THREE.MeshLambertMaterial({
+                color: 0xffffff,
+                transparent: true,
+                opacity: 0.78
+              })
+            )
+        };
+      case 9:
+        return {
+          key: 'mob-map-trans-dbl',
+          build: () =>
+            this.patchWarmupEntityMaterial(
+              new THREE.MeshLambertMaterial({
+                map: this.atlas?.texture,
+                transparent: true,
+                side: THREE.DoubleSide,
+                forceSinglePass: true
+              })
+            )
+        };
+      case 10:
+        return {
+          key: 'contact-shadow',
+          build: () => getSharedContactShadowResources().mat,
+          keepPersistent: true
+        };
+      case 11:
+        return {
+          key: 'distant-lod',
+          build: () =>
+            (this.world?.lodManager?.lodRadiusChunks ?? 0) > 0
+              ? (this.world?.getLodMaterial?.() ?? null)
+              : null,
+          includeWaterAttr: true,
+          keepPersistent: true
+        };
+      case 12:
+        return {
+          key: 'basic-opaque',
+          build: () => new THREE.MeshBasicMaterial({ color: 0xffffff })
+        };
+      case 13:
+        return {
+          key: 'basic-trans',
+          build: () =>
+            new THREE.MeshBasicMaterial({
+              color: 0xffffff,
+              transparent: true,
+              opacity: 0.9,
+              depthWrite: false
+            })
+        };
+      default:
+        return null;
     }
   }
 
-  private warmNextSecondaryGui(): boolean {
-    if (!this.tradingGui) {
-      this.tradingGui = new TradingGUI(this.player, this.inventory, this.atlas, this.sounds, this.dragDrop);
-      this.tradingGui.advancements = this.advancements;
+  public stepIdleShaderWarmup(): boolean {
+    if (this.idleShaderWarmupDone) return true;
+    if (
+      this.isInGame ||
+      !this.isVistaRevealed ||
+      this.isTransitioningWorld ||
+      this.mainMenu?.pendingWorldLaunch
+    ) {
       return false;
     }
-    if (!this.furnaceGui) {
-      this.furnaceGui = new FurnaceGUI(
-        this.player,
-        this.inventory,
-        this.furnaceManager,
-        this.atlas,
-        this.sounds,
-        this.dragDrop
-      );
-      this.furnaceGui.advancements = this.advancements;
-      return false;
-    }
-    if (!this.chestGui) {
-      this.chestGui = new ChestGUI(
-        this.player,
-        this.inventory,
-        this.chestManager,
-        this.atlas,
-        this.sounds,
-        this.dragDrop
-      );
-      return false;
-    }
-    if (!this.enchantingGui) {
-      this.enchantingGui = new EnchantingGUI(
-        this.player,
-        this.inventory,
-        this.atlas,
-        this.interaction.enchantingManager,
-        this.dragDrop
-      );
-      return false;
-    }
-    if (!this.brewingGui) {
-      this.brewingGui = new BrewingGUI(
-        this.player,
-        this.inventory,
-        this.brewingManager,
-        this.atlas,
-        this.sounds,
-        this.dragDrop
-      );
+
+    const renderer = this.renderer as THREE.WebGLRenderer & {
+      compile?: (scene: THREE.Object3D, camera: THREE.Camera, targetScene?: THREE.Scene | null) => unknown;
+    };
+
+    if (!renderer || !this.scene || !this.camera || typeof renderer.compile !== 'function') {
+      this.idleShaderWarmupDone = true;
       return true;
     }
-    return true;
+
+    if (this.idleShaderWarmupStep === 0) {
+      this.idleShaderWarmupStep = 1;
+      try {
+        renderer.compile(this.scene, this.camera);
+      } catch {
+        // Ignore shader compile errors on headless/mock WebGL contexts
+      }
+      return false;
+    }
+
+    const spec = this.getIdleShaderProbeSpec(this.idleShaderWarmupStep - 1);
+    this.idleShaderWarmupStep++;
+
+    if (spec) {
+      let mat = spec.keepPersistent ? spec.build() : (this.warmupProbeMaterials.get(spec.key) ?? null);
+      if (!mat) {
+        mat = spec.build();
+        if (mat && !spec.keepPersistent) {
+          this.warmupProbeMaterials.set(spec.key, mat);
+        }
+      }
+      if (mat) {
+        const geo = this.createWarmupProbeGeometry(Boolean(spec.includeWaterAttr));
+        const probe = new THREE.Mesh(geo, mat);
+        try {
+          renderer.compile(probe, this.camera, this.scene);
+        } catch {
+          // Ignore shader compile errors on headless/mock WebGL contexts
+        } finally {
+          geo.dispose();
+        }
+      }
+    }
+
+    if (this.idleShaderWarmupStep > 14) {
+      this.idleShaderWarmupDone = true;
+      return true;
+    }
+    return false;
   }
 
   private ensureMenuPreloader(): MenuWorldPreloader {
@@ -745,6 +962,8 @@ export class Game {
     const normalized = normalizeGraphicsPreset(preset);
     this.activeGraphicsPreset = normalized;
     this.desiredExposure = null;
+    this.idleShaderWarmupStep = 0;
+    this.idleShaderWarmupDone = false;
     const cfg = GRAPHICS_PRESET_CONFIGS[normalized];
     const vCfg = GRAPHICS_VARIANT_CONFIGS[this.activeGraphicsVariant];
 
@@ -1125,28 +1344,23 @@ export class Game {
     // Container Interactions
     this.interaction.onOpenTrading = () => {
       this.mainMenu.pendingWorldLaunch = null;
-    this.ensureSecondaryGuis();
-      this.tradingGui?.open();
+      this.ensureTradingGui().open();
     };
     this.interaction.onOpenFurnace = (pos) => {
       this.mainMenu.pendingWorldLaunch = null;
-    this.ensureSecondaryGuis();
-      this.furnaceGui?.open(pos);
+      this.ensureFurnaceGui().open(pos);
     };
     this.interaction.onOpenChest = (pos) => {
       this.mainMenu.pendingWorldLaunch = null;
-    this.ensureSecondaryGuis();
-      this.chestGui?.open(pos);
+      this.ensureChestGui().open(pos);
     };
     this.interaction.onOpenEnchanting = (pos) => {
       this.mainMenu.pendingWorldLaunch = null;
-    this.ensureSecondaryGuis();
-      this.enchantingGui?.open(pos);
+      this.ensureEnchantingGui().open(pos);
     };
     this.interaction.onOpenBrewing = (pos) => {
       this.mainMenu.pendingWorldLaunch = null;
-    this.ensureSecondaryGuis();
-      this.brewingGui?.open(pos);
+      this.ensureBrewingGui().open(pos);
     };
 
     // Bed & Sleep
@@ -1166,8 +1380,7 @@ export class Game {
     // Mobs
     this.mobManager.onVillagerInteract = () => {
       this.mainMenu.pendingWorldLaunch = null;
-    this.ensureSecondaryGuis();
-      this.tradingGui?.open();
+      this.ensureTradingGui().open();
     };
     this.mobManager.onPlayerDamage = (dmg) => this.player.takeDamage(dmg);
     this.mobManager.onSpawnDropItem = (id, count, pos) => {
@@ -1577,6 +1790,8 @@ export class Game {
     this.titleCenter.set(spawn.x, Math.max(TerrainGenerator.SEA_LEVEL + 4, spawn.y + 3), spawn.z);
     this.titleWarmupFrames = 0;
     this.titleWarmupElapsedMs = 0;
+    this.idleShaderWarmupStep = 0;
+    this.idleShaderWarmupDone = false;
     this.isVistaRevealed = false;
     this.mainMenu.setVistaWarmupStatus(false, 'Streaming 3D Vista...');
     // Warm golden-hour sunlight slicing across terrain & lakes for the title panorama
@@ -1754,7 +1969,6 @@ export class Game {
         await this.bootPromise;
       }
       this.mainMenu.pendingWorldLaunch = null;
-      this.ensureSecondaryGuis();
       this.mainMenu.hideTitleScreen();
       this.fpsGuardian.notifySpawnOrTransition(2.5);
 
@@ -1859,8 +2073,7 @@ export class Game {
       this.interaction.mobManager = this.mobManager;
       this.mobManager.onVillagerInteract = () => {
         this.mainMenu.pendingWorldLaunch = null;
-        this.ensureSecondaryGuis();
-        this.tradingGui?.open();
+        this.ensureTradingGui().open();
       };
       this.mobManager.onPlayerDamage = (dmg) => this.player.takeDamage(dmg);
       this.mobManager.onSpawnDropItem = (id, count, pos) => {
@@ -1876,7 +2089,12 @@ export class Game {
       this.furnaceManager = new FurnaceManager();
       if (this.furnaceGui) this.furnaceGui.furnaceManager = this.furnaceManager;
       this.brewingManager = new BrewingManager();
-      if (this.brewingGui) this.brewingGui.brewingManager = this.brewingManager;
+      if (this.brewingGui) {
+        this.brewingGui.brewingManager = this.brewingManager;
+        this.brewingManager.onStandUpdated = () => {
+          if (this.brewingGui?.isOpen) this.brewingGui.render();
+        };
+      }
       this.interaction.brewingManager = this.brewingManager;
       this.chestManager = new ChestManager();
       if (this.chestGui) this.chestGui.chestManager = this.chestManager;
@@ -2392,9 +2610,8 @@ export class Game {
             this.mainMenu.dismissBootSplash();
             this.mainMenu.setVistaWarmupStatus(true, 'World Ready');
           }
-        } else if (this.isVistaRevealed) {
-          // Warm one secondary container GUI per idle frame after vista reveal so clicking Play never stalls
-          this.warmNextSecondaryGui();
+        } else if (this.isVistaRevealed && !this.isTransitioningWorld) {
+          this.stepIdleShaderWarmup();
         }
 
         this.dayNight.update(dt, this.titleCenter, 1.0, 'overworld', 0.68);
@@ -2560,6 +2777,7 @@ export class Game {
     this.menuPreloader?.dispose();
     this.coop.teardown();
     MobResourceCache.onMaterialCreated = null;
+    this.disposeWarmupProbeMaterials();
     this.dayNight?.dispose();
     this.world?.dispose();
     this.mobManager?.dispose();

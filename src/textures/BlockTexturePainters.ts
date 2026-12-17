@@ -9,7 +9,6 @@ export function paintNaturalBlockTextures(p: TilePainterContext): void {
     setTileHeight,
     setTileRoughness,
     fillTileRoughness,
-    setTileMetalness,
     setTileEmissive,
     drawNoiseTile,
     paintDirt,

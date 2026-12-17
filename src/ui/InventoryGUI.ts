@@ -19,7 +19,6 @@ export class InventoryGUI {
   private isRecipeBookOpen: boolean = false;
 
   private screenModal: HTMLElement;
-  private inventoryWindow: HTMLElement;
 
   private craftGrid2x2El: HTMLElement;
   private craftOutput2x2El: HTMLElement;
@@ -60,7 +59,6 @@ export class InventoryGUI {
     this.dragDrop = dragDrop ?? new DragDropManager(atlas, player.sounds);
 
     this.screenModal = document.getElementById('inventory-screen')!;
-    this.inventoryWindow = document.getElementById('inventory-window')!;
 
     this.section2x2 = document.getElementById('crafting-2x2-section')!;
     this.section3x3 = document.getElementById('crafting-3x3-section')!;

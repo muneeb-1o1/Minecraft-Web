@@ -77,7 +77,7 @@ export function parseColor(col: string): RGBA {
     if (paren >= 3) {
       const [r, p1] = parseIntArg(col, paren + 1, len);
       const [g, p2] = parseIntArg(col, p1, len);
-      const [b, p3] = parseIntArg(col, p2, len);
+      const [b] = parseIntArg(col, p2, len);
       let a = 255;
       if (col.charCodeAt(3) === 97 || col.charCodeAt(3) === 65) {
         const comma = col.indexOf(',', p2);

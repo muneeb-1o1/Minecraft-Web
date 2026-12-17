@@ -42,8 +42,16 @@ export function applyEntityMaterialShader<T extends THREE.Material>(
 ): T {
   if (!mat || mat.userData.__entityCohesionPatched) return mat;
   mat.userData.__entityCohesionPatched = true;
-  const baseCacheKey = mat.customProgramCacheKey?.bind(mat);
-  const baseOnBefore = mat.onBeforeCompile?.bind(mat);
+  const baseCacheKey =
+    Object.prototype.hasOwnProperty.call(mat, 'customProgramCacheKey') &&
+    mat.customProgramCacheKey !== THREE.Material.prototype.customProgramCacheKey
+      ? mat.customProgramCacheKey.bind(mat)
+      : undefined;
+  const baseOnBefore =
+    Object.prototype.hasOwnProperty.call(mat, 'onBeforeCompile') &&
+    mat.onBeforeCompile !== THREE.Material.prototype.onBeforeCompile
+      ? mat.onBeforeCompile.bind(mat)
+      : undefined;
   mat.customProgramCacheKey = () =>
     `voxel_entity_v1_${baseCacheKey ? baseCacheKey() : mat.type}`;
   mat.onBeforeCompile = (shader, renderer) => {

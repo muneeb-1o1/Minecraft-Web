@@ -1108,7 +1108,6 @@ export class RTXPipeline {
   private tempMoonPos: THREE.Vector3 = new THREE.Vector3();
   private sizeScratch: THREE.Vector2 = new THREE.Vector2();
   private savedToneMapping: THREE.ToneMapping;
-  private savedExposure: number;
 
   private viewportWidth: number = 1280;
   private viewportHeight: number = 720;
@@ -1140,7 +1139,6 @@ export class RTXPipeline {
     this.savedToneMapping = renderer.toneMapping === THREE.NoToneMapping
       ? THREE.ACESFilmicToneMapping
       : renderer.toneMapping;
-    this.savedExposure = renderer.toneMappingExposure;
 
     renderer.getSize(this.sizeScratch);
     this.viewportWidth = Math.max(1, Math.round(this.sizeScratch.x || 1280));

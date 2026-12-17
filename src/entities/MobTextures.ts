@@ -229,7 +229,7 @@ export const MobTextures = {
   }),
 
   // --- SHEEP ---
-  sheepHead: () => createMobTexture(32, 32, (ctx, w, h) => {
+  sheepHead: () => createMobTexture(32, 32, (ctx, w, _h) => {
     ctx.fillStyle = '#e4e1d6';
     ctx.fillRect(0, 0, w, 12);
     ctx.fillStyle = '#cfccc0';

@@ -615,7 +615,7 @@ function buildFish(host: MobModelHost, variant: 'cod' | 'salmon' = host.fishVari
       textures: { body: bodyTex, tail: tailTex },
       materials: {
         body: new THREE.MeshLambertMaterial({ map: bodyTex }),
-        tail: new THREE.MeshLambertMaterial({ map: tailTex, transparent: true, side: THREE.DoubleSide }),
+        tail: new THREE.MeshLambertMaterial({ map: tailTex, transparent: true, side: THREE.DoubleSide, forceSinglePass: true }),
         fin: new THREE.MeshLambertMaterial({ color: finColor }),
       },
       geometries: {

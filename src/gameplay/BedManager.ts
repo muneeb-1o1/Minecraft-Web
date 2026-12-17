@@ -15,7 +15,6 @@ export class BedManager {
 
   public isSleeping: boolean = false;
   private sleepTimer: number = 0;
-  private bedPosition: THREE.Vector3 | null = null;
   private sleepOverlay: HTMLElement | null = null;
 
   constructor(player: Player, dayNightCycle: DayNightCycle, sounds: SoundManager, chat?: Chat) {
@@ -65,7 +64,6 @@ export class BedManager {
     // Begin sleeping sequence
     this.isSleeping = true;
     this.sleepTimer = 0;
-    this.bedPosition = pos.clone();
 
     // Set player respawn point to bed & place player at bed
     const respawnPos = new THREE.Vector3(pos.x + 0.5, pos.y + 1.0, pos.z + 0.5);

@@ -67,21 +67,6 @@ export class PerlinNoise {
     return hash3D(ix, iy, iz, seed);
   }
 
-  private fade(t: number): number {
-    return t * t * t * (t * (t * 6 - 15) + 10);
-  }
-
-  private lerp(t: number, a: number, b: number): number {
-    return a + t * (b - a);
-  }
-
-  private grad2D(hash: number, x: number, y: number): number {
-    const h = hash & 7;
-    const u = h < 4 ? x : y;
-    const v = h < 4 ? y : x;
-    return ((h & 1) === 0 ? u : -u) + ((h & 2) === 0 ? v : -v);
-  }
-
   private grad3D(hash: number, x: number, y: number, z: number): number {
     const h = hash & 15;
     const u = h < 8 ? x : y;

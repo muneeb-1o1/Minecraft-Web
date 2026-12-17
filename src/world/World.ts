@@ -396,6 +396,7 @@ export class World {
       roughness: 0.08,
       metalness: 0.22,
       side: THREE.DoubleSide,
+      forceSinglePass: true,
       depthWrite: false
     });
 
@@ -1249,8 +1250,6 @@ export class World {
     this.entityGridOrigin.set(ox, oy, oz);
 
     const grid = this.entityGridData;
-    const W = TerrainGenerator.CHUNK_WIDTH;
-    const D = TerrainGenerator.CHUNK_DEPTH;
     const H = TerrainGenerator.CHUNK_HEIGHT;
     const defaultSkyByte = this.hasSkyLight() ? 255 : 0;
 
@@ -1341,6 +1340,10 @@ export class World {
   public patchEntityMaterial<T extends THREE.Material>(mat: T): T {
     this.syncSharedEntityUniforms();
     return applyEntityMaterialShader(mat, SHARED_ENTITY_UNIFORMS);
+  }
+
+  public getLodMaterial(): THREE.Material | null {
+    return (this.lodManager as unknown as { material?: THREE.Material })?.material ?? null;
   }
 
   public setMaxAnisotropy(maxAniso: number) {
