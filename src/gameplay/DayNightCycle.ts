@@ -172,7 +172,7 @@ export class DayNightCycle {
       transparent: true,
       fog: false,
       depthWrite: false,
-      side: THREE.DoubleSide,
+      side: THREE.FrontSide,
       toneMapped: false
     });
     this.sunMesh = new THREE.Mesh(sunGeo, sunMat);
@@ -188,7 +188,7 @@ export class DayNightCycle {
       map: glowTex,
       transparent: true,
       blending: THREE.AdditiveBlending,
-      side: THREE.DoubleSide,
+      side: THREE.FrontSide,
       fog: false,
       depthWrite: false,
       toneMapped: false
@@ -208,7 +208,7 @@ export class DayNightCycle {
       transparent: true,
       fog: false,
       depthWrite: false,
-      side: THREE.DoubleSide,
+      side: THREE.FrontSide,
       toneMapped: false
     });
     this.moonMesh = new THREE.Mesh(moonGeo, moonMat);
@@ -224,7 +224,7 @@ export class DayNightCycle {
       map: moonGlowTex,
       transparent: true,
       blending: THREE.AdditiveBlending,
-      side: THREE.DoubleSide,
+      side: THREE.FrontSide,
       fog: false,
       depthWrite: false,
       toneMapped: false

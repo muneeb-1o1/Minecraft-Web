@@ -62,7 +62,6 @@ export interface GameCoopHost {
   startWorld(meta: WorldSaveMetadata): Promise<void>;
   quitToTitle(): void;
   syncManagersDimension(dim: WorkerDimension): void;
-  ensureSecondaryGuis(): void;
 }
 
 export class CoopCoordinator {

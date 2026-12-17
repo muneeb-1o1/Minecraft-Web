@@ -235,7 +235,6 @@ export class InternetRoomSession {
   private peerId: string = '';
   private isHost: boolean = false;
   private brokers: readonly string[];
-  private primaryBrokerIndex: number = 0;
   private conns: Map<number, BrokerConn> = new Map();
   private probeTimers: ReturnType<typeof setTimeout>[] = [];
   private closed: boolean = false;
@@ -292,7 +291,6 @@ export class InternetRoomSession {
       if (this.closed) throw new Error('Connection closed');
       try {
         await this.connectToBroker(idx, perBrokerTimeout);
-        this.primaryBrokerIndex = idx;
         this.connectedOnce = true;
         this.attachBrowserNetworkListeners();
         if (this.isHost) {
@@ -406,7 +404,6 @@ export class InternetRoomSession {
 
   private adoptGuestBroker(sourceIdx: number) {
     if (this.isHost) return;
-    this.primaryBrokerIndex = sourceIdx;
     for (const idx of Array.from(this.conns.keys())) {
       if (idx !== sourceIdx) {
         this.closeBrokerConn(idx, false);

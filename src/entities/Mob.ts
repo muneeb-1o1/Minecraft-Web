@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { World } from '../world/World';
 import { SoundManager } from '../audio/SoundManager';
-import { Block, BLOCK_DEFS, ItemId } from '../world/BlockTypes';
+import { Block, BLOCK_DEFS } from '../world/BlockTypes';
 import { TerrainGenerator } from '../world/TerrainGenerator';
 import { findBlockPath, PathfindBudget, PathWaypoint } from './MobPathfinder';
 import {

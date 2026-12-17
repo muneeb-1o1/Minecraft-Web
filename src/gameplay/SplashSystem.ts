@@ -85,7 +85,7 @@ export class SplashSystem {
       color: 0xffffff,
       transparent: true,
       opacity: 0.72,
-      side: THREE.DoubleSide,
+      side: THREE.FrontSide,
       depthWrite: false
     });
 

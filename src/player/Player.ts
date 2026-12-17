@@ -3,7 +3,7 @@ import { World } from '../world/World';
 import { AABB } from './AABB';
 import { Controls } from './Controls';
 import { SoundManager } from '../audio/SoundManager';
-import { Block, SoundGroup, BLOCK_DEFS, ItemId } from '../world/BlockTypes';
+import { Block, SoundGroup, BLOCK_DEFS } from '../world/BlockTypes';
 import { TerrainGenerator } from '../world/TerrainGenerator';
 import { TextureAtlas } from '../textures/TextureAtlas';
 import { Inventory, ItemStack } from '../gameplay/Inventory';
@@ -111,7 +111,6 @@ export class Player {
   private waterOverlayEl: HTMLElement | null = null;
 
   // Fall damage
-  private fallDistance: number = 0;
   private highestFallY: number = 0;
 
   // Bobbing, look-inertia sway, equip pop & swing animation
@@ -340,7 +339,6 @@ export class Player {
     this.stepVisualOffset = 0;
     this.updateAABB();
     this.highestFallY = y;
-    this.fallDistance = 0;
   }
 
   public updateAABB() {
@@ -503,7 +501,6 @@ export class Player {
           this.isSprinting = false;
           this.isSneaking = false;
           this.highestFallY = this.position.y;
-          this.fallDistance = 0;
         }
 
         const blockAtEyes = this.world.getBlock(
@@ -705,7 +702,6 @@ export class Player {
         }
       }
       this.highestFallY = this.position.y;
-      this.fallDistance = 0;
       this.voidDamageTimer = 0;
     } else {
       const accel = this.onGround ? 12.0 : 3.0;
@@ -718,7 +714,6 @@ export class Player {
 
       if (this.isInWater) {
         this.highestFallY = this.position.y;
-        this.fallDistance = 0;
 
         if (this.world.fluidSimulator) {
           const flow = this.world.fluidSimulator.getFlowVector(
@@ -749,7 +744,6 @@ export class Player {
         this.velocity.z = THREE.MathUtils.lerp(this.velocity.z, moveDir.z * baseSpeed, 6.0 * dt);
       } else if (inLava) {
         this.highestFallY = this.position.y;
-        this.fallDistance = 0;
 
         if (this.world.fluidSimulator) {
           const flow = this.world.fluidSimulator.getFlowVector(
@@ -794,7 +788,6 @@ export class Player {
         if (this.position.y > this.highestFallY) {
           this.highestFallY = this.position.y;
         }
-        this.fallDistance = Math.max(0, this.highestFallY - this.position.y);
       }
 
       // Resolve AABB Collisions (with single-pass sneak clamping & optional smooth auto-step)
@@ -841,7 +834,6 @@ export class Player {
           this.position.y = 1.0;
           this.velocity.y = Math.max(0, this.velocity.y);
           this.highestFallY = 1.0;
-          this.fallDistance = 0;
           resolvedOnGround = true;
           this.updateAABB();
         }
@@ -850,7 +842,6 @@ export class Player {
         this.position.y = 0;
         this.velocity.y = 0;
         this.highestFallY = 0;
-        this.fallDistance = 0;
         resolvedOnGround = false;
         this.updateAABB();
       }
@@ -876,7 +867,6 @@ export class Player {
           }
         }
         this.highestFallY = this.position.y;
-        this.fallDistance = 0;
         this.velocity.y = 0;
       }
 

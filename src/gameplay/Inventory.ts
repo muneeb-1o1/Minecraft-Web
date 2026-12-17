@@ -1,4 +1,4 @@
-import { Block, ItemId, ITEM_DEFS, BLOCK_DEFS, ItemEnchantment, EnchantmentType } from '../world/BlockTypes';
+import { Block, ItemId, ITEM_DEFS, ItemEnchantment, EnchantmentType } from '../world/BlockTypes';
 
 export interface ItemStack {
   id: number;
