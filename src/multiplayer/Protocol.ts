@@ -262,6 +262,9 @@ export type NetPacket =
       t: 'item_spawn';
       peerId: string;
       itemUid: string;
+      dim?: WorkerDimension;
+      status?: 'request' | 'accepted' | 'rejected';
+      _to?: string;
       id: number;
       count: number;
       x: number;
@@ -877,7 +880,10 @@ export function parseNetPacket(raw: unknown): NetPacket | null {
         v: 1,
         t: 'item_spawn',
         peerId: obj.peerId.slice(0, 48),
-        itemUid: obj.itemUid.slice(0, 48),
+        itemUid: obj.itemUid.slice(0, 80),
+        dim: isValidDimension(obj.dim) ? obj.dim : 'overworld',
+        status: obj.status === 'accepted' || obj.status === 'rejected' ? obj.status : 'request',
+        _to: typeof obj._to === 'string' ? obj._to.slice(0, 48) : undefined,
         id: Math.trunc(obj.id),
         count: Math.max(1, Math.min(64, Math.trunc(obj.count))),
         x: obj.x,
