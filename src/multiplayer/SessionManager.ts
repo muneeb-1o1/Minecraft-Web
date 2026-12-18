@@ -210,6 +210,11 @@ export class SessionManager {
     pose: RemotePlayerPose
   ) => boolean;
   public onItemSpawn?: (pkt: Extract<NetPacket, { t: 'item_spawn' }>) => void;
+  public onItemSpawnRejected?: (itemUid: string) => void;
+  public validateRemoteItemSpawn?: (
+    pkt: Extract<NetPacket, { t: 'item_spawn' }>,
+    pose: RemotePlayerPose
+  ) => boolean;
   public onItemPickup?: (pickedUpBy: string, itemUid: string, item?: ItemPickupGrant) => void;
   public resolveRemoteItemPickup?: (
     peerId: string,
@@ -640,6 +645,7 @@ export class SessionManager {
       v: 1,
       t: 'item_spawn',
       peerId: this.peerId,
+      status: this.isHost ? 'accepted' : 'request',
       ...pkt
     });
   }
@@ -1335,7 +1341,31 @@ export class SessionManager {
       }
       case 'item_spawn': {
         if (pkt.peerId === this.peerId) return;
-        this.onItemSpawn?.(pkt);
+        if (this.isHost) {
+          if (pkt.status !== 'request') return;
+          const pose = this.remotePoses.get(pkt.peerId);
+          if (
+            !pose ||
+            Date.now() - pose.updatedAt > 5000 ||
+            !this.validateRemoteItemSpawn?.(pkt, pose)
+          ) {
+            this.sendPacket({
+              ...pkt,
+              peerId: this.peerId,
+              status: 'rejected',
+              _to: pkt.peerId
+            });
+            return;
+          }
+          const approved = { ...pkt, peerId: this.peerId, status: 'accepted' as const };
+          this.onItemSpawn?.(approved);
+          this.sendPacket(approved);
+        } else if (pkt.peerId === this.hostId) {
+          if (pkt.status === 'accepted') this.onItemSpawn?.(pkt);
+          else if (pkt.status === 'rejected' && pkt._to === this.peerId) {
+            this.onItemSpawnRejected?.(pkt.itemUid);
+          }
+        }
         return;
       }
       case 'item_pickup': {
