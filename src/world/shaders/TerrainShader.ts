@@ -592,8 +592,9 @@ export function applyTerrainMaterialShader(
         '#include <lights_fragment_end>',
         `
         #include <lights_fragment_end>
-        // PointLight torches/held light stay unattenuated by cave skyAtten; only indirect ambient scales by skyAtten
-        reflectedLight.indirectDiffuse *= mix(0.15, 1.0, skyAtten);
+        // PointLight torches/held light stay unattenuated by cave skyAtten; cave entrance sky-bleed blends cool cavern ambient depth
+        float skyBleed = smoothstep(0.06, 0.72, skyAtten);
+        reflectedLight.indirectDiffuse *= mix(0.15, 1.0, skyAtten) * mix(vec3(0.56, 0.68, 0.90), vec3(1.0), skyBleed);
 
         // Cool Rayleigh sky bounce fill on outdoor shaded faces (prevents flat/maroon shadow crush)
         if (skyAtten > 0.14 && uDetailLevel > 0.5) {
@@ -662,6 +663,8 @@ export function applyTerrainMaterialShader(
         float flicker = 0.95 + 0.05 * sin(uTime * 11.0 + vTerrainWorldPos.x * 2.3 + vTerrainWorldPos.z * 3.1);
         float blkPower = pow(clamp(vVoxelLight.y, 0.0, 1.0), 1.38) * flicker;
         vec3 blkTint = dot(vBlockColor, vec3(1.0)) > 0.01 ? vBlockColor : vec3(1.0, 0.58, 0.24);
+        float blkLum = dot(blkTint, vec3(0.299, 0.587, 0.114));
+        blkTint = max(mix(vec3(blkLum), blkTint, mix(1.0, 1.18, 1.0 - skyBleed)), vec3(0.0));
         reflectedLight.indirectDiffuse += diffuseColor.rgb * blkTint * (blkPower * 1.32);
 
         // 1-Bounce indirect Sun/Sky ground bounce GI on shadowed walls and undersides

@@ -187,6 +187,40 @@ function getLightAbsorption(blockId: number): number {
   return 1;
 }
 
+const DEFAULT_LIGHT_TINT: readonly [number, number, number] = [1, 1, 1];
+const OPAQUE_LIGHT_TINT: readonly [number, number, number] = [15, 15, 15];
+
+const TRANSLUCENT_LIGHT_TINTS: Record<number, readonly [number, number, number]> = {
+  [Block.WATER]: [4, 2, 1],
+  [Block.ICE]: [3, 2, 1],
+  [Block.CHERRY_LEAVES]: [2, 4, 2],
+  [Block.OAK_LEAVES]: [3, 2, 3],
+  [Block.BIRCH_LEAVES]: [3, 2, 3],
+  [Block.SPRUCE_LEAVES]: [3, 2, 3],
+  [Block.PORTAL]: [2, 4, 1]
+};
+
+/**
+ * Returns per-channel `[R, G, B]` blocklight absorption (1..15) for translucent and non-tinted blocks.
+ */
+export function getTranslucentLightTint(blockId: number): readonly [number, number, number] {
+  const tint = TRANSLUCENT_LIGHT_TINTS[blockId];
+  if (tint) return tint;
+  const abs = getLightAbsorption(blockId);
+  if (abs === 1) return DEFAULT_LIGHT_TINT;
+  if (abs === 15) return OPAQUE_LIGHT_TINT;
+  return [abs, abs, abs];
+}
+
+/**
+ * Returns channel-specific blocklight absorption (`0=R, 1=G, 2=B`) bounded in `1..15`.
+ */
+export function getBlockLightChannelAbsorption(blockId: number, channel: 0 | 1 | 2): number {
+  const tint = TRANSLUCENT_LIGHT_TINTS[blockId];
+  const raw = tint ? tint[channel] : getLightAbsorption(blockId);
+  return raw < 1 ? 1 : raw > 15 ? 15 : raw;
+}
+
 function getSkyColumnAttenuation(blockId: number): number {
   if (blockId === Block.AIR) return 0;
   const def = BLOCK_DEFS[blockId];
@@ -421,7 +455,28 @@ function seedChannelQueue(padChan: Uint8Array, seedCount: number): number {
   return qTail;
 }
 
-function propagateBfsChannel(padChan: Uint8Array, qTail: number, height: number): void {
+function stepBfsNeighbor(
+  padChan: Uint8Array,
+  nIdx: number,
+  level: number,
+  channel: -1 | 0 | 1 | 2,
+  qTail: number
+): number {
+  const b = padBlocks[nIdx];
+  const nextLevel = level - (channel === -1 ? getLightAbsorption(b) : getBlockLightChannelAbsorption(b, channel));
+  if (nextLevel > padChan[nIdx]) {
+    padChan[nIdx] = nextLevel;
+    if (nextLevel > 1) return pushBfsQueue(qTail, nIdx);
+  }
+  return qTail;
+}
+
+function propagateBfsChannel(
+  padChan: Uint8Array,
+  qTail: number,
+  height: number,
+  channel: -1 | 0 | 1 | 2 = -1
+): void {
   let qHead = 0;
   while (qHead < qTail) {
     const idx = bfsQueue[qHead++];
@@ -433,54 +488,12 @@ function propagateBfsChannel(padChan: Uint8Array, qTail: number, height: number)
     const pz = (rem / PAD_STRIDE_Z) | 0;
     const px = rem - pz * PAD_STRIDE_Z;
 
-    if (px > 0) {
-      const nIdx = idx - 1;
-      const nextLevel = level - getLightAbsorption(padBlocks[nIdx]);
-      if (nextLevel > padChan[nIdx]) {
-        padChan[nIdx] = nextLevel;
-        if (nextLevel > 1) qTail = pushBfsQueue(qTail, nIdx);
-      }
-    }
-    if (px < PW - 1) {
-      const nIdx = idx + 1;
-      const nextLevel = level - getLightAbsorption(padBlocks[nIdx]);
-      if (nextLevel > padChan[nIdx]) {
-        padChan[nIdx] = nextLevel;
-        if (nextLevel > 1) qTail = pushBfsQueue(qTail, nIdx);
-      }
-    }
-    if (pz > 0) {
-      const nIdx = idx - PAD_STRIDE_Z;
-      const nextLevel = level - getLightAbsorption(padBlocks[nIdx]);
-      if (nextLevel > padChan[nIdx]) {
-        padChan[nIdx] = nextLevel;
-        if (nextLevel > 1) qTail = pushBfsQueue(qTail, nIdx);
-      }
-    }
-    if (pz < PD - 1) {
-      const nIdx = idx + PAD_STRIDE_Z;
-      const nextLevel = level - getLightAbsorption(padBlocks[nIdx]);
-      if (nextLevel > padChan[nIdx]) {
-        padChan[nIdx] = nextLevel;
-        if (nextLevel > 1) qTail = pushBfsQueue(qTail, nIdx);
-      }
-    }
-    if (y > 0) {
-      const nIdx = idx - PAD_STRIDE_Y;
-      const nextLevel = level - getLightAbsorption(padBlocks[nIdx]);
-      if (nextLevel > padChan[nIdx]) {
-        padChan[nIdx] = nextLevel;
-        if (nextLevel > 1) qTail = pushBfsQueue(qTail, nIdx);
-      }
-    }
-    if (y < height - 1) {
-      const nIdx = idx + PAD_STRIDE_Y;
-      const nextLevel = level - getLightAbsorption(padBlocks[nIdx]);
-      if (nextLevel > padChan[nIdx]) {
-        padChan[nIdx] = nextLevel;
-        if (nextLevel > 1) qTail = pushBfsQueue(qTail, nIdx);
-      }
-    }
+    if (px > 0) qTail = stepBfsNeighbor(padChan, idx - 1, level, channel, qTail);
+    if (px < PW - 1) qTail = stepBfsNeighbor(padChan, idx + 1, level, channel, qTail);
+    if (pz > 0) qTail = stepBfsNeighbor(padChan, idx - PAD_STRIDE_Z, level, channel, qTail);
+    if (pz < PD - 1) qTail = stepBfsNeighbor(padChan, idx + PAD_STRIDE_Z, level, channel, qTail);
+    if (y > 0) qTail = stepBfsNeighbor(padChan, idx - PAD_STRIDE_Y, level, channel, qTail);
+    if (y < height - 1) qTail = stepBfsNeighbor(padChan, idx + PAD_STRIDE_Y, level, channel, qTail);
   }
 }
 
@@ -586,9 +599,9 @@ export function computeChunkLighting(
     }
 
     if (seedCount > 0) {
-      propagateBfsChannel(padBlkR, seedChannelQueue(padBlkR, seedCount), H);
-      propagateBfsChannel(padBlkG, seedChannelQueue(padBlkG, seedCount), H);
-      propagateBfsChannel(padBlkB, seedChannelQueue(padBlkB, seedCount), H);
+      propagateBfsChannel(padBlkR, seedChannelQueue(padBlkR, seedCount), H, 0);
+      propagateBfsChannel(padBlkG, seedChannelQueue(padBlkG, seedCount), H, 1);
+      propagateBfsChannel(padBlkB, seedChannelQueue(padBlkB, seedCount), H, 2);
     }
   }
 
@@ -754,8 +767,12 @@ export function computeLocalRelight(
     return 0;
   };
 
+  const [prevAbsR, prevAbsG, prevAbsB] = getTranslucentLightTint(prevBlock);
+  const [newAbsR, newAbsG, newAbsB] = getTranslucentLightTint(newBlock);
+  const blockAbsChanged = prevAbsR !== newAbsR || prevAbsG !== newAbsG || prevAbsB !== newAbsB;
+
   let needsBlockRelight = prevR !== newR || prevG !== newG || prevB !== newB;
-  if (!needsBlockRelight && prevAbs !== newAbs) {
+  if (!needsBlockRelight && blockAbsChanged) {
     if (centerPrevBlk > 0 || centerPrevRgb > 0) {
       needsBlockRelight = true;
     } else if (
@@ -1182,9 +1199,9 @@ export function computeLocalRelight(
     }
 
     if (seedCount > 0) {
-      propagateBfsChannel(padBlkR, seedChannelQueue(padBlkR, seedCount), padH);
-      propagateBfsChannel(padBlkG, seedChannelQueue(padBlkG, seedCount), padH);
-      propagateBfsChannel(padBlkB, seedChannelQueue(padBlkB, seedCount), padH);
+      propagateBfsChannel(padBlkR, seedChannelQueue(padBlkR, seedCount), padH, 0);
+      propagateBfsChannel(padBlkG, seedChannelQueue(padBlkG, seedCount), padH, 1);
+      propagateBfsChannel(padBlkB, seedChannelQueue(padBlkB, seedCount), padH, 2);
     }
   }
 
