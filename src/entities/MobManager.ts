@@ -12,6 +12,16 @@ import type { SerializedMobSnapshotEntry } from '../multiplayer/Protocol';
 import type { PathfindBudget } from './MobPathfinder';
 import { SeededRng } from '../core/Rng';
 
+export const DEFAULT_MAX_AI_UPDATES_PER_TICK = 12;
+
+export interface MobPacingStats {
+  totalMobs: number;
+  aiUpdatesLastTick: number;
+  aiSkippedLastTick: number;
+  visualUpdatesLastFrame: number;
+  visualSkippedLastFrame: number;
+}
+
 export function computeMobAnimLodStride(distSq: number): 1 | 2 | 4 {
   if (distSq <= 24 * 24) return 1;
   if (distSq <= 42 * 42) return 2;
@@ -34,8 +44,23 @@ export class MobManager {
 
   // Max active mobs in simulation radius (scaled by graphics preset)
   public maxMobs: number = 16;
+  public maxAiUpdatesPerTick: number = DEFAULT_MAX_AI_UPDATES_PER_TICK;
   public rng: SeededRng;
-  private animTickCounter: number = 0;
+  private simTickCounter: number = 0;
+  private visualFrameCounter: number = 0;
+  private aiRobinCursor: number = 0;
+  private aiActiveMask: Uint8Array = new Uint8Array(64);
+  private aiDistSqScratch: Float64Array = new Float64Array(64);
+  private aiStrideScratch: Uint8Array = new Uint8Array(64);
+  private mobSimDtCarry: Map<number, number> = new Map();
+  private mobVisualDtCarry: Map<number, number> = new Map();
+  private pacingStats: MobPacingStats = {
+    totalMobs: 0,
+    aiUpdatesLastTick: 0,
+    aiSkippedLastTick: 0,
+    visualUpdatesLastFrame: 0,
+    visualSkippedLastFrame: 0
+  };
   private spawnTimer: number = 8.0;
   private aquaticSpawnTimer: number = 1.0;
 
@@ -190,6 +215,8 @@ export class MobManager {
       const mob = this.mobs[i];
       if (!activeIds.has(mob.id)) {
         this.guestTargets.delete(mob.id);
+        this.mobSimDtCarry.delete(mob.id);
+        this.mobVisualDtCarry.delete(mob.id);
         mob.dispose();
         this.mobs.splice(i, 1);
       }
@@ -430,16 +457,27 @@ export class MobManager {
     this.updateParticles(dt);
   }
 
+  public getPacingStats(): MobPacingStats {
+    return {
+      totalMobs: this.mobs.length,
+      aiUpdatesLastTick: this.pacingStats.aiUpdatesLastTick,
+      aiSkippedLastTick: this.pacingStats.aiSkippedLastTick,
+      visualUpdatesLastFrame: this.pacingStats.visualUpdatesLastFrame,
+      visualSkippedLastFrame: this.pacingStats.visualSkippedLastFrame
+    };
+  }
+
   public stepSimulation(
     dt: number,
     playerPos: THREE.Vector3,
     dayNight: DayNightCycle,
     playerHeldItemId: number = 0,
-    runAnimations: boolean = false
+    runAnimations: boolean = false,
+    maxAiUpdatesPerTick: number = this.maxAiUpdatesPerTick
   ) {
     if (this.remoteGuestMode) return;
 
-    this.animTickCounter = (this.animTickCounter + 1) | 0;
+    this.simTickCounter = (this.simTickCounter + 1) | 0;
     const pathBudget = this.pathBudgetScratch;
     pathBudget.remainingNodes = 256;
 
@@ -473,9 +511,65 @@ export class MobManager {
       this.trySpawnAquaticFish(playerPos);
     }
 
-    // 2. Update active mobs
+    // 2. Plan AI update budget & distance-staggered pacing when mob count is high
+    const mobCount = this.mobs.length;
+    if (mobCount > this.aiActiveMask.length) {
+      const nextCap = Math.max(mobCount, this.aiActiveMask.length * 2);
+      this.aiActiveMask = new Uint8Array(nextCap);
+      this.aiDistSqScratch = new Float64Array(nextCap);
+      this.aiStrideScratch = new Uint8Array(nextCap);
+    }
+
+    for (let i = 0; i < mobCount; i++) {
+      const mob = this.mobs[i];
+      const dx = mob.position.x - playerPos.x;
+      const dy = mob.position.y - playerPos.y;
+      const dz = mob.position.z - playerPos.z;
+      const distSq = dx * dx + dy * dy + dz * dz;
+      this.aiDistSqScratch[i] = distSq;
+      this.aiStrideScratch[i] = computeMobAnimLodStride(distSq);
+    }
+
+    const effectiveCap = Math.max(0, Math.floor(maxAiUpdatesPerTick));
+    if (mobCount <= effectiveCap) {
+      this.aiActiveMask.fill(1, 0, mobCount);
+    } else if (mobCount > 0) {
+      this.aiActiveMask.fill(0, 0, mobCount);
+      let remaining = effectiveCap;
+      const start = this.aiRobinCursor % mobCount;
+
+      // Pass 1: Close mobs (stride === 1), bosses, and hurt mobs get AI budget priority
+      for (let k = 0; k < mobCount && remaining > 0; k++) {
+        const idx = (start + k) % mobCount;
+        const mob = this.mobs[idx];
+        if (!mob.isAlive) continue;
+        if (this.aiStrideScratch[idx] === 1 || mob.isBoss || mob.hurtTimer > 0) {
+          this.aiActiveMask[idx] = 1;
+          remaining--;
+        }
+      }
+
+      // Pass 2: Far mobs (stride > 1) stagger by (simTickCounter + mob.id) % stride === 0
+      for (let k = 0; k < mobCount && remaining > 0; k++) {
+        const idx = (start + k) % mobCount;
+        if (this.aiActiveMask[idx] === 1) continue;
+        const mob = this.mobs[idx];
+        if (!mob.isAlive) continue;
+        const stride = this.aiStrideScratch[idx];
+        if (((this.simTickCounter + mob.id) % stride) === 0) {
+          this.aiActiveMask[idx] = 1;
+          remaining--;
+        }
+      }
+
+      this.aiRobinCursor = (this.aiRobinCursor + 1) % mobCount;
+    }
+
+    // 3. Update active mobs
+    let aiUpdates = 0;
+    let aiSkipped = 0;
     const isDay = dayNight.isDay;
-    for (let i = this.mobs.length - 1; i >= 0; i--) {
+    for (let i = mobCount - 1; i >= 0; i--) {
       const mob = this.mobs[i];
 
       // Spiders are neutral during bright outdoor daytime unless provoked or sheltered
@@ -500,24 +594,31 @@ export class MobManager {
         mob.daylightBurnTimer = 0;
       }
 
-      const dx = mob.position.x - playerPos.x;
-      const dy = mob.position.y - playerPos.y;
-      const dz = mob.position.z - playerPos.z;
-      const distSqToPlayer = dx * dx + dy * dy + dz * dz;
-      const lodStride = computeMobAnimLodStride(distSqToPlayer);
-      const animateMob = runAnimations && (((this.animTickCounter + mob.id) % lodStride) === 0);
+      const lodStride = this.aiStrideScratch[i];
+      if (this.aiActiveMask[i] === 1) {
+        const carry = this.mobSimDtCarry.get(mob.id) ?? 0;
+        if (carry > 0) {
+          this.mobSimDtCarry.set(mob.id, 0);
+        }
+        const effectiveDt = carry > 0 ? Math.min(0.12, dt + carry) : dt;
+        const animateMob = runAnimations && (((this.simTickCounter + mob.id) % lodStride) === 0);
 
-      mob.update(
-        dt,
-        this.world,
-        playerPos,
-        (amt) => this.onPlayerDamage?.(amt),
-        (pos, radius) => this.createExplosionEffect(pos, radius),
-        this.mobs,
-        playerHeldItemId,
-        pathBudget,
-        animateMob
-      );
+        mob.update(
+          effectiveDt,
+          this.world,
+          playerPos,
+          (amt) => this.onPlayerDamage?.(amt),
+          (pos, radius) => this.createExplosionEffect(pos, radius),
+          this.mobs,
+          playerHeldItemId,
+          pathBudget,
+          animateMob
+        );
+        aiUpdates++;
+      } else {
+        this.mobSimDtCarry.set(mob.id, Math.min(0.12, (this.mobSimDtCarry.get(mob.id) ?? 0) + dt));
+        aiSkipped++;
+      }
 
       // If mob died, spawn death poof particles and valid item drops (count > 0)
       if (!mob.isAlive) {
@@ -538,6 +639,8 @@ export class MobManager {
           }
           this.onDragonDefeated?.();
         }
+        this.mobSimDtCarry.delete(mob.id);
+        this.mobVisualDtCarry.delete(mob.id);
         mob.dispose();
         this.mobs.splice(i, 1);
         continue;
@@ -545,15 +648,21 @@ export class MobManager {
 
       // Despawn non-village / non-boss mobs that are far from player (> 54 blocks)
       if (mob.type !== MobType.VILLAGER && mob.type !== MobType.IRON_GOLEM && !mob.isBoss) {
-        const distSq = mob.position.distanceToSquared(playerPos);
+        const distSq = this.aiDistSqScratch[i];
         if (distSq > 54 * 54) {
+          this.mobSimDtCarry.delete(mob.id);
+          this.mobVisualDtCarry.delete(mob.id);
           mob.dispose();
           this.mobs.splice(i, 1);
         }
       }
     }
 
-    // 3. Update active Ghast / Blaze / Dragon fireballs
+    this.pacingStats.totalMobs = this.mobs.length;
+    this.pacingStats.aiUpdatesLastTick = aiUpdates;
+    this.pacingStats.aiSkippedLastTick = aiSkipped;
+
+    // 4. Update active Ghast / Blaze / Dragon fireballs
     for (let i = this.fireballs.length - 1; i >= 0; i--) {
       const fb = this.fireballs[i];
       fb.update(
@@ -568,7 +677,7 @@ export class MobManager {
       }
     }
 
-    // 3b. Update Skeleton arrows targeting the player
+    // 4b. Update Skeleton arrows targeting the player
     for (let i = this.enemyArrows.length - 1; i >= 0; i--) {
       const arrow = this.enemyArrows[i];
       const alive = arrow.update(dt, this.world);
@@ -593,6 +702,7 @@ export class MobManager {
   public syncVisuals(alpha: number, dt: number, playerPos?: THREE.Vector3) {
     if (this.remoteGuestMode) {
       const blend = 1 - Math.exp(-12.0 * dt);
+      let guestUpdates = 0;
       for (const mob of this.mobs) {
         if (!mob.isAlive) continue;
         const t = this.guestTargets.get(mob.id);
@@ -610,28 +720,55 @@ export class MobManager {
         }
         mob.group.position.copy(mob.position);
         mob.group.rotation.y = mob.rotationY;
+        guestUpdates++;
       }
+      this.pacingStats.totalMobs = this.mobs.length;
+      this.pacingStats.visualUpdatesLastFrame = guestUpdates;
+      this.pacingStats.visualSkippedLastFrame = 0;
       this.updateParticles(dt);
       return;
     }
 
     if (playerPos) {
-      this.animTickCounter = (this.animTickCounter + 1) | 0;
+      this.visualFrameCounter = (this.visualFrameCounter + 1) | 0;
     }
+    let visualUpdates = 0;
+    let visualSkipped = 0;
     for (const mob of this.mobs) {
       if (!mob.isAlive) continue;
-      let animate = true;
-      if (playerPos) {
-        const dx = mob.position.x - playerPos.x;
-        const dy = mob.position.y - playerPos.y;
-        const dz = mob.position.z - playerPos.z;
-        const stride = computeMobAnimLodStride(dx * dx + dy * dy + dz * dz);
-        animate = ((this.animTickCounter + mob.id) % stride) === 0;
+      if (!playerPos) {
+        const carry = this.mobVisualDtCarry.get(mob.id) ?? 0;
+        if (carry > 0) {
+          this.mobVisualDtCarry.set(mob.id, 0);
+        }
+        mob.syncVisuals(alpha, dt + carry, true);
+        visualUpdates++;
+        continue;
       }
-      mob.syncVisuals(alpha, dt, animate);
+
+      const dx = mob.position.x - playerPos.x;
+      const dy = mob.position.y - playerPos.y;
+      const dz = mob.position.z - playerPos.z;
+      const stride = computeMobAnimLodStride(dx * dx + dy * dy + dz * dz);
+
+      if (stride === 1 || mob.isBoss || mob.hurtTimer > 0 || ((this.visualFrameCounter + mob.id) % stride) === 0) {
+        const carry = this.mobVisualDtCarry.get(mob.id) ?? 0;
+        if (carry > 0) {
+          this.mobVisualDtCarry.set(mob.id, 0);
+        }
+        mob.syncVisuals(alpha, dt + carry, true);
+        visualUpdates++;
+      } else {
+        this.mobVisualDtCarry.set(mob.id, Math.min(0.25, (this.mobVisualDtCarry.get(mob.id) ?? 0) + dt));
+        visualSkipped++;
+      }
     }
 
-    // 4. Update particle effects (death poof, explosions, fire)
+    this.pacingStats.totalMobs = this.mobs.length;
+    this.pacingStats.visualUpdatesLastFrame = visualUpdates;
+    this.pacingStats.visualSkippedLastFrame = visualSkipped;
+
+    // 5. Update particle effects (death poof, explosions, fire)
     this.updateParticles(dt);
   }
 
@@ -1055,6 +1192,9 @@ export class MobManager {
       mob.dispose();
     }
     this.mobs = [];
+    this.mobSimDtCarry.clear();
+    this.mobVisualDtCarry.clear();
+    this.guestTargets.clear();
     for (const fb of this.fireballs) {
       fb.dispose();
     }

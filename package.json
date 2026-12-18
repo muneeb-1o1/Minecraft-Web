@@ -10,7 +10,8 @@
     "test": "tsx --test test/*.test.ts",
     "smoke": "node scripts/smoke-bench.mjs",
     "smoke:e2e": "node scripts/smoke-bench.mjs --preset=medium --e2e",
-    "smoke:soak": "node scripts/smoke-bench.mjs --soak"
+    "smoke:soak": "node scripts/smoke-bench.mjs --soak",
+    "smoke:profile": "node scripts/smoke-bench.mjs --preset=high --profile"
   },
   "dependencies": {
     "three": "^0.160.0"

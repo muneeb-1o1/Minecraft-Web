@@ -6,9 +6,11 @@ export interface PerfSnapshot {
   fps: number;
   low1PctFps: number;
   avgFrameMs: number;
+  p95FrameMs: number;
   maxFrameMs: number;
   drawCalls: number;
   triangles: number;
+  programs: number;
   geometries: number;
   textures: number;
   loadedChunks: number;
@@ -59,6 +61,7 @@ export class DebugScreen {
   private frameTimeIdx: number = 0;
   private frameTimeCount: number = 0;
   private cachedAvgFrameMs: number = 16.6;
+  private cachedP95FrameMs: number = 16.6;
   private cachedLow1PctFps: number = 60;
   private cachedMaxFrameMs: number = 16.6;
 
@@ -111,20 +114,23 @@ export class DebugScreen {
     // Insertion/subarray sort into scratch buffer (zero heap allocations)
     const view = this.scratchSortedMs.subarray(0, n);
     view.sort();
+    const p95Idx = Math.max(0, Math.min(n - 1, Math.floor(n * 0.95)));
     const p99Idx = Math.max(0, Math.min(n - 1, Math.floor(n * 0.99)));
+    const p95Ms = view[p95Idx];
     const p99Ms = view[p99Idx];
 
     this.cachedAvgFrameMs = sum / n;
+    this.cachedP95FrameMs = p95Ms;
     this.cachedMaxFrameMs = maxVal;
     this.cachedLow1PctFps = Math.max(1, Math.round(1000 / Math.max(1, p99Ms)));
   }
 
   public getPerfSnapshot(): PerfSnapshot {
     this.recomputeFrameMetrics();
-    const worldStats = typeof this.world.getPerfStats === 'function'
+    const worldStats = typeof this.world?.getPerfStats === 'function'
       ? this.world.getPerfStats()
       : {
-          loadedChunks: this.world.chunks.size,
+          loadedChunks: this.world?.chunks?.size ?? 0,
           activeSections: 0,
           lodTiles: 0,
           genQueue: 0,
@@ -137,9 +143,11 @@ export class DebugScreen {
       fps: this.fps,
       low1PctFps: this.cachedLow1PctFps,
       avgFrameMs: Number(this.cachedAvgFrameMs.toFixed(2)),
+      p95FrameMs: Number(this.cachedP95FrameMs.toFixed(2)),
       maxFrameMs: Number(this.cachedMaxFrameMs.toFixed(2)),
       drawCalls: rInfo?.render?.calls ?? 0,
       triangles: rInfo?.render?.triangles ?? 0,
+      programs: rInfo?.programs?.length ?? 0,
       geometries: rInfo?.memory?.geometries ?? 0,
       textures: rInfo?.memory?.textures ?? 0,
       ...worldStats
@@ -229,7 +237,7 @@ export class DebugScreen {
     renderLines(
       this.leftEl,
       [
-        `${snap.fps} fps (1% low: ${snap.low1PctFps} fps \u2022 ${snap.avgFrameMs.toFixed(1)} ms avg / ${snap.maxFrameMs.toFixed(1)} ms max)`,
+        `${snap.fps} fps (1% low: ${snap.low1PctFps} fps \u2022 ${snap.avgFrameMs.toFixed(1)} ms avg / ${snap.p95FrameMs.toFixed(1)} ms p95 / ${snap.maxFrameMs.toFixed(1)} ms max)`,
         '',
         `XYZ: ${pos.x.toFixed(3)} / ${pos.y.toFixed(5)} / ${pos.z.toFixed(3)}`,
         `Block: ${bx} ${by} ${bz}`,
@@ -260,7 +268,7 @@ export class DebugScreen {
       `Chunks: ${snap.loadedChunks} (Sections: ${snap.activeSections}, LOD Tiles: ${snap.lodTiles})`,
       `Render Distance: ${this.world.renderDistance} chunks`,
       `Draw Calls: ${snap.drawCalls} \u2022 Tris: ${(snap.triangles / 1000).toFixed(1)}k`,
-      `GPU Memory: ${snap.geometries} geos \u2022 ${snap.textures} texs`,
+      `GPU Memory: ${snap.geometries} geos \u2022 ${snap.textures} texs \u2022 ${snap.programs} progs`,
       `Queues: prio ${snap.priorityQueue} | gen ${snap.genQueue} | mesh ${snap.meshQueue} | workers ${snap.pendingWorkers}`,
       `Gamemode: ${this.player.gameMode.toUpperCase()}`
     ];

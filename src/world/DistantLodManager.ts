@@ -12,18 +12,45 @@ import type { WorkerDimension } from './ChunkWorker';
 export { LOD_TILE_CHUNKS, LOD_TILE_BLOCKS, LOD_GRID_DIVISIONS, buildLodTileBuffers };
 export type { LodTileBuffers };
 
+export const MAX_LOD_TILE_APPLIES_PER_FRAME = 1;
+export const MAX_LOD_WORKER_DISPATCHES_PER_FRAME = 2;
+export const MAX_LOD_TILE_UNLOADS_PER_FRAME = 4;
+export const LOD_SCAN_COOLDOWN_SEC = 0.25;
+
+export interface LodPacingStats {
+  dispatchesLastFrame: number;
+  appliesLastFrame: number;
+  unloadsLastFrame: number;
+  queuedCount: number;
+  readyCount: number;
+}
+
 export class DistantLodManager {
   public group: THREE.Group = new THREE.Group();
   public lodRadiusChunks: number = 16;
+  public maxLodTileAppliesPerFrame: number = MAX_LOD_TILE_APPLIES_PER_FRAME;
+  public maxLodWorkerDispatchesPerFrame: number = MAX_LOD_WORKER_DISPATCHES_PER_FRAME;
+  public maxLodTileUnloadsPerFrame: number = MAX_LOD_TILE_UNLOADS_PER_FRAME;
 
   private tiles: Map<string, THREE.Mesh> = new Map();
   private queuedTiles: { tx: number; tz: number }[] = [];
   private queuedKeys: Set<string> = new Set();
   private pendingWorkerKeys: Set<string> = new Set();
+  private readyTiles: LodTileBuffers[] = [];
+  private readyKeys: Set<string> = new Set();
+  private pendingUnloadKeys: string[] = [];
   private material: THREE.MeshLambertMaterial;
   private lastScanTX: number = 999999;
   private lastScanTZ: number = 999999;
   private scanTimer: number = 0;
+  private scanCooldownTimer: number = 0;
+  private pacingStats: LodPacingStats = {
+    dispatchesLastFrame: 0,
+    appliesLastFrame: 0,
+    unloadsLastFrame: 0,
+    queuedCount: 0,
+    readyCount: 0
+  };
 
   public uniforms = {
     uPlayerPos: { value: new THREE.Vector3() },
@@ -227,10 +254,39 @@ export class DistantLodManager {
     this.pendingWorkerKeys.delete(this.getKey(tx, tz));
   }
 
+  public getPacingStats(): LodPacingStats {
+    return {
+      dispatchesLastFrame: this.pacingStats.dispatchesLastFrame,
+      appliesLastFrame: this.pacingStats.appliesLastFrame,
+      unloadsLastFrame: this.pacingStats.unloadsLastFrame,
+      queuedCount: this.queuedTiles.length,
+      readyCount: this.readyTiles.length
+    };
+  }
+
+  public enqueueReadyTileBuffers(buf: LodTileBuffers) {
+    const key = this.getKey(buf.tx, buf.tz);
+    this.pendingWorkerKeys.delete(key);
+    this.queuedKeys.delete(key);
+    if (this.lodRadiusChunks <= 0) return;
+
+    if (this.readyKeys.has(key)) {
+      for (let i = 0; i < this.readyTiles.length; i++) {
+        if (this.readyTiles[i].tx === buf.tx && this.readyTiles[i].tz === buf.tz) {
+          this.readyTiles[i] = buf;
+          return;
+        }
+      }
+    }
+    this.readyKeys.add(key);
+    this.readyTiles.push(buf);
+  }
+
   public applyTileBuffers(buf: LodTileBuffers) {
     const key = this.getKey(buf.tx, buf.tz);
     this.pendingWorkerKeys.delete(key);
     this.queuedKeys.delete(key);
+    this.readyKeys.delete(key);
     if (this.lodRadiusChunks <= 0) return;
 
     const prev = this.tiles.get(key);
@@ -292,6 +348,11 @@ export class DistantLodManager {
   ) {
     if (dimension !== 'overworld' || this.lodRadiusChunks <= detailRadiusChunks + 1) {
       this.group.visible = false;
+      this.pacingStats.dispatchesLastFrame = 0;
+      this.pacingStats.appliesLastFrame = 0;
+      this.pacingStats.unloadsLastFrame = 0;
+      this.pacingStats.queuedCount = this.queuedTiles.length;
+      this.pacingStats.readyCount = this.readyTiles.length;
       return;
     }
 
@@ -305,14 +366,20 @@ export class DistantLodManager {
     const centerTX = Math.floor(playerX / LOD_TILE_BLOCKS);
     const centerTZ = Math.floor(playerZ / LOD_TILE_BLOCKS);
     const tileRadius = Math.ceil(this.lodRadiusChunks / LOD_TILE_CHUNKS);
-    this.scanTimer -= dt;
+    const outerTileRadiusSq = tileRadius * tileRadius + 2;
+    const unloadTileRadiusSq = (tileRadius + 2) * (tileRadius + 2);
 
-    if (centerTX !== this.lastScanTX || centerTZ !== this.lastScanTZ || this.scanTimer <= 0) {
+    this.scanTimer -= dt;
+    this.scanCooldownTimer -= dt;
+
+    const isFirstScan = this.lastScanTX === 999999 && this.lastScanTZ === 999999;
+    const movedTile = centerTX !== this.lastScanTX || centerTZ !== this.lastScanTZ;
+
+    if (isFirstScan || this.scanTimer <= 0 || (movedTile && this.scanCooldownTimer <= 0)) {
       this.lastScanTX = centerTX;
       this.lastScanTZ = centerTZ;
       this.scanTimer = 0.45;
-
-      const outerTileRadiusSq = tileRadius * tileRadius + 2;
+      this.scanCooldownTimer = LOD_SCAN_COOLDOWN_SEC;
 
       for (let dtx = -tileRadius; dtx <= tileRadius; dtx++) {
         for (let dtz = -tileRadius; dtz <= tileRadius; dtz++) {
@@ -320,7 +387,12 @@ export class DistantLodManager {
           const tx = centerTX + dtx;
           const tz = centerTZ + dtz;
           const key = this.getKey(tx, tz);
-          if (this.tiles.has(key) || this.queuedKeys.has(key) || this.pendingWorkerKeys.has(key)) {
+          if (
+            this.tiles.has(key) ||
+            this.queuedKeys.has(key) ||
+            this.pendingWorkerKeys.has(key) ||
+            this.readyKeys.has(key)
+          ) {
             continue;
           }
           this.queuedKeys.add(key);
@@ -328,50 +400,128 @@ export class DistantLodManager {
         }
       }
 
-      // Unload out-of-range distant tiles cleanly
-      const unloadTileRadiusSq = (tileRadius + 2) * (tileRadius + 2);
-      for (const [key, mesh] of this.tiles.entries()) {
+      // Prune stale queued tiles that moved out of range during rapid travel
+      if (this.queuedTiles.length > 0) {
+        let write = 0;
+        for (let i = 0; i < this.queuedTiles.length; i++) {
+          const item = this.queuedTiles[i];
+          const dtx = item.tx - centerTX;
+          const dtz = item.tz - centerTZ;
+          if (dtx * dtx + dtz * dtz <= unloadTileRadiusSq) {
+            this.queuedTiles[write++] = item;
+          } else {
+            this.queuedKeys.delete(this.getKey(item.tx, item.tz));
+          }
+        }
+        this.queuedTiles.length = write;
+      }
+
+      // Mark out-of-range tiles for time-sliced unloading
+      this.pendingUnloadKeys.length = 0;
+      for (const key of this.tiles.keys()) {
         const comma = key.indexOf(',');
         const tx = parseInt(key.slice(0, comma), 10);
         const tz = parseInt(key.slice(comma + 1), 10);
         const dtx = tx - centerTX;
         const dtz = tz - centerTZ;
         if (dtx * dtx + dtz * dtz > unloadTileRadiusSq) {
-          this.group.remove(mesh);
-          mesh.geometry.dispose();
-          this.tiles.delete(key);
+          this.pendingUnloadKeys.push(key);
         }
       }
 
-      this.queuedTiles.sort((a, b) => {
+      if (this.queuedTiles.length > 1) {
+        this.queuedTiles.sort((a, b) => {
+          const da = (a.tx - centerTX) ** 2 + (a.tz - centerTZ) ** 2;
+          const db = (b.tx - centerTX) ** 2 + (b.tz - centerTZ) ** 2;
+          return da - db;
+        });
+      }
+    }
+
+    // 1. Time-sliced out-of-range tile disposal
+    let unloads = 0;
+    const unloadLimit = Math.max(0, this.maxLodTileUnloadsPerFrame);
+    while (this.pendingUnloadKeys.length > 0 && unloads < unloadLimit) {
+      const key = this.pendingUnloadKeys.pop()!;
+      const mesh = this.tiles.get(key);
+      if (!mesh) continue;
+      const comma = key.indexOf(',');
+      const tx = parseInt(key.slice(0, comma), 10);
+      const tz = parseInt(key.slice(comma + 1), 10);
+      const dtx = tx - centerTX;
+      const dtz = tz - centerTZ;
+      if (dtx * dtx + dtz * dtz > unloadTileRadiusSq) {
+        this.group.remove(mesh);
+        mesh.geometry.dispose();
+        this.tiles.delete(key);
+        unloads++;
+      }
+    }
+
+    // 2. Paced buffered worker tile mounts
+    let applies = 0;
+    const applyLimit = Math.max(0, this.maxLodTileAppliesPerFrame);
+    if (this.readyTiles.length > 1) {
+      this.readyTiles.sort((a, b) => {
         const da = (a.tx - centerTX) ** 2 + (a.tz - centerTZ) ** 2;
         const db = (b.tx - centerTX) ** 2 + (b.tz - centerTZ) ** 2;
         return da - db;
       });
     }
+    while (this.readyTiles.length > 0 && applies < applyLimit) {
+      const buf = this.readyTiles.shift()!;
+      const key = this.getKey(buf.tx, buf.tz);
+      this.readyKeys.delete(key);
+      const dtx = buf.tx - centerTX;
+      const dtz = buf.tz - centerTZ;
+      if (dtx * dtx + dtz * dtz > unloadTileRadiusSq) {
+        continue;
+      }
+      this.applyTileBuffers(buf);
+      applies++;
+    }
 
-    // Build / dispatch queued LOD tiles time-sliced
-    let budget = dispatchWorker ? 6 : 3;
-    while (this.queuedTiles.length > 0 && budget > 0) {
-      const next = this.queuedTiles.shift()!;
-      const key = this.getKey(next.tx, next.tz);
-      this.queuedKeys.delete(key);
-      if (this.tiles.has(key) || this.pendingWorkerKeys.has(key)) continue;
-
-      if (dispatchWorker) {
+    // 3. Paced worker dispatch or sync LOD tile build & mount
+    let dispatches = 0;
+    if (dispatchWorker) {
+      let dispatchBudget = Math.max(0, this.maxLodWorkerDispatchesPerFrame);
+      while (this.queuedTiles.length > 0 && dispatchBudget > 0) {
+        const next = this.queuedTiles.shift()!;
+        const key = this.getKey(next.tx, next.tz);
+        this.queuedKeys.delete(key);
+        if (this.tiles.has(key) || this.pendingWorkerKeys.has(key) || this.readyKeys.has(key)) {
+          continue;
+        }
         if (!dispatchWorker(next.tx, next.tz)) {
           this.queuedTiles.unshift(next);
           this.queuedKeys.add(key);
           break;
         }
         this.pendingWorkerKeys.add(key);
-        budget--;
-      } else {
+        dispatches++;
+        dispatchBudget--;
+      }
+    } else {
+      let syncBudget = Math.max(0, applyLimit - applies);
+      while (this.queuedTiles.length > 0 && syncBudget > 0) {
+        const next = this.queuedTiles.shift()!;
+        const key = this.getKey(next.tx, next.tz);
+        this.queuedKeys.delete(key);
+        if (this.tiles.has(key) || this.pendingWorkerKeys.has(key) || this.readyKeys.has(key)) {
+          continue;
+        }
         const buf = buildLodTileBuffers(next.tx, next.tz, generator);
         this.applyTileBuffers(buf);
-        budget--;
+        applies++;
+        syncBudget--;
       }
     }
+
+    this.pacingStats.dispatchesLastFrame = dispatches;
+    this.pacingStats.appliesLastFrame = applies;
+    this.pacingStats.unloadsLastFrame = unloads;
+    this.pacingStats.queuedCount = this.queuedTiles.length;
+    this.pacingStats.readyCount = this.readyTiles.length;
   }
 
   public clear() {
@@ -383,8 +533,18 @@ export class DistantLodManager {
     this.queuedTiles = [];
     this.queuedKeys.clear();
     this.pendingWorkerKeys.clear();
+    this.readyTiles = [];
+    this.readyKeys.clear();
+    this.pendingUnloadKeys = [];
     this.lastScanTX = 999999;
     this.lastScanTZ = 999999;
+    this.scanTimer = 0;
+    this.scanCooldownTimer = 0;
+    this.pacingStats.dispatchesLastFrame = 0;
+    this.pacingStats.appliesLastFrame = 0;
+    this.pacingStats.unloadsLastFrame = 0;
+    this.pacingStats.queuedCount = 0;
+    this.pacingStats.readyCount = 0;
   }
 
   public dispose() {

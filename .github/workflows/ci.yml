@@ -82,6 +82,7 @@ jobs:
           '
 
       - name: Run headless Chromium smoke benchmark (if browser available)
+        timeout-minutes: 5
         run: |
           CHROME=$(command -v google-chrome || command -v chromium || command -v chromium-browser || true)
           if [ -n "$CHROME" ]; then

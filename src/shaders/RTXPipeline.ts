@@ -13,6 +13,13 @@ import {
   normalizeGraphicsVariant
 } from '../config/GraphicsSettings';
 
+export interface AdaptiveRtxQualityOptions {
+  ssrEnabled?: boolean;
+  ssaoScale?: number;
+  bloomRate?: number;
+  halfResScale?: number;
+}
+
 export interface OpaqueSnapshotInfo {
   colorTexture: THREE.Texture;
   depthTexture: THREE.DepthTexture | null;
@@ -607,6 +614,7 @@ const AtmosphereDepthShader = {
 
 class AtmosphereDepthPass extends ShaderPass {
   public primaryDepthTexture: THREE.DepthTexture | null = null;
+  public halfResScale: number = 1.0;
   private projMatrix: THREE.Matrix4 = new THREE.Matrix4();
   private invProjMatrix: THREE.Matrix4 = new THREE.Matrix4();
   private sunDirView: THREE.Vector3 = new THREE.Vector3(0.4, 0.8, -0.3);
@@ -697,8 +705,9 @@ class AtmosphereDepthPass extends ShaderPass {
     const res: THREE.Vector2 = this.uniforms.resolution.value;
     const effW = Math.max(1, Math.round(res.x));
     const effH = Math.max(1, Math.round(res.y));
-    const halfW = Math.max(1, Math.round(effW / 2));
-    const halfH = Math.max(1, Math.round(effH / 2));
+    const halfScale = Math.max(0.35, Math.min(1.0, this.halfResScale));
+    const halfW = Math.max(1, Math.round((effW / 2) * halfScale));
+    const halfH = Math.max(1, Math.round((effH / 2) * halfScale));
     this.uniforms.halfResolution.value.set(halfW, halfH);
 
     const ssaoStr = this.uniforms.ssaoStrength.value;
@@ -1129,6 +1138,10 @@ export class RTXPipeline {
   private gradingSharpen: number = 0.28;
   private effectiveSsao: number = 0.55;
   private godRaysMult: number = 1.0;
+  private adaptiveSsrEnabled: boolean = true;
+  private adaptiveSsaoScale: number = 1.0;
+  private adaptiveBloomRate: number = 1.0;
+  private adaptiveHalfResScale: number = 1.0;
 
   constructor(renderer: THREE.WebGLRenderer, scene: THREE.Scene, camera: THREE.PerspectiveCamera) {
     this.renderer = renderer;
@@ -1209,24 +1222,27 @@ export class RTXPipeline {
 
   private applyUniforms() {
     if (this.renderPass) {
-      this.renderPass.ssrActive = GRAPHICS_PRESET_CONFIGS[this.currentPreset].ssrEnabled;
+      this.renderPass.ssrActive =
+        GRAPHICS_PRESET_CONFIGS[this.currentPreset].ssrEnabled && this.adaptiveSsrEnabled;
       this.renderPass.onSnapshot = this.onOpaqueSnapshot;
     }
     if (this.bloomPass) {
-      this.bloomPass.strength = this.bloomStrength;
+      this.bloomPass.strength = this.bloomStrength * this.adaptiveBloomRate;
       this.bloomPass.radius = this.bloomRadius;
       this.bloomPass.threshold = this.bloomThreshold;
-      this.bloomPass.enabled = this.isEnabled && this.bloomEnabled;
+      this.bloomPass.enabled = this.isEnabled && this.bloomEnabled && this.adaptiveBloomRate > 0.01;
     }
     if (this.atmospherePass) {
-      this.atmospherePass.uniforms.ssaoStrength.value = this.effectiveSsao;
+      const effectiveSsao = this.effectiveSsao * this.adaptiveSsaoScale;
+      this.atmospherePass.halfResScale = this.adaptiveHalfResScale;
+      this.atmospherePass.uniforms.ssaoStrength.value = effectiveSsao;
       this.atmospherePass.uniforms.raysEnabled.value = this.godRaysEnabled ? 1.0 : 0.0;
       this.atmospherePass.uniforms.godRaysMult.value = this.godRaysMult;
       this.atmospherePass.uniforms.cameraNear.value = this.camera.near;
       this.atmospherePass.uniforms.cameraFar.value = this.camera.far;
       this.atmospherePass.setProjectionMatrix(this.camera.projectionMatrix);
       this.atmospherePass.setInvProjectionMatrix(this.camera.projectionMatrixInverse);
-      this.atmospherePass.enabled = this.isEnabled && (this.godRaysEnabled || this.effectiveSsao > 0.01);
+      this.atmospherePass.enabled = this.isEnabled && (this.godRaysEnabled || effectiveSsao > 0.01);
     }
     if (this.gradingPass) {
       this.gradingPass.uniforms.contrast.value = this.gradingContrast;
@@ -1406,7 +1422,7 @@ export class RTXPipeline {
 
     const sunRaysActive = this.isEnabled && this.godRaysEnabled && onScreen && sunElevation > -0.02 && !isHeadUnderwater;
     const moonRaysActive = this.isEnabled && this.godRaysEnabled && moonOnScreen && sunElevation < -0.02 && !isHeadUnderwater;
-    const effectiveSsao = isHeadUnderwater ? 0.0 : this.effectiveSsao;
+    const effectiveSsao = isHeadUnderwater ? 0.0 : this.effectiveSsao * this.adaptiveSsaoScale;
 
     this.atmospherePass.uniforms.cameraNear.value = this.camera.near;
     this.atmospherePass.uniforms.cameraFar.value = this.camera.far;
@@ -1465,7 +1481,9 @@ export class RTXPipeline {
       this.isEnabled = false;
       this.camera.layers?.enable?.(0);
       this.camera.layers?.enable?.(1);
-      if (this.renderPass) this.renderPass.ssrActive = cfg.ssrEnabled;
+      if (this.renderPass) {
+        this.renderPass.ssrActive = cfg.ssrEnabled && this.adaptiveSsrEnabled;
+      }
       if (this.bloomPass) this.bloomPass.enabled = false;
       if (this.atmospherePass) this.atmospherePass.enabled = false;
       const directToneMapping = THREE.ACESFilmicToneMapping;
@@ -1485,6 +1503,41 @@ export class RTXPipeline {
     this.applyUniforms();
   }
 
+  public setAdaptiveHalfResScale(scale: number): void {
+    const next = Number.isFinite(scale) ? Math.max(0.35, Math.min(1.0, scale)) : 1.0;
+    if (Math.abs(this.adaptiveHalfResScale - next) < 1e-4) return;
+    this.adaptiveHalfResScale = next;
+    if (this.atmospherePass) {
+      this.atmospherePass.halfResScale = next;
+    }
+  }
+
+  public setAdaptiveQuality(opts: AdaptiveRtxQualityOptions): void {
+    if (!opts) return;
+    if (opts.ssrEnabled !== undefined) {
+      this.adaptiveSsrEnabled = Boolean(opts.ssrEnabled);
+    }
+    if (opts.ssaoScale !== undefined && Number.isFinite(opts.ssaoScale)) {
+      this.adaptiveSsaoScale = Math.max(0, Math.min(1, opts.ssaoScale));
+    }
+    if (opts.bloomRate !== undefined && Number.isFinite(opts.bloomRate)) {
+      this.adaptiveBloomRate = Math.max(0, Math.min(1, opts.bloomRate));
+    }
+    if (opts.halfResScale !== undefined) {
+      this.setAdaptiveHalfResScale(opts.halfResScale);
+    }
+    this.applyUniforms();
+  }
+
+  public getAdaptiveQuality(): Required<AdaptiveRtxQualityOptions> {
+    return {
+      ssrEnabled: this.adaptiveSsrEnabled,
+      ssaoScale: this.adaptiveSsaoScale,
+      bloomRate: this.adaptiveBloomRate,
+      halfResScale: this.adaptiveHalfResScale
+    };
+  }
+
   public toggleGodRays(): boolean {
     this.godRaysEnabled = !this.godRaysEnabled;
     if (this.godRaysEnabled && !this.isEnabled) {
@@ -1496,8 +1549,9 @@ export class RTXPipeline {
       this.syncRendererToneMapping();
     }
     if (this.atmospherePass) {
+      const effectiveSsao = this.effectiveSsao * this.adaptiveSsaoScale;
       this.atmospherePass.uniforms.raysEnabled.value = this.godRaysEnabled && this.isEnabled ? 1.0 : 0.0;
-      this.atmospherePass.enabled = this.isEnabled && (this.godRaysEnabled || this.effectiveSsao > 0.01);
+      this.atmospherePass.enabled = this.isEnabled && (this.godRaysEnabled || effectiveSsao > 0.01);
     }
     return this.godRaysEnabled;
   }
@@ -1513,7 +1567,7 @@ export class RTXPipeline {
       this.syncRendererToneMapping();
     }
     if (this.bloomPass) {
-      this.bloomPass.enabled = this.bloomEnabled && this.isEnabled;
+      this.bloomPass.enabled = this.bloomEnabled && this.isEnabled && this.adaptiveBloomRate > 0.01;
     }
     return this.bloomEnabled;
   }
@@ -1523,7 +1577,8 @@ export class RTXPipeline {
       this.ensureInitialized();
       if (this.renderPass) {
         this.renderPass.surfaceWetness = this.surfaceWetness;
-        this.renderPass.ssrActive = GRAPHICS_PRESET_CONFIGS[this.currentPreset].ssrEnabled;
+        this.renderPass.ssrActive =
+          GRAPHICS_PRESET_CONFIGS[this.currentPreset].ssrEnabled && this.adaptiveSsrEnabled;
         this.renderPass.onSnapshot = this.onOpaqueSnapshot;
       }
       if (this.renderer.toneMapping !== THREE.NoToneMapping) {
