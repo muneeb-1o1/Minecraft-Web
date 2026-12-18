@@ -392,14 +392,25 @@ export class MainMenu {
       applyRoomCodeSanitization();
     });
     this.coopRoomCodeInput?.addEventListener('paste', (e) => {
-      const pasted = e.clipboardData?.getData('text');
-      if (!pasted) return;
+      const pasted = e.clipboardData?.getData('text')?.trim();
+      if (!pasted || !this.coopRoomCodeInput) return;
+      const queryStart = pasted.indexOf('?');
+      const inviteQuery = queryStart >= 0 ? pasted.slice(queryStart).split('#', 1)[0] : pasted;
+      const isInviteLink = /(?:^|[?&])(?:room|relay)=/i.test(inviteQuery);
+      const parsedInvite = isInviteLink ? parseLaunchParams(inviteQuery) : null;
+
       e.preventDefault();
-      if (pasted.includes('relay=')) {
-        const parsedPaste = parseLaunchParams(pasted.includes('?') ? pasted.slice(pasted.indexOf('?')) : pasted);
-        if (parsedPaste.relay && this.coopRelayInput && !this.coopRelayInput.value.trim()) {
-          this.coopRelayInput.value = parsedPaste.relay;
+      if (isInviteLink) {
+        if (!parsedInvite?.room) {
+          this.setMultiplayerStatus('This invite link does not contain a valid room code.', true);
+          return;
         }
+        this.coopRoomCodeInput.value = parsedInvite.room;
+        if (parsedInvite.relay && this.coopRelayInput && !this.coopRelayInput.value.trim()) {
+          this.coopRelayInput.value = parsedInvite.relay;
+        }
+        this.setMultiplayerStatus(`Invite ready for room ${parsedInvite.room}. Press Join Room.`, false);
+        return;
       }
       applyRoomCodeSanitization(pasted);
     });
