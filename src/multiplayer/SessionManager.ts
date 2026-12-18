@@ -7,6 +7,7 @@ import {
   createPeerId,
   DroppedItemSnapshot,
   GameMode,
+  ItemPickupGrant,
   MAX_ROOM_PLAYERS,
   NetPacket,
   normalizeRoomCode,
@@ -203,8 +204,12 @@ export class SessionManager {
   public onMobSnapshot?: (dim: WorkerDimension, mobs: SerializedMobSnapshotEntry[]) => void;
   public onMobHitRequest?: (peerId: string, mobId: number, damage: number, kx: number, ky: number, kz: number) => void;
   public onItemSpawn?: (pkt: Extract<NetPacket, { t: 'item_spawn' }>) => void;
-  public onItemPickup?: (peerId: string, itemUid: string) => void;
-  public validateRemoteItemPickup?: (peerId: string, itemUid: string, pose: RemotePlayerPose) => boolean;
+  public onItemPickup?: (pickedUpBy: string, itemUid: string, item?: ItemPickupGrant) => void;
+  public resolveRemoteItemPickup?: (
+    peerId: string,
+    itemUid: string,
+    pose: RemotePlayerPose
+  ) => ItemPickupGrant | null;
   public onPlayerDamage?: (dmg: number, attackerId: string, kx: number, ky: number, kz: number) => void;
   public onKicked?: (reason: string) => void;
   public onStatusChanged?: (status: TransportStatus, detail?: string) => void;
@@ -639,7 +644,9 @@ export class SessionManager {
       v: 1,
       t: 'item_pickup',
       peerId: this.peerId,
-      itemUid
+      itemUid,
+      status: this.isHost ? 'accepted' : 'request',
+      pickedUpBy: this.peerId
     });
   }
 
@@ -1280,12 +1287,25 @@ export class SessionManager {
       case 'item_pickup': {
         if (pkt.peerId === this.peerId) return;
         if (this.isHost) {
+          // Guests may request a pickup, but only the host can publish an accepted grant.
+          if (pkt.status === 'accepted') return;
           const pose = this.remotePoses.get(pkt.peerId);
-          if (!pose || !this.validateRemoteItemPickup?.(pkt.peerId, pkt.itemUid, pose)) return;
+          const grant = pose
+            ? this.resolveRemoteItemPickup?.(pkt.peerId, pkt.itemUid, pose) ?? null
+            : null;
+          if (!grant) return;
           this.onItemPickup?.(pkt.peerId, pkt.itemUid);
-          this.sendPacket({ ...pkt, peerId: this.peerId });
-        } else if (pkt.peerId === this.hostId) {
-          this.onItemPickup?.(pkt.peerId, pkt.itemUid);
+          this.sendPacket({
+            v: 1,
+            t: 'item_pickup',
+            peerId: this.peerId,
+            itemUid: pkt.itemUid,
+            status: 'accepted',
+            pickedUpBy: pkt.peerId,
+            item: grant
+          });
+        } else if (pkt.peerId === this.hostId && pkt.status === 'accepted') {
+          this.onItemPickup?.(pkt.pickedUpBy ?? '', pkt.itemUid, pkt.item);
         }
         return;
       }
