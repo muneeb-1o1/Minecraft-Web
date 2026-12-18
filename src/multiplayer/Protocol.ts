@@ -1,4 +1,4 @@
-import type { Block } from '../world/BlockTypes';
+import type { Block, ItemEnchantment } from '../world/BlockTypes';
 import { CHUNK_HEIGHT, CHUNK_VOLUME } from '../world/WorldConstants';
 import type { WorkerDimension, WorkerWorldType } from '../world/ChunkWorker';
 import type { WeatherType } from '../gameplay/WeatherSystem';
@@ -62,6 +62,18 @@ export interface BatchEditWire {
   block: Block;
 }
 
+export interface DroppedItemSnapshot {
+  itemUid: string;
+  id: number;
+  count: number;
+  pos: [number, number, number];
+  velocity: [number, number, number];
+  age: number;
+  durability?: number;
+  maxDurability?: number;
+  enchantments?: ItemEnchantment[];
+}
+
 export type NetPacket =
   | {
       v: 1;
@@ -119,6 +131,7 @@ export type NetPacket =
       brewingStands: Record<string, any>;
       levers: [string, boolean][];
       dragonDefeated?: boolean;
+      droppedItems?: DroppedItemSnapshot[];
       _to?: string;
     }
   | {
@@ -530,6 +543,50 @@ export function parseNetPacket(raw: unknown): NetPacket | null {
       }
       const [sx, sy, sz] = obj.spawn;
       if (!isFiniteNum(sx) || !isFiniteNum(sy) || !isFiniteNum(sz)) return null;
+      const droppedItems: DroppedItemSnapshot[] = [];
+      if (Array.isArray(obj.droppedItems)) {
+        for (const item of obj.droppedItems.slice(0, 512)) {
+          if (
+            !item ||
+            typeof item.itemUid !== 'string' ||
+            !isFiniteNum(item.id) ||
+            !isFiniteNum(item.count) ||
+            !Array.isArray(item.pos) ||
+            item.pos.length !== 3 ||
+            !item.pos.every(isFiniteNum)
+          ) {
+            continue;
+          }
+          const velocity =
+            Array.isArray(item.velocity) && item.velocity.length === 3 && item.velocity.every(isFiniteNum)
+              ? ([item.velocity[0], item.velocity[1], item.velocity[2]] as [number, number, number])
+              : ([0, 0, 0] as [number, number, number]);
+          const enchantments = Array.isArray(item.enchantments)
+            ? item.enchantments
+                .filter((enchantment: any) =>
+                  enchantment &&
+                  typeof enchantment.type === 'string' &&
+                  isFiniteNum(enchantment.level)
+                )
+                .slice(0, 8)
+                .map((enchantment: any) => ({
+                  type: enchantment.type,
+                  level: Math.max(1, Math.trunc(enchantment.level))
+                }))
+            : undefined;
+          droppedItems.push({
+            itemUid: item.itemUid.slice(0, 80),
+            id: Math.trunc(item.id),
+            count: Math.max(1, Math.min(4096, Math.trunc(item.count))),
+            pos: [item.pos[0], item.pos[1], item.pos[2]],
+            velocity,
+            age: isFiniteNum(item.age) ? Math.max(0, Math.min(300, item.age)) : 0,
+            ...(isFiniteNum(item.durability) ? { durability: item.durability } : {}),
+            ...(isFiniteNum(item.maxDurability) ? { maxDurability: item.maxDurability } : {}),
+            ...(enchantments && enchantments.length ? { enchantments } : {})
+          });
+        }
+      }
       const deltas: SerializedBlockDeltaChunk[] = [];
       if (Array.isArray(obj.dimensionDeltas)) {
         for (const d of obj.dimensionDeltas) {
@@ -564,6 +621,7 @@ export function parseNetPacket(raw: unknown): NetPacket | null {
         brewingStands: obj.brewingStands && typeof obj.brewingStands === 'object' ? obj.brewingStands : {},
         levers: Array.isArray(obj.levers) ? obj.levers : [],
         dragonDefeated: Boolean(obj.dragonDefeated),
+        droppedItems,
         _to: typeof obj._to === 'string' ? obj._to.slice(0, 48) : undefined
       };
     }
