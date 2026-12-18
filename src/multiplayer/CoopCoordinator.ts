@@ -621,8 +621,8 @@ export class CoopCoordinator {
       const dx = item.position.x - pose.x;
       const dy = item.position.y - (pose.y + 0.8);
       const dz = item.position.z - pose.z;
-      // Allow modest simulation drift around the 0.9-block pickup threshold.
-      if (dx * dx + dy * dy + dz * dz >= 1.5 * 1.5) return null;
+      // The local request triggers inside 0.9 blocks; allow item simulation drift on the host.
+      if (dx * dx + dy * dy + dz * dz >= 2.5 * 2.5) return null;
       return {
         id: item.id,
         count: item.count,
