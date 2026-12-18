@@ -1079,6 +1079,38 @@ export class SessionManager {
     return dx * dx + dy * dy + dz * dz <= maxReach * maxReach;
   }
 
+  private isRemoteContainerSyncAllowed(
+    peerId: string,
+    kind: ContainerSyncKind,
+    key: string,
+    data: any
+  ): boolean {
+    if (!this.isHost) return true;
+    const match = /^(overworld|nether|end):(-?\\d+),(-?\\d+),(-?\\d+)$/.exec(key);
+    const pose = this.remotePoses.get(peerId);
+    if (!match || !pose || Date.now() - pose.updatedAt > 5000) return false;
+    const dim = match[1] as WorkerDimension;
+    const x = Number(match[2]);
+    const y = Number(match[3]);
+    const z = Number(match[4]);
+    if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z) || pose.dim !== dim) return false;
+    const dx = x + 0.5 - pose.x;
+    const dy = y + 0.5 - (pose.y + 1.0);
+    const dz = z + 0.5 - pose.z;
+    if (dx * dx + dy * dy + dz * dz > 6.5 * 6.5) return false;
+
+    const expectedBlock =
+      kind === 'chest'
+        ? Block.CHEST
+        : kind === 'furnace'
+          ? Block.FURNACE
+          : kind === 'brewing'
+            ? Block.BREWING_STAND
+            : Block.LEVER;
+    const actualBlock = this.adapter?.world.getBlockInDimension(dim, x, y, z);
+    return actualBlock === expectedBlock || (data == null && actualBlock === Block.AIR);
+  }
+
   private recordEditViolation(peerId: string): boolean {
     const now = Date.now();
     let entry = this.editViolations.get(peerId);
@@ -1263,10 +1295,18 @@ export class SessionManager {
       }
       case 'container_sync': {
         if (pkt.peerId === this.peerId) return;
+        if (this.isHost) {
+          if (!this.isRemoteContainerSyncAllowed(pkt.peerId, pkt.kind, pkt.key, pkt.data)) return;
+        } else if (pkt.peerId !== this.hostId) {
+          return;
+        }
         if (pkt.kind === 'chest') adapter.applyChestSync?.(pkt.key, pkt.data);
         else if (pkt.kind === 'furnace') adapter.applyFurnaceSync?.(pkt.key, pkt.data);
         else if (pkt.kind === 'brewing') adapter.applyBrewingSync?.(pkt.key, pkt.data);
         else if (pkt.kind === 'lever') adapter.applyLeverSync?.(pkt.key, Boolean(pkt.data));
+        if (this.isHost) {
+          this.sendPacket({ ...pkt, peerId: this.peerId });
+        }
         return;
       }
       case 'mob_snapshot': {
