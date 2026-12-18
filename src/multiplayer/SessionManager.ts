@@ -1086,7 +1086,7 @@ export class SessionManager {
     data: any
   ): boolean {
     if (!this.isHost) return true;
-    const match = /^(overworld|nether|end):(-?\\d+),(-?\\d+),(-?\\d+)$/.exec(key);
+    const match = /^(overworld|nether|end):(-?\d+),(-?\d+),(-?\d+)$/.exec(key);
     const pose = this.remotePoses.get(peerId);
     if (!match || !pose || Date.now() - pose.updatedAt > 5000) return false;
     const dim = match[1] as WorkerDimension;
