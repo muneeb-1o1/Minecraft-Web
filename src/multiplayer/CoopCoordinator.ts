@@ -24,7 +24,7 @@ import { FurnaceGUI } from '../ui/FurnaceGUI';
 import { BrewingGUI } from '../ui/BrewingGUI';
 import { buildShareUrl } from '../config/ShareLink';
 import { GraphicsPreset, GraphicsVariant } from '../config/GraphicsSettings';
-import { DroppedItemSnapshot, normalizeRoomCode, generateRoomCode } from './Protocol';
+import { DroppedItemSnapshot, ItemPickupGrant, normalizeRoomCode, generateRoomCode } from './Protocol';
 import { RemotePlayerPose, SessionManager, WorldSyncAdapter } from './SessionManager';
 import { RemotePlayerManager } from './RemotePlayerManager';
 import { VoiceManager } from './VoiceManager';
@@ -548,18 +548,49 @@ export class CoopCoordinator {
         pkt.ench
       );
     };
-    session.onItemPickup = (_peerId, itemUid) => {
+    session.onItemPickup = (pickedUpBy, itemUid, grant) => {
       this.host.interaction.removeDroppedItemByUid(itemUid);
+      if (pickedUpBy !== session.peerId || !grant) return;
+      const added = this.host.inventory.addItem(
+        grant.id,
+        grant.count,
+        grant.durability,
+        grant.maxDurability,
+        grant.enchantments
+      );
+      if (!added) {
+        // Inventory space can change while the request is in flight; return the grant to the world.
+        this.host.interaction.spawnDroppedItem(
+          grant.id,
+          grant.count,
+          new THREE.Vector3(
+            this.host.player.position.x,
+            this.host.player.position.y + 0.5,
+            this.host.player.position.z
+          ),
+          grant.durability,
+          grant.maxDurability,
+          grant.enchantments
+        );
+        this.host.player.showToast('Inventory full');
+      }
     };
-    session.validateRemoteItemPickup = (_peerId, itemUid, pose: RemotePlayerPose) => {
-      if (Date.now() - pose.updatedAt > 5000 || pose.dim !== this.host.world.currentDimension) return false;
+    session.resolveRemoteItemPickup = (_peerId, itemUid, pose: RemotePlayerPose): ItemPickupGrant | null => {
+      if (Date.now() - pose.updatedAt > 5000 || pose.dim !== this.host.world.currentDimension) return null;
       const item = this.host.interaction.itemEntities.find((entry) => entry.uid === itemUid && entry.isAlive);
-      if (!item) return false;
+      if (!item) return null;
       const dx = item.position.x - pose.x;
       const dy = item.position.y - (pose.y + 0.8);
       const dz = item.position.z - pose.z;
       // Permit pickup only inside the same 2.5-block attraction radius used by item gameplay.
-      return dx * dx + dy * dy + dz * dz < 2.5 * 2.5;
+      if (dx * dx + dy * dy + dz * dz >= 2.5 * 2.5) return null;
+      return {
+        id: item.id,
+        count: item.count,
+        ...(item.durability !== undefined ? { durability: item.durability } : {}),
+        ...(item.maxDurability !== undefined ? { maxDurability: item.maxDurability } : {}),
+        ...(item.enchantments ? { enchantments: item.enchantments.map((enchantment) => ({ ...enchantment })) } : {})
+      };
     };
     session.onPlayerDamage = (dmg, _attackerId, kx, ky, kz) => {
       if (this.host.player.isDead) return;
