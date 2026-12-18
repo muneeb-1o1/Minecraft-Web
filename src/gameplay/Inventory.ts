@@ -139,6 +139,33 @@ export class Inventory {
     );
   }
 
+  public canAddItem(
+    id: number,
+    count: number,
+    durability?: number,
+    maxDurability?: number,
+    enchantments?: ItemEnchantment[]
+  ): boolean {
+    if (count <= 0) return true;
+    const itemDef = ITEM_DEFS[id];
+    const maxStack = itemDef?.maxStack || 64;
+    const isTool = maxStack === 1 || (itemDef && itemDef.maxDurability !== undefined);
+    const hasEnchantments = Boolean(enchantments && enchantments.length > 0);
+    const hasCustomDurability =
+      durability !== undefined &&
+      (itemDef?.maxDurability === undefined || durability !== itemDef.maxDurability);
+    let capacity = 0;
+    if (!isTool && !hasCustomDurability && !hasEnchantments) {
+      for (const slot of this.slots) {
+        if (slot && slot.id === id && slot.count < maxStack && this.isPlainStack(slot)) {
+          capacity += maxStack - slot.count;
+        }
+      }
+    }
+    capacity += this.slots.filter((slot) => slot === null).length * maxStack;
+    return capacity >= count;
+  }
+
   // Add item stack to inventory
   public addItem(
     id: number,
@@ -157,18 +184,7 @@ export class Inventory {
       durability !== undefined &&
       (itemDef?.maxDurability === undefined || durability !== itemDef.maxDurability);
 
-    // Preflight capacity so a false return never leaves a partial stack inserted.
-    let capacity = 0;
-    if (!isTool && !hasCustomDurability && !hasEnchantments) {
-      for (const slot of this.slots) {
-        if (slot && slot.id === id && slot.count < maxStack && this.isPlainStack(slot)) {
-          capacity += maxStack - slot.count;
-        }
-      }
-    }
-    const emptySlots = this.slots.filter((slot) => slot === null).length;
-    capacity += emptySlots * maxStack;
-    if (capacity < count) return false;
+    if (!this.canAddItem(id, count, durability, maxDurability, enchantments)) return false;
 
     // 1. Only merge plain unenchanted, undamaged non-tool stacks with matching plain stacks
     if (!isTool && !hasCustomDurability && !hasEnchantments) {
