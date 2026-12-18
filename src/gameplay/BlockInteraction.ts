@@ -124,6 +124,7 @@ export class BlockInteraction {
 
   // Dropped items, XP orbs, flying arrows, boats, and minecarts
   public itemEntities: ItemEntity[] = [];
+  private pendingItemPickupRequests: Map<string, number> = new Map();
   public experienceOrbs: ExperienceOrb[] = [];
   public arrows: ArrowEntity[] = [];
   public boats: BoatEntity[] = [];
@@ -407,6 +408,7 @@ export class BlockInteraction {
   }
 
   public removeDroppedItemByUid(uid: string): boolean {
+    this.pendingItemPickupRequests.delete(uid);
     for (let i = this.itemEntities.length - 1; i >= 0; i--) {
       if (this.itemEntities[i].uid === uid) {
         this.itemEntities[i].dispose();
@@ -1410,6 +1412,16 @@ export class BlockInteraction {
       const entity = this.itemEntities[i];
       let pickedUp = false;
       entity.update(dt, this.world, this.player, this.sounds, (id, count, dur, maxDur, ench) => {
+        if (this.isMultiplayerGuest) {
+          if (!this.inventory.canAddItem(id, count, dur, maxDur, ench)) return false;
+          const now = Date.now();
+          const lastRequestAt = this.pendingItemPickupRequests.get(entity.uid) ?? 0;
+          if (now - lastRequestAt >= 1000) {
+            this.pendingItemPickupRequests.set(entity.uid, now);
+            this.onNetworkItemPickup?.(entity.uid);
+          }
+          return false;
+        }
         const added = this.addItemStackToInventory(id, count, dur, maxDur, ench);
         if (added) pickedUp = true;
         return added;
@@ -1418,6 +1430,7 @@ export class BlockInteraction {
         this.onNetworkItemPickup?.(entity.uid);
       }
       if (!entity.isAlive) {
+        this.pendingItemPickupRequests.delete(entity.uid);
         this.itemEntities.splice(i, 1);
       }
     }
