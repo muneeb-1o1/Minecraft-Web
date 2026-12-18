@@ -74,6 +74,14 @@ export interface DroppedItemSnapshot {
   enchantments?: ItemEnchantment[];
 }
 
+export interface ItemPickupGrant {
+  id: number;
+  count: number;
+  durability?: number;
+  maxDurability?: number;
+  enchantments?: ItemEnchantment[];
+}
+
 export type NetPacket =
   | {
       v: 1;
@@ -271,6 +279,9 @@ export type NetPacket =
       t: 'item_pickup';
       peerId: string;
       itemUid: string;
+      status?: 'request' | 'accepted';
+      pickedUpBy?: string;
+      item?: ItemPickupGrant;
     }
   | {
       v: 1;
@@ -879,14 +890,45 @@ export function parseNetPacket(raw: unknown): NetPacket | null {
         maxDur: isFiniteNum(obj.maxDur) ? Math.trunc(obj.maxDur) : undefined,
         ench: Array.isArray(obj.ench) ? obj.ench : undefined
       };
-    case 'item_pickup':
+    case 'item_pickup': {
       if (typeof obj.peerId !== 'string' || typeof obj.itemUid !== 'string') return null;
+      const item =
+        obj.item &&
+        isFiniteNum(obj.item.id) &&
+        isFiniteNum(obj.item.count) &&
+        obj.item.count > 0
+          ? {
+              id: Math.trunc(obj.item.id),
+              count: Math.max(1, Math.min(4096, Math.trunc(obj.item.count))),
+              ...(isFiniteNum(obj.item.durability) ? { durability: obj.item.durability } : {}),
+              ...(isFiniteNum(obj.item.maxDurability) ? { maxDurability: obj.item.maxDurability } : {}),
+              ...(Array.isArray(obj.item.enchantments)
+                ? {
+                    enchantments: obj.item.enchantments
+                      .filter((enchantment: any) =>
+                        enchantment &&
+                        typeof enchantment.type === 'string' &&
+                        isFiniteNum(enchantment.level)
+                      )
+                      .slice(0, 8)
+                      .map((enchantment: any) => ({
+                        type: enchantment.type,
+                        level: Math.max(1, Math.trunc(enchantment.level))
+                      }))
+                  }
+                : {})
+            }
+          : undefined;
       return {
         v: 1,
         t: 'item_pickup',
         peerId: obj.peerId.slice(0, 48),
-        itemUid: obj.itemUid.slice(0, 48)
+        itemUid: obj.itemUid.slice(0, 80),
+        status: obj.status === 'accepted' ? 'accepted' : 'request',
+        pickedUpBy: typeof obj.pickedUpBy === 'string' ? obj.pickedUpBy.slice(0, 48) : undefined,
+        item
       };
+    }
     case 'player_damage': {
       if (
         typeof obj.targetPeerId !== 'string' ||
