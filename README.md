@@ -85,9 +85,10 @@ Three dimensions, Horizon PBR shaders, 26-chunk distant terrain, held dynamic to
 | Engine, World & Graphics | Survival, Building & Persistence |
 | --- | --- |
 | **3 Full Dimensions**: Overworld (`Default`, `Flat`, `Amplified`), Nether, and The End | **Survival & Creative**: Live game mode switching from the Pause menu |
+| **Co-op Rooms**: Host or join a shared world with a six-character room code and invite link | **Local Worlds**: Keep browser saves or export a `.mcweb` archive |
 | **Cross-Chunk Structures**: Monster Dungeons with active spawners, Desert Temples & Nether Fortresses | **Full Progression**: 2×2 & 3×3 crafting, smelting, enchanting, potion brewing & villager trading |
 | **Horizon Rendering Pipeline**: Web Worker vertical sub-chunks, Distant LOD terrain ring, procedural PBR atlas (`albedo` / `normal` / `roughness` / `metalness`) | **Shaped & Interactive Blocks**: Half-slabs, stairs, oak doors, chests, redstone, beds, boats & minecarts |
-| **Dynamic Atmosphere**: 24-hour celestial orbit, dynamic weather, water/lava fluid simulation, shadows & held torchlight | **World Continuity**: IndexedDB v2 saves, 30s autosave, `.mcweb` gzip export/import & instant URL share links |
+| **Dynamic Atmosphere**: 24-hour celestial orbit, dynamic weather, water/lava fluid simulation, shadows & held torchlight | **World Continuity**: IndexedDB v3 saves, 30s autosave, `.mcweb` gzip export/import & instant URL share links |
 | **Procedural Audio Engine**: 100% Web Audio API sound effects & ambient music synthesis | **Play Anywhere**: Desktop mouse/keyboard + responsive portrait & landscape touch controls |
 
 ---
@@ -239,4 +240,4 @@ src/
 
 ---
 
-<sub>This is an independent, single-player browser sandbox project and is not affiliated with, endorsed by, or associated with Mojang AB or Microsoft.</sub>
+<sub>This is an independent browser voxel sandbox project and is not affiliated with, endorsed by, or associated with Mojang AB or Microsoft.</sub>
