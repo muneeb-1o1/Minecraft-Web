@@ -530,11 +530,26 @@ export class CoopCoordinator {
     session.onMobSnapshot = (dim, mobs) => {
       this.host.mobManager.applyMobSnapshot(dim, mobs);
     };
+    session.validateRemoteMobHit = (_peerId, mobId, damage, pose: RemotePlayerPose) => {
+      if (
+        pose.dim !== this.host.world.currentDimension ||
+        damage <= 0 ||
+        damage > 30
+      ) {
+        return false;
+      }
+      const mob = this.host.mobManager.findMobById(mobId);
+      if (!mob?.isAlive) return false;
+      const dx = mob.position.x - pose.x;
+      const dy = mob.position.y - (pose.y + 0.8);
+      const dz = mob.position.z - pose.z;
+      return dx * dx + dy * dy + dz * dz <= 4.8 * 4.8;
+    };
     session.onMobHitRequest = (_peerId, mobId, damage, kx, ky, kz) => {
       const mob = this.host.mobManager.findMobById(mobId);
-      if (mob) {
-        mob.takeDamage(damage, new THREE.Vector3(kx, ky, kz));
-      }
+      if (!mob?.isAlive) return;
+      const knockback = new THREE.Vector3(kx, ky, kz).clampLength(0, 1.5);
+      mob.takeDamage(Math.min(30, Math.max(0, damage)), knockback);
     };
     session.onItemSpawn = (pkt) => {
       this.host.interaction.spawnRemoteDroppedItem(
