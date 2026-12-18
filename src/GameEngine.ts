@@ -150,6 +150,7 @@ export class Game {
   private isBootReady: boolean = false;
   public isVistaRevealed: boolean = false;
   private isSavingWorld: boolean = false;
+  private saveQueue: Promise<void> = Promise.resolve();
   private lastSaveErrorToastMs: number = 0;
   private storageCheckedOnce: boolean = false;
   private readonly fpsGuardian: AdaptiveFpsGuardian = new AdaptiveFpsGuardian();
@@ -1769,8 +1770,9 @@ export class Game {
 
     // Pause menu Save, Share Link, Co-op Host & Quit callbacks
     this.pauseMenu.onSaveWorld = async () => {
-      await this.saveCurrentWorld();
-      this.player?.showToast('World saved!');
+      if (await this.saveCurrentWorld()) {
+        this.player?.showToast('World saved!');
+      }
     };
     this.pauseMenu.onBuildShareUrl = () => {
       return this.coop.buildInviteUrl(true);
@@ -1908,16 +1910,32 @@ export class Game {
     });
   }
 
-  public async saveCurrentWorld(): Promise<void> {
+  public saveCurrentWorld(): Promise<boolean> {
     if (
       !this.isInGame ||
       !this.currentWorldMeta ||
-      this.isSavingWorld ||
       this.currentWorldMeta.id === '__bench__' ||
       this.currentWorldMeta.id === '__coop_guest__' ||
       (this.multiplayer?.isActive && !this.multiplayer.isHost)
     ) {
-      return;
+      return Promise.resolve(false);
+    }
+
+    // Serialize saves so an explicit Save & Quit waits behind any autosave in progress.
+    const request = this.saveQueue.then(() => this.performSaveCurrentWorld());
+    this.saveQueue = request.then(() => undefined, () => undefined);
+    return request;
+  }
+
+  private async performSaveCurrentWorld(): Promise<boolean> {
+    if (
+      !this.isInGame ||
+      !this.currentWorldMeta ||
+      this.currentWorldMeta.id === '__bench__' ||
+      this.currentWorldMeta.id === '__coop_guest__' ||
+      (this.multiplayer?.isActive && !this.multiplayer.isHost)
+    ) {
+      return false;
     }
     this.isSavingWorld = true;
     try {
@@ -2030,6 +2048,7 @@ export class Game {
 
       await WorldStorage.saveWorld(this.currentWorldMeta.id, state);
       this.menuPreloader?.invalidate(this.currentWorldMeta.id);
+      return true;
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       recordDiagnosticEvent('saveCurrentWorld', msg, err instanceof Error ? err.stack : undefined);
@@ -2038,6 +2057,7 @@ export class Game {
         this.lastSaveErrorToastMs = nowMs;
         this.player?.showToast('Save failed! Storage may be full — export .mcweb');
       }
+      return false;
     } finally {
       this.isSavingWorld = false;
     }

@@ -1943,6 +1943,22 @@ export class World {
     return chunk.getBlock(fx & 15, by, fz & 15);
   }
 
+  public getBlockInDimension(dim: WorkerDimension, wx: number, wy: number, wz: number): Block {
+    if (dim === this.currentDimension) return this.getBlock(wx, wy, wz);
+    const by = Math.floor(wy);
+    if (by < 0 || by >= TerrainGenerator.CHUNK_HEIGHT) return Block.AIR;
+    const bx = Math.floor(wx);
+    const bz = Math.floor(wz);
+    const cx = bx >> 4;
+    const cz = bz >> 4;
+    const key = this.getChunkKey(cx, cz);
+    const chunk = this.getChunkMapForDimension(dim).get(key);
+    if (chunk) return chunk.getBlock(bx & 15, by, bz & 15);
+    const deltas = this.blockDeltas[dim].get(key);
+    const index = (by * TerrainGenerator.CHUNK_DEPTH + (bz & 15)) * TerrainGenerator.CHUNK_WIDTH + (bx & 15);
+    return deltas?.get(index) ?? Block.AIR;
+  }
+
   public getLight(wx: number, wy: number, wz: number): { sky: number; block: number } {
     const by = Math.floor(wy);
     if (by >= TerrainGenerator.CHUNK_HEIGHT) return { sky: this.hasSkyLight() ? 15 : 0, block: 0 };

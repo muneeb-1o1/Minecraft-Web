@@ -5,7 +5,9 @@ import { BatchBlockEdit, World } from '../world/World';
 import {
   ContainerSyncKind,
   createPeerId,
+  DroppedItemSnapshot,
   GameMode,
+  ItemPickupGrant,
   MAX_ROOM_PLAYERS,
   NetPacket,
   normalizeRoomCode,
@@ -100,6 +102,8 @@ export interface WorldSyncAdapter {
   applyLeverSync?: (key: string, active: boolean) => void;
   getDragonDefeated?: () => boolean;
   setDragonDefeated?: (defeated: boolean) => void;
+  exportDroppedItems?: () => DroppedItemSnapshot[];
+  importDroppedItems?: (items: DroppedItemSnapshot[]) => void;
 }
 
 export interface HostRoomOptions {
@@ -199,8 +203,24 @@ export class SessionManager {
   public onRemoteTntPrime?: (dim: WorkerDimension, x: number, y: number, z: number) => void;
   public onMobSnapshot?: (dim: WorkerDimension, mobs: SerializedMobSnapshotEntry[]) => void;
   public onMobHitRequest?: (peerId: string, mobId: number, damage: number, kx: number, ky: number, kz: number) => void;
+  public validateRemoteMobHit?: (
+    peerId: string,
+    mobId: number,
+    damage: number,
+    pose: RemotePlayerPose
+  ) => boolean;
   public onItemSpawn?: (pkt: Extract<NetPacket, { t: 'item_spawn' }>) => void;
-  public onItemPickup?: (peerId: string, itemUid: string) => void;
+  public onItemSpawnRejected?: (itemUid: string) => void;
+  public validateRemoteItemSpawn?: (
+    pkt: Extract<NetPacket, { t: 'item_spawn' }>,
+    pose: RemotePlayerPose
+  ) => boolean;
+  public onItemPickup?: (pickedUpBy: string, itemUid: string, item?: ItemPickupGrant) => void;
+  public resolveRemoteItemPickup?: (
+    peerId: string,
+    itemUid: string,
+    pose: RemotePlayerPose
+  ) => ItemPickupGrant | null;
   public onPlayerDamage?: (dmg: number, attackerId: string, kx: number, ky: number, kz: number) => void;
   public onKicked?: (reason: string) => void;
   public onStatusChanged?: (status: TransportStatus, detail?: string) => void;
@@ -625,6 +645,7 @@ export class SessionManager {
       v: 1,
       t: 'item_spawn',
       peerId: this.peerId,
+      status: this.isHost ? 'accepted' : 'request',
       ...pkt
     });
   }
@@ -635,7 +656,9 @@ export class SessionManager {
       v: 1,
       t: 'item_pickup',
       peerId: this.peerId,
-      itemUid
+      itemUid,
+      status: this.isHost ? 'accepted' : 'request',
+      pickedUpBy: this.peerId
     });
   }
 
@@ -985,6 +1008,7 @@ export class SessionManager {
       brewingStands: this.adapter.exportBrewing(),
       levers: this.adapter.exportLevers(),
       dragonDefeated: this.adapter.getDragonDefeated?.() ?? false,
+      droppedItems: this.adapter.exportDroppedItems?.() ?? [],
       _to: pkt.peerId
     });
 
@@ -1065,6 +1089,38 @@ export class SessionManager {
     const dy = y + 0.5 - (pose.y + 1.0);
     const dz = z + 0.5 - pose.z;
     return dx * dx + dy * dy + dz * dz <= maxReach * maxReach;
+  }
+
+  private isRemoteContainerSyncAllowed(
+    peerId: string,
+    kind: ContainerSyncKind,
+    key: string,
+    data: any
+  ): boolean {
+    if (!this.isHost) return true;
+    const match = /^(overworld|nether|end):(-?\d+),(-?\d+),(-?\d+)$/.exec(key);
+    const pose = this.remotePoses.get(peerId);
+    if (!match || !pose || Date.now() - pose.updatedAt > 5000) return false;
+    const dim = match[1] as WorkerDimension;
+    const x = Number(match[2]);
+    const y = Number(match[3]);
+    const z = Number(match[4]);
+    if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z) || pose.dim !== dim) return false;
+    const dx = x + 0.5 - pose.x;
+    const dy = y + 0.5 - (pose.y + 1.0);
+    const dz = z + 0.5 - pose.z;
+    if (dx * dx + dy * dy + dz * dz > 6.5 * 6.5) return false;
+
+    const expectedBlock =
+      kind === 'chest'
+        ? Block.CHEST
+        : kind === 'furnace'
+          ? Block.FURNACE
+          : kind === 'brewing'
+            ? Block.BREWING_STAND
+            : Block.LEVER;
+    const actualBlock = this.adapter?.world.getBlockInDimension(dim, x, y, z);
+    return actualBlock === expectedBlock || (data == null && actualBlock === Block.AIR);
   }
 
   private recordEditViolation(peerId: string): boolean {
@@ -1154,6 +1210,7 @@ export class SessionManager {
         if (pkt.dragonDefeated !== undefined) {
           adapter.setDragonDefeated?.(pkt.dragonDefeated);
         }
+        adapter.importDroppedItems?.(pkt.droppedItems ?? []);
         this.onWorldSnapshotApplied?.(pkt);
         return;
       }
@@ -1200,27 +1257,40 @@ export class SessionManager {
       }
       case 'block_set': {
         if (pkt.peerId === this.peerId) return;
-        if (this.isHost && !this.isRemoteEditAllowed(pkt.peerId, pkt.dim, pkt.x, pkt.y, pkt.z)) {
-          this.recordEditViolation(pkt.peerId);
+        if (this.isHost) {
+          if (!this.isRemoteEditAllowed(pkt.peerId, pkt.dim, pkt.x, pkt.y, pkt.z)) {
+            this.recordEditViolation(pkt.peerId);
+            return;
+          }
+        } else if (pkt.peerId !== this.hostId) {
+          // Guests only apply edits the host accepted and rebroadcast.
           return;
         }
         const prev = adapter.world.getBlock(pkt.x, pkt.y, pkt.z);
         adapter.world.setBlockInDimension(pkt.dim, pkt.x, pkt.y, pkt.z, pkt.block, { isRemote: true });
         this.onRemoteBlockFx?.(pkt.dim, pkt.x, pkt.y, pkt.z, pkt.block, pkt.fx, pkt.prevBlock ?? prev);
+        if (this.isHost) {
+          this.sendPacket({ ...pkt, peerId: this.peerId });
+        }
         return;
       }
       case 'block_batch': {
         if (pkt.peerId === this.peerId) return;
         let edits = pkt.edits;
         if (this.isHost) {
-          const valid = pkt.edits.filter((e) => this.isRemoteEditAllowed(pkt.peerId, pkt.dim, e.x, e.y, e.z));
-          if (valid.length < pkt.edits.length) {
+          edits = pkt.edits.filter((e) => this.isRemoteEditAllowed(pkt.peerId, pkt.dim, e.x, e.y, e.z));
+          if (edits.length < pkt.edits.length) {
             this.recordEditViolation(pkt.peerId);
           }
-          if (valid.length === 0) return;
-          edits = valid;
+          if (edits.length === 0) return;
+        } else if (pkt.peerId !== this.hostId) {
+          // Guests only apply batches the host accepted and rebroadcast.
+          return;
         }
         adapter.world.setBlocksBatchInDimension(pkt.dim, edits, { isRemote: true });
+        if (this.isHost) {
+          this.sendPacket({ ...pkt, peerId: this.peerId, edits });
+        }
         return;
       }
       case 'time_weather': {
@@ -1237,10 +1307,18 @@ export class SessionManager {
       }
       case 'container_sync': {
         if (pkt.peerId === this.peerId) return;
+        if (this.isHost) {
+          if (!this.isRemoteContainerSyncAllowed(pkt.peerId, pkt.kind, pkt.key, pkt.data)) return;
+        } else if (pkt.peerId !== this.hostId) {
+          return;
+        }
         if (pkt.kind === 'chest') adapter.applyChestSync?.(pkt.key, pkt.data);
         else if (pkt.kind === 'furnace') adapter.applyFurnaceSync?.(pkt.key, pkt.data);
         else if (pkt.kind === 'brewing') adapter.applyBrewingSync?.(pkt.key, pkt.data);
         else if (pkt.kind === 'lever') adapter.applyLeverSync?.(pkt.key, Boolean(pkt.data));
+        if (this.isHost) {
+          this.sendPacket({ ...pkt, peerId: this.peerId });
+        }
         return;
       }
       case 'mob_snapshot': {
@@ -1250,17 +1328,69 @@ export class SessionManager {
       }
       case 'mob_hit': {
         if (!this.isHost) return;
+        const pose = this.remotePoses.get(pkt.peerId);
+        if (
+          !pose ||
+          Date.now() - pose.updatedAt > 5000 ||
+          !this.validateRemoteMobHit?.(pkt.peerId, pkt.mobId, pkt.damage, pose)
+        ) {
+          return;
+        }
         this.onMobHitRequest?.(pkt.peerId, pkt.mobId, pkt.damage, pkt.kx, pkt.ky, pkt.kz);
         return;
       }
       case 'item_spawn': {
         if (pkt.peerId === this.peerId) return;
-        this.onItemSpawn?.(pkt);
+        if (this.isHost) {
+          if (pkt.status !== 'request') return;
+          const pose = this.remotePoses.get(pkt.peerId);
+          if (
+            !pose ||
+            Date.now() - pose.updatedAt > 5000 ||
+            !this.validateRemoteItemSpawn?.(pkt, pose)
+          ) {
+            this.sendPacket({
+              ...pkt,
+              peerId: this.peerId,
+              status: 'rejected',
+              _to: pkt.peerId
+            });
+            return;
+          }
+          const approved = { ...pkt, peerId: this.peerId, status: 'accepted' as const };
+          this.onItemSpawn?.(approved);
+          this.sendPacket(approved);
+        } else if (pkt.peerId === this.hostId) {
+          if (pkt.status === 'accepted') this.onItemSpawn?.(pkt);
+          else if (pkt.status === 'rejected' && pkt._to === this.peerId) {
+            this.onItemSpawnRejected?.(pkt.itemUid);
+          }
+        }
         return;
       }
       case 'item_pickup': {
         if (pkt.peerId === this.peerId) return;
-        this.onItemPickup?.(pkt.peerId, pkt.itemUid);
+        if (this.isHost) {
+          // Guests may request a pickup, but only the host can publish an accepted grant.
+          if (pkt.status === 'accepted') return;
+          const pose = this.remotePoses.get(pkt.peerId);
+          const grant = pose
+            ? this.resolveRemoteItemPickup?.(pkt.peerId, pkt.itemUid, pose) ?? null
+            : null;
+          if (!grant) return;
+          this.onItemPickup?.(pkt.peerId, pkt.itemUid);
+          this.sendPacket({
+            v: 1,
+            t: 'item_pickup',
+            peerId: this.peerId,
+            itemUid: pkt.itemUid,
+            status: 'accepted',
+            pickedUpBy: pkt.peerId,
+            item: grant
+          });
+        } else if (pkt.peerId === this.hostId && pkt.status === 'accepted') {
+          this.onItemPickup?.(pkt.pickedUpBy ?? '', pkt.itemUid, pkt.item);
+        }
         return;
       }
       case 'player_damage': {

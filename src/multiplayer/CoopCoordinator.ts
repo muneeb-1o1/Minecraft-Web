@@ -4,7 +4,7 @@ import { SoundManager } from '../audio/SoundManager';
 import { World } from '../world/World';
 import { TerrainGenerator } from '../world/TerrainGenerator';
 import { WorkerDimension } from '../world/ChunkWorker';
-import { Block, BLOCK_DEFS } from '../world/BlockTypes';
+import { Block, BLOCK_DEFS, ITEM_DEFS } from '../world/BlockTypes';
 import { Player } from '../player/Player';
 import { Inventory } from '../gameplay/Inventory';
 import { BlockInteraction } from '../gameplay/BlockInteraction';
@@ -24,8 +24,8 @@ import { FurnaceGUI } from '../ui/FurnaceGUI';
 import { BrewingGUI } from '../ui/BrewingGUI';
 import { buildShareUrl } from '../config/ShareLink';
 import { GraphicsPreset, GraphicsVariant } from '../config/GraphicsSettings';
-import { normalizeRoomCode, generateRoomCode } from './Protocol';
-import { SessionManager, WorldSyncAdapter } from './SessionManager';
+import { DroppedItemSnapshot, ItemPickupGrant, normalizeRoomCode, generateRoomCode } from './Protocol';
+import { RemotePlayerPose, SessionManager, WorldSyncAdapter } from './SessionManager';
 import { RemotePlayerManager } from './RemotePlayerManager';
 import { VoiceManager } from './VoiceManager';
 
@@ -184,7 +184,8 @@ export class CoopCoordinator {
         vz: item.velocity.z,
         dur: item.durability,
         maxDur: item.maxDurability,
-        ench: item.enchantments
+        ench: item.enchantments,
+        dim: this.host.world.currentDimension
       });
     };
     this.host.interaction.onNetworkItemPickup = (itemUid) => {
@@ -238,6 +239,39 @@ export class CoopCoordinator {
       exportLevers: () => this.host.redstoneManager.serializeLevers(),
       importLevers: (levers) => this.host.redstoneManager.loadLevers(levers),
       applyLeverSync: (key, active) => this.host.redstoneManager.applyRemoteLever(key, active),
+      exportDroppedItems: (): DroppedItemSnapshot[] =>
+        this.host.interaction.itemEntities
+          .filter((item) => item.isAlive && item.count > 0)
+          .slice(0, 512)
+          .map((item) => ({
+            itemUid: item.uid,
+            id: item.id,
+            count: item.count,
+            pos: [item.position.x, item.position.y, item.position.z] as [number, number, number],
+            velocity: [item.velocity.x, item.velocity.y, item.velocity.z] as [number, number, number],
+            age: item.age,
+            ...(item.durability !== undefined ? { durability: item.durability } : {}),
+            ...(item.maxDurability !== undefined ? { maxDurability: item.maxDurability } : {}),
+            ...(item.enchantments ? { enchantments: [...item.enchantments] } : {})
+          })),
+      importDroppedItems: (items) => {
+        for (const existing of [...this.host.interaction.itemEntities]) {
+          this.host.interaction.removeDroppedItemByUid(existing.uid);
+        }
+        for (const item of items) {
+          const spawned = this.host.interaction.spawnRemoteDroppedItem(
+            item.itemUid,
+            item.id,
+            item.count,
+            new THREE.Vector3(item.pos[0], item.pos[1], item.pos[2]),
+            { x: item.velocity[0], y: item.velocity[1], z: item.velocity[2] },
+            item.durability,
+            item.maxDurability,
+            item.enchantments
+          );
+          if (spawned) spawned.age = item.age;
+        }
+      },
       getDragonDefeated: () => this.host.mobManager.dragonDefeated,
       setDragonDefeated: (defeated) => {
         this.host.mobManager.dragonDefeated = defeated;
@@ -497,13 +531,29 @@ export class CoopCoordinator {
     session.onMobSnapshot = (dim, mobs) => {
       this.host.mobManager.applyMobSnapshot(dim, mobs);
     };
+    session.validateRemoteMobHit = (_peerId, mobId, damage, pose: RemotePlayerPose) => {
+      if (
+        pose.dim !== this.host.world.currentDimension ||
+        damage <= 0 ||
+        damage > 30
+      ) {
+        return false;
+      }
+      const mob = this.host.mobManager.findMobById(mobId);
+      if (!mob?.isAlive) return false;
+      const dx = mob.position.x - pose.x;
+      const dy = mob.position.y - (pose.y + 0.8);
+      const dz = mob.position.z - pose.z;
+      return dx * dx + dy * dy + dz * dz <= 4.8 * 4.8;
+    };
     session.onMobHitRequest = (_peerId, mobId, damage, kx, ky, kz) => {
       const mob = this.host.mobManager.findMobById(mobId);
-      if (mob) {
-        mob.takeDamage(damage, new THREE.Vector3(kx, ky, kz));
-      }
+      if (!mob?.isAlive) return;
+      const knockback = new THREE.Vector3(kx, ky, kz).clampLength(0, 1.5);
+      mob.takeDamage(Math.min(30, Math.max(0, damage)), knockback);
     };
     session.onItemSpawn = (pkt) => {
+      if (pkt.dim !== this.host.world.currentDimension) return;
       this.host.interaction.spawnRemoteDroppedItem(
         pkt.itemUid,
         pkt.id,
@@ -515,8 +565,71 @@ export class CoopCoordinator {
         pkt.ench
       );
     };
-    session.onItemPickup = (_peerId, itemUid) => {
+    session.onItemSpawnRejected = (itemUid) => {
       this.host.interaction.removeDroppedItemByUid(itemUid);
+    };
+    session.validateRemoteItemSpawn = (pkt, pose: RemotePlayerPose) => {
+      if (
+        Date.now() - pose.updatedAt > 5000 ||
+        pose.dim !== this.host.world.currentDimension ||
+        pkt.dim !== pose.dim ||
+        !Number.isInteger(pkt.id) ||
+        pkt.id <= 0 ||
+        pkt.count <= 0 ||
+        pkt.count > (ITEM_DEFS[pkt.id]?.maxStack ?? 64) ||
+        (!BLOCK_DEFS[pkt.id] && !ITEM_DEFS[pkt.id])
+      ) {
+        return false;
+      }
+      const dx = pkt.x - pose.x;
+      const dy = pkt.y - (pose.y + 0.8);
+      const dz = pkt.z - pose.z;
+      const maxReach = pose.gm === 'creative' ? 26 : 16;
+      return dx * dx + dy * dy + dz * dz <= maxReach * maxReach;
+    };
+    session.onItemPickup = (pickedUpBy, itemUid, grant) => {
+      this.host.interaction.removeDroppedItemByUid(itemUid);
+      if (pickedUpBy !== session.peerId || !grant) return;
+      const added = this.host.inventory.addItem(
+        grant.id,
+        grant.count,
+        grant.durability,
+        grant.maxDurability,
+        grant.enchantments
+      );
+      if (!added) {
+        // Inventory space can change while the request is in flight; return the grant to the world.
+        this.host.interaction.spawnDroppedItem(
+          grant.id,
+          grant.count,
+          new THREE.Vector3(
+            this.host.player.position.x,
+            this.host.player.position.y + 0.5,
+            this.host.player.position.z
+          ),
+          grant.durability,
+          grant.maxDurability,
+          grant.enchantments
+        );
+        this.host.player.showToast('Inventory full');
+      }
+    };
+    session.resolveRemoteItemPickup = (_peerId, itemUid, pose: RemotePlayerPose): ItemPickupGrant | null => {
+      if (Date.now() - pose.updatedAt > 5000 || pose.dim !== this.host.world.currentDimension) return null;
+      const item = this.host.interaction.itemEntities.find((entry) => entry.uid === itemUid && entry.isAlive);
+      if (!item) return null;
+      const dx = item.position.x - pose.x;
+      const dy = item.position.y - (pose.y + 0.8);
+      const dz = item.position.z - pose.z;
+      // The local request triggers inside 0.9 blocks; allow item simulation drift on the host.
+      if (dx * dx + dy * dy + dz * dz >= 2.5 * 2.5) return null;
+      return {
+        id: item.id,
+        count: item.count,
+        ...(item.durability !== undefined ? { durability: item.durability } : {}),
+        ...(item.maxDurability !== undefined ? { maxDurability: item.maxDurability } : {}),
+        ...(item.enchantments ? { enchantments: item.enchantments.map((enchantment) => ({ ...enchantment })) } : {})
+      };
     };
     session.onPlayerDamage = (dmg, _attackerId, kx, ky, kz) => {
       if (this.host.player.isDead) return;
