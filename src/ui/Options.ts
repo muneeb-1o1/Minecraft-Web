@@ -133,6 +133,7 @@ export class OptionsManager {
   private touchControlsBtn: HTMLButtonElement | null;
   private autoStepBtn: HTMLButtonElement | null;
   private toggleFpsBtn: HTMLButtonElement | null;
+  private batterySaverBtn: HTMLButtonElement | null;
   private fpsPillEl: HTMLElement | null;
   private resetOptionsBtn: HTMLButtonElement | null;
   private reducedMotionBtn: HTMLButtonElement | null;
@@ -224,6 +225,7 @@ export class OptionsManager {
     this.touchControlsBtn = document.getElementById('touch-controls-btn') as HTMLButtonElement | null;
     this.autoStepBtn = document.getElementById('auto-step-btn') as HTMLButtonElement | null;
     this.toggleFpsBtn = document.getElementById('toggle-fps-btn') as HTMLButtonElement | null;
+    this.batterySaverBtn = document.getElementById('battery-saver-btn') as HTMLButtonElement | null;
     this.fpsPillEl = document.getElementById('fps-pill');
     this.resetOptionsBtn = document.getElementById('reset-options-btn') as HTMLButtonElement | null;
     this.reducedMotionBtn = document.getElementById('reduced-motion-btn') as HTMLButtonElement | null;
@@ -378,6 +380,12 @@ export class OptionsManager {
     if (this.renderVal) this.renderVal.textContent = this.currentRenderDistance.toString();
 
     if (this.toggleFpsBtn) this.toggleFpsBtn.textContent = `Show FPS: ${this.showFps ? 'ON' : 'OFF'}`;
+    if (this.batterySaverBtn) {
+      const batteryOn = this.currentTargetFps > 0 && this.currentTargetFps <= 30;
+      this.batterySaverBtn.textContent = batteryOn
+        ? 'Battery Saver (30 FPS): ON'
+        : 'Battery Saver (30 FPS): OFF';
+    }
     if (!this.fpsPillEl) this.fpsPillEl = document.getElementById('fps-pill');
     this.fpsPillEl?.classList.toggle('hidden', !this.showFps);
     this.debugScreen.setFpsPillVisible?.(this.showFps);
@@ -540,9 +548,10 @@ export class OptionsManager {
       this.world.renderDistance = state.renderDistance;
     }
 
-    if (state.targetFps !== undefined) {
-      this.currentTargetFps = state.targetFps;
-      this.gameCallbacks?.setTargetFps(state.targetFps);
+    if (state.targetFps !== undefined && Number.isFinite(state.targetFps)) {
+      const clampedFps = Math.max(0, Math.min(240, Math.round(state.targetFps)));
+      this.currentTargetFps = clampedFps;
+      this.gameCallbacks?.setTargetFps(clampedFps);
     }
 
     if (state.shadowRes !== undefined) {
@@ -936,6 +945,15 @@ export class OptionsManager {
 
     this.toggleFpsBtn?.addEventListener('click', () => {
       this.showFps = !this.showFps;
+      this.syncAllUI();
+      this.sounds.playClick();
+      this.notifyChanged();
+    });
+
+    this.batterySaverBtn?.addEventListener('click', () => {
+      const nextFps = this.currentTargetFps > 0 && this.currentTargetFps <= 30 ? 0 : 30;
+      this.currentTargetFps = nextFps;
+      this.gameCallbacks?.setTargetFps(nextFps);
       this.syncAllUI();
       this.sounds.playClick();
       this.notifyChanged();

@@ -546,22 +546,179 @@ export function detectRecommendedPreset(hints?: HardwareDetectionHints): Graphic
   return 'medium';
 }
 
+export interface AdaptiveQualityState {
+  tier: 0 | 1 | 2;
+  ssrStepsScale: number;
+  cloudStepsScale: number;
+  shadowResScale: number;
+  cutoutShadowsAllowed: boolean;
+  halfResAtmosphere: boolean;
+  renderScale: number;
+}
+
+export interface AdaptiveFrameTimeStats {
+  sampleCount: number;
+  avgFrameMs: number;
+  p95FrameMs: number;
+  maxFrameMs: number;
+}
+
+export interface AdaptiveFrameResult {
+  renderScale: number | null;
+  qualityChanged: boolean;
+  state: AdaptiveQualityState;
+}
+
+function sortFloat32Prefix(arr: Float32Array, length: number): void {
+  for (let i = 1; i < length; i++) {
+    const key = arr[i];
+    let j = i - 1;
+    while (j >= 0 && arr[j] > key) {
+      arr[j + 1] = arr[j];
+      j--;
+    }
+    arr[j + 1] = key;
+  }
+}
+
 export class AdaptiveFpsGuardian {
   public static readonly MIN_SCALE = 0.65;
   public static readonly HIGH_TIER_MIN_SCALE = 0.75;
   public static readonly LOW_FPS_THRESHOLD = 45;
   public static readonly RECOVERY_FPS_THRESHOLD = 57;
+  public static readonly P95_SPIKE_THRESHOLD_MS = 26;
+  private static readonly FRAME_HISTORY_CAPACITY = 120;
+  private static readonly EARLY_OBSERVATION_SEC = 2.0;
 
   private active: boolean = true;
   private manualOverride: boolean = false;
   private minScale: number = AdaptiveFpsGuardian.MIN_SCALE;
   private baseScale: number = 1.0;
   private currentScale: number = 1.0;
+  private targetFps: number = 0;
   private smoothedFps: number = 60;
   private warmupRemainingSec: number = 2.5;
+  private observationElapsedSec: number = 0;
   private lowFpsDurationSec: number = 0;
   private highFpsDurationSec: number = 0;
   private cooldownRemainingSec: number = 0;
+
+  private qualityTier: 0 | 1 | 2 = 0;
+  private tierLowFpsDurationSec: number = 0;
+  private tierHighFpsDurationSec: number = 0;
+  private tierSpikeDurationSec: number = 0;
+  private tierCooldownRemainingSec: number = 0;
+  private p95EvalCooldownSec: number = 0;
+
+  private readonly frameMsRing: Float32Array = new Float32Array(
+    AdaptiveFpsGuardian.FRAME_HISTORY_CAPACITY
+  );
+  private readonly sortedScratch: Float32Array = new Float32Array(
+    AdaptiveFpsGuardian.FRAME_HISTORY_CAPACITY
+  );
+  private frameRingCursor: number = 0;
+  private frameSampleCount: number = 0;
+  private statsDirty: boolean = false;
+  private cachedAvgFrameMs: number = 0;
+  private cachedP95FrameMs: number = 0;
+  private cachedMaxFrameMs: number = 0;
+
+  private currentStateSnapshot: AdaptiveQualityState = this.buildQualityState(0, 1.0);
+  private noChangeResult: AdaptiveFrameResult = {
+    renderScale: null,
+    qualityChanged: false,
+    state: this.currentStateSnapshot
+  };
+
+  private buildQualityState(tier: 0 | 1 | 2, renderScale: number): AdaptiveQualityState {
+    if (tier === 0) {
+      return {
+        tier: 0,
+        ssrStepsScale: 1.0,
+        cloudStepsScale: 1.0,
+        shadowResScale: 1.0,
+        cutoutShadowsAllowed: true,
+        halfResAtmosphere: false,
+        renderScale
+      };
+    }
+    if (tier === 1) {
+      return {
+        tier: 1,
+        ssrStepsScale: 0.5,
+        cloudStepsScale: 0.5,
+        shadowResScale: 1.0,
+        cutoutShadowsAllowed: true,
+        halfResAtmosphere: true,
+        renderScale
+      };
+    }
+    return {
+      tier: 2,
+      ssrStepsScale: 0,
+      cloudStepsScale: 0.5,
+      shadowResScale: 0.5,
+      cutoutShadowsAllowed: false,
+      halfResAtmosphere: true,
+      renderScale
+    };
+  }
+
+  private refreshStateSnapshot(): void {
+    this.currentStateSnapshot = this.buildQualityState(this.qualityTier, this.currentScale);
+    this.noChangeResult = {
+      renderScale: null,
+      qualityChanged: false,
+      state: this.currentStateSnapshot
+    };
+  }
+
+  private getEffectiveLowFpsThreshold(): number {
+    if (this.targetFps > 0 && this.targetFps < 60) {
+      return this.targetFps * 0.75;
+    }
+    return AdaptiveFpsGuardian.LOW_FPS_THRESHOLD;
+  }
+
+  private getEffectiveRecoveryFpsThreshold(): number {
+    if (this.targetFps > 0 && this.targetFps < 60) {
+      return this.targetFps * 0.95;
+    }
+    return AdaptiveFpsGuardian.RECOVERY_FPS_THRESHOLD;
+  }
+
+  private getEffectiveP95SpikeThresholdMs(): number {
+    if (this.targetFps > 0 && this.targetFps < 60) {
+      return Math.round((1000 / this.targetFps) * 1.56);
+    }
+    return AdaptiveFpsGuardian.P95_SPIKE_THRESHOLD_MS;
+  }
+
+  private recomputeFrameStatsIfDirty(): void {
+    if (!this.statsDirty) return;
+    this.statsDirty = false;
+    const count = this.frameSampleCount;
+    if (count === 0) {
+      this.cachedAvgFrameMs = 0;
+      this.cachedP95FrameMs = 0;
+      this.cachedMaxFrameMs = 0;
+      return;
+    }
+
+    let sum = 0;
+    let maxMs = 0;
+    for (let i = 0; i < count; i++) {
+      const ms = this.frameMsRing[i];
+      this.sortedScratch[i] = ms;
+      sum += ms;
+      if (ms > maxMs) maxMs = ms;
+    }
+    sortFloat32Prefix(this.sortedScratch, count);
+    const p95Idx = Math.max(0, Math.min(count - 1, Math.floor(count * 0.95)));
+    this.cachedAvgFrameMs = Math.round((sum / count) * 100) / 100;
+    this.cachedP95FrameMs = Math.round(this.sortedScratch[p95Idx] * 100) / 100;
+    this.cachedMaxFrameMs = Math.round(maxMs * 100) / 100;
+  }
 
   public configure(preset: GraphicsPreset, baseScale: number, preserveManualOverride: boolean = false) {
     this.active = preset !== 'cinematic';
@@ -574,17 +731,55 @@ export class AdaptiveFpsGuardian {
       this.manualOverride = false;
     }
     this.currentScale = this.baseScale;
-    this.smoothedFps = 60;
+    this.smoothedFps = this.targetFps > 0 && this.targetFps < 60 ? this.targetFps : 60;
     this.warmupRemainingSec = 2.5;
+    this.observationElapsedSec = 0;
     this.lowFpsDurationSec = 0;
     this.highFpsDurationSec = 0;
     this.cooldownRemainingSec = 0;
+    this.qualityTier = 0;
+    this.tierLowFpsDurationSec = 0;
+    this.tierHighFpsDurationSec = 0;
+    this.tierSpikeDurationSec = 0;
+    this.tierCooldownRemainingSec = 0;
+    this.p95EvalCooldownSec = 0;
+    this.frameRingCursor = 0;
+    this.frameSampleCount = 0;
+    this.statsDirty = false;
+    this.cachedAvgFrameMs = 0;
+    this.cachedP95FrameMs = 0;
+    this.cachedMaxFrameMs = 0;
+    this.refreshStateSnapshot();
+  }
+
+  public setTargetFps(fps: number): void {
+    const normalized = Number.isFinite(fps) && fps > 0 ? Math.round(fps) : 0;
+    if (this.targetFps === normalized) return;
+    this.targetFps = normalized;
+    if (normalized > 0 && normalized < 60) {
+      this.smoothedFps = Math.min(this.smoothedFps, normalized);
+    }
+    this.lowFpsDurationSec = 0;
+    this.highFpsDurationSec = 0;
+    this.tierLowFpsDurationSec = 0;
+    this.tierHighFpsDurationSec = 0;
+    this.tierSpikeDurationSec = 0;
   }
 
   public notifySpawnOrTransition(warmupSec: number = 2.5) {
     this.warmupRemainingSec = Math.max(this.warmupRemainingSec, warmupSec);
+    this.observationElapsedSec = 0;
     this.lowFpsDurationSec = 0;
     this.highFpsDurationSec = 0;
+    this.tierLowFpsDurationSec = 0;
+    this.tierHighFpsDurationSec = 0;
+    this.tierSpikeDurationSec = 0;
+    this.frameRingCursor = 0;
+    this.frameSampleCount = 0;
+    this.statsDirty = false;
+    this.cachedAvgFrameMs = 0;
+    this.cachedP95FrameMs = 0;
+    this.cachedMaxFrameMs = 0;
   }
 
   public setManualOverride(locked: boolean, scale?: number) {
@@ -593,8 +788,13 @@ export class AdaptiveFpsGuardian {
       this.baseScale = Math.max(this.minScale, normalizeRenderScale(scale));
       this.currentScale = this.baseScale;
     }
+    this.qualityTier = 0;
     this.lowFpsDurationSec = 0;
     this.highFpsDurationSec = 0;
+    this.tierLowFpsDurationSec = 0;
+    this.tierHighFpsDurationSec = 0;
+    this.tierSpikeDurationSec = 0;
+    this.refreshStateSnapshot();
   }
 
   public getCurrentScale(): number {
@@ -613,28 +813,134 @@ export class AdaptiveFpsGuardian {
     return this.active && !this.manualOverride;
   }
 
+  public getFrameTimeStats(): AdaptiveFrameTimeStats {
+    this.recomputeFrameStatsIfDirty();
+    return {
+      sampleCount: this.frameSampleCount,
+      avgFrameMs: this.cachedAvgFrameMs,
+      p95FrameMs: this.cachedP95FrameMs,
+      maxFrameMs: this.cachedMaxFrameMs
+    };
+  }
+
+  public getQualityState(): AdaptiveQualityState {
+    return { ...this.currentStateSnapshot };
+  }
+
   /**
-   * Feeds a frame delta (in seconds) and returns a new target render scale if adjustment is warranted.
+   * Feeds a frame delta (in seconds), updates rolling frame-time percentiles, and returns
+   * multi-axis shader/render-scale adjustments without per-frame heap allocations in steady state.
    */
-  public recordFrame(dtSeconds: number): number | null {
-    if (!this.active || this.manualOverride) return null;
-    if (!Number.isFinite(dtSeconds) || dtSeconds <= 0 || dtSeconds > 0.5) return null;
+  public recordAdaptiveFrame(dtSeconds: number): AdaptiveFrameResult {
+    if (!Number.isFinite(dtSeconds) || dtSeconds <= 0 || dtSeconds > 0.5) {
+      return this.noChangeResult;
+    }
+
+    // Always capture rolling frame-time samples (including during initial startup/vista window)
+    this.frameMsRing[this.frameRingCursor] = dtSeconds * 1000;
+    this.frameRingCursor = (this.frameRingCursor + 1) % AdaptiveFpsGuardian.FRAME_HISTORY_CAPACITY;
+    if (this.frameSampleCount < AdaptiveFpsGuardian.FRAME_HISTORY_CAPACITY) {
+      this.frameSampleCount++;
+    }
+    this.statsDirty = true;
+    this.observationElapsedSec += dtSeconds;
+
+    if (!this.active || this.manualOverride) {
+      return this.noChangeResult;
+    }
+
+    if (this.tierCooldownRemainingSec > 0) {
+      this.tierCooldownRemainingSec = Math.max(0, this.tierCooldownRemainingSec - dtSeconds);
+    }
+    if (this.p95EvalCooldownSec > 0) {
+      this.p95EvalCooldownSec = Math.max(0, this.p95EvalCooldownSec - dtSeconds);
+    }
+
+    const p95ThresholdMs = this.getEffectiveP95SpikeThresholdMs();
+    let tierChanged = false;
+    let newRenderScale: number | null = null;
 
     if (this.warmupRemainingSec > 0) {
       this.warmupRemainingSec = Math.max(0, this.warmupRemainingSec - dtSeconds);
-      return null;
+      if (
+        this.qualityTier === 0 &&
+        this.observationElapsedSec >= AdaptiveFpsGuardian.EARLY_OBSERVATION_SEC &&
+        this.frameSampleCount >= 10 &&
+        this.p95EvalCooldownSec <= 0
+      ) {
+        this.p95EvalCooldownSec = 0.2;
+        this.recomputeFrameStatsIfDirty();
+        if (this.cachedP95FrameMs > p95ThresholdMs) {
+          this.qualityTier = 1;
+          this.tierCooldownRemainingSec = 1.8;
+          this.tierLowFpsDurationSec = 0;
+          this.tierHighFpsDurationSec = 0;
+          this.tierSpikeDurationSec = 0;
+          tierChanged = true;
+        }
+      }
+      if (tierChanged) {
+        this.refreshStateSnapshot();
+        return {
+          renderScale: null,
+          qualityChanged: true,
+          state: this.currentStateSnapshot
+        };
+      }
+      return this.noChangeResult;
     }
 
     if (this.cooldownRemainingSec > 0) {
       this.cooldownRemainingSec = Math.max(0, this.cooldownRemainingSec - dtSeconds);
     }
 
-    const instFps = Math.min(240, 1 / dtSeconds);
+    const maxReasonableFps = this.targetFps > 0 && this.targetFps < 60 ? this.targetFps * 2 : 240;
+    const instFps = Math.min(maxReasonableFps, 1 / dtSeconds);
     this.smoothedFps = this.smoothedFps * 0.9 + instFps * 0.1;
 
-    if (this.smoothedFps < AdaptiveFpsGuardian.LOW_FPS_THRESHOLD) {
+    const lowFpsThreshold = this.getEffectiveLowFpsThreshold();
+    const recoveryFpsThreshold = this.getEffectiveRecoveryFpsThreshold();
+
+    // Evaluate p95 periodically (every ~0.2s) to detect frame-time spikes with zero GC overhead
+    if (this.p95EvalCooldownSec <= 0 && this.frameSampleCount >= 10) {
+      this.p95EvalCooldownSec = 0.2;
+      this.recomputeFrameStatsIfDirty();
+    }
+    const hasP95Spike =
+      this.observationElapsedSec >= AdaptiveFpsGuardian.EARLY_OBSERVATION_SEC &&
+      this.frameSampleCount >= 10 &&
+      this.cachedP95FrameMs > p95ThresholdMs;
+
+    if (hasP95Spike) {
+      this.tierSpikeDurationSec += dtSeconds;
+    } else {
+      this.tierSpikeDurationSec = Math.max(0, this.tierSpikeDurationSec - dtSeconds * 0.5);
+    }
+
+    if (this.smoothedFps < lowFpsThreshold) {
       this.lowFpsDurationSec += dtSeconds;
       this.highFpsDurationSec = 0;
+      this.tierLowFpsDurationSec += dtSeconds;
+      this.tierHighFpsDurationSec = 0;
+
+      if (this.qualityTier === 0 && this.tierCooldownRemainingSec <= 0) {
+        if (hasP95Spike || this.tierLowFpsDurationSec >= 1.2) {
+          this.qualityTier = 1;
+          this.tierCooldownRemainingSec = 1.8;
+          this.tierLowFpsDurationSec = 0;
+          this.tierSpikeDurationSec = 0;
+          tierChanged = true;
+        }
+      } else if (this.qualityTier === 1 && this.tierCooldownRemainingSec <= 0) {
+        if (this.tierLowFpsDurationSec >= 1.5 || this.tierSpikeDurationSec >= 2.2) {
+          this.qualityTier = 2;
+          this.tierCooldownRemainingSec = 2.0;
+          this.tierLowFpsDurationSec = 0;
+          this.tierSpikeDurationSec = 0;
+          tierChanged = true;
+        }
+      }
+
       if (
         this.lowFpsDurationSec >= 2.2 &&
         this.cooldownRemainingSec <= 0 &&
@@ -646,29 +952,79 @@ export class AdaptiveFpsGuardian {
         );
         this.lowFpsDurationSec = 0;
         this.cooldownRemainingSec = 3.5;
-        return this.currentScale;
+        newRenderScale = this.currentScale;
       }
-    } else if (
-      this.smoothedFps >= AdaptiveFpsGuardian.RECOVERY_FPS_THRESHOLD &&
-      this.currentScale < this.baseScale - 0.01
-    ) {
-      this.highFpsDurationSec += dtSeconds;
+    } else if (this.smoothedFps >= recoveryFpsThreshold) {
       this.lowFpsDurationSec = 0;
-      if (this.highFpsDurationSec >= 8.0 && this.cooldownRemainingSec <= 0) {
-        this.currentScale = Math.min(
-          this.baseScale,
-          Math.round((this.currentScale + 0.1) * 100) / 100
-        );
-        this.highFpsDurationSec = 0;
-        this.cooldownRemainingSec = 4.0;
-        return this.currentScale;
+      this.tierLowFpsDurationSec = 0;
+
+      if (this.currentScale < this.baseScale - 0.01) {
+        this.highFpsDurationSec += dtSeconds;
+        if (this.highFpsDurationSec >= 8.0 && this.cooldownRemainingSec <= 0) {
+          this.currentScale = Math.min(
+            this.baseScale,
+            Math.round((this.currentScale + 0.1) * 100) / 100
+          );
+          this.highFpsDurationSec = 0;
+          this.cooldownRemainingSec = 4.0;
+          newRenderScale = this.currentScale;
+        }
+      }
+
+      if (this.qualityTier > 0) {
+        if (this.cachedP95FrameMs <= p95ThresholdMs) {
+          this.tierHighFpsDurationSec += dtSeconds;
+          if (this.tierHighFpsDurationSec >= 2.5 && this.tierCooldownRemainingSec <= 0) {
+            this.qualityTier = (this.qualityTier - 1) as 0 | 1;
+            this.tierHighFpsDurationSec = 0;
+            this.tierCooldownRemainingSec = 2.5;
+            tierChanged = true;
+          }
+        } else {
+          this.tierHighFpsDurationSec = Math.max(0, this.tierHighFpsDurationSec - dtSeconds * 0.5);
+        }
       }
     } else {
       this.lowFpsDurationSec = Math.max(0, this.lowFpsDurationSec - dtSeconds * 0.5);
       this.highFpsDurationSec = Math.max(0, this.highFpsDurationSec - dtSeconds * 0.5);
+      this.tierLowFpsDurationSec = Math.max(0, this.tierLowFpsDurationSec - dtSeconds * 0.5);
+      this.tierHighFpsDurationSec = Math.max(0, this.tierHighFpsDurationSec - dtSeconds * 0.5);
+
+      // Even if EMA FPS sits in [45, 57), sustained p95 frame-time spikes can step shader tiers down
+      if (this.qualityTier === 0 && hasP95Spike && this.tierCooldownRemainingSec <= 0) {
+        this.qualityTier = 1;
+        this.tierCooldownRemainingSec = 1.8;
+        this.tierSpikeDurationSec = 0;
+        tierChanged = true;
+      } else if (
+        this.qualityTier === 1 &&
+        this.tierSpikeDurationSec >= 2.5 &&
+        this.tierCooldownRemainingSec <= 0
+      ) {
+        this.qualityTier = 2;
+        this.tierCooldownRemainingSec = 2.0;
+        this.tierSpikeDurationSec = 0;
+        tierChanged = true;
+      }
     }
 
-    return null;
+    if (tierChanged || newRenderScale !== null) {
+      this.refreshStateSnapshot();
+      return {
+        renderScale: newRenderScale,
+        qualityChanged: tierChanged,
+        state: this.currentStateSnapshot
+      };
+    }
+
+    return this.noChangeResult;
+  }
+
+  /**
+   * Feeds a frame delta (in seconds) and returns a new target render scale if adjustment is warranted.
+   */
+  public recordFrame(dtSeconds: number): number | null {
+    return this.recordAdaptiveFrame(dtSeconds).renderScale;
   }
 }
 

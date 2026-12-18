@@ -86,12 +86,13 @@ export class RenderBackend {
     this.renderer.render(scene, camera);
   }
 
-  public getInfo(): { calls: number; triangles: number; geometries: number; textures: number } {
+  public getInfo(): { calls: number; triangles: number; geometries: number; textures: number; programs: number } {
     return {
       calls: this.renderer.info.render.calls,
       triangles: this.renderer.info.render.triangles,
       geometries: this.renderer.info.memory.geometries,
-      textures: this.renderer.info.memory.textures
+      textures: this.renderer.info.memory.textures,
+      programs: this.renderer.info.programs?.length ?? 0
     };
   }
 

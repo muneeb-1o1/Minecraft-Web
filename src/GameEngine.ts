@@ -50,6 +50,8 @@ import { AtmosphereController } from './render/AtmosphereController';
 import type { WorkerDimension } from './world/ChunkWorker';
 import {
   AdaptiveFpsGuardian,
+  AdaptiveFrameTimeStats,
+  AdaptiveQualityState,
   AnyGraphicsPreset,
   calculateRenderDimensions,
   detectRecommendedPreset,
@@ -151,6 +153,16 @@ export class Game {
   private lastSaveErrorToastMs: number = 0;
   private storageCheckedOnce: boolean = false;
   private readonly fpsGuardian: AdaptiveFpsGuardian = new AdaptiveFpsGuardian();
+  private lastAppliedCloudSteps: number = -1;
+  private lastAppliedShadowRes: number = -1;
+  private lastAppliedCutoutShadows: boolean | null = null;
+  private lastAppliedSsrSteps: number = -1;
+  private readonly rtxAdaptiveOptsScratch = {
+    ssrEnabled: true,
+    ssaoScale: 1.0,
+    bloomRate: 1.0,
+    halfResScale: 1.0
+  };
   private isBenchmarkMode: boolean = false;
   private benchPresetOverride: string | null = null;
   private benchWarmupSec: number = 0;
@@ -992,6 +1004,14 @@ export class Game {
     }
     this.world.setGraphicsVariant(this.activeGraphicsVariant, normalized);
     this.world.setCutoutShadows(cfg.cutoutShadows);
+    this.lastAppliedShadowRes = cfg.shadowResolution;
+    this.lastAppliedCloudSteps = cfg.cloudSteps;
+    this.lastAppliedCutoutShadows = cfg.cutoutShadows;
+    this.lastAppliedSsrSteps = cfg.ssrSteps;
+    this.rtxAdaptiveOptsScratch.ssrEnabled = true;
+    this.rtxAdaptiveOptsScratch.ssaoScale = 1.0;
+    this.rtxAdaptiveOptsScratch.bloomRate = 1.0;
+    this.rtxAdaptiveOptsScratch.halfResScale = 1.0;
     this.player?.setDynamicTorchEnabled(cfg.dynamicLightCount > 0);
     this.fpsGuardian.configure(normalized, this.currentRenderScale, preserveManualOverride);
     if (this.isBenchmarkMode) {
@@ -1004,11 +1024,13 @@ export class Game {
       const pipe = this.ensureRtxPipeline();
       pipe.setGraphicsPreset(normalized);
       pipe.setGraphicsVariant(this.activeGraphicsVariant);
+      pipe.setAdaptiveQuality(this.rtxAdaptiveOptsScratch);
       this.renderer.toneMapping = THREE.NoToneMapping;
       this.renderer.toneMappingExposure = 1.0;
     } else {
       this.rtxPipeline?.setGraphicsPreset(normalized);
       this.rtxPipeline?.setGraphicsVariant(this.activeGraphicsVariant);
+      this.rtxPipeline?.setAdaptiveQuality(this.rtxAdaptiveOptsScratch);
       this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
       this.renderer.toneMappingExposure = cfg.exposure * vCfg.exposureMult;
     }
@@ -1081,6 +1103,65 @@ export class Game {
   public setTargetFps(fps: number) {
     this.targetFps = fps;
     this.fpsInterval = fps > 0 ? 1000 / fps : 0;
+    this.fpsGuardian.setTargetFps(fps);
+  }
+
+  public getAdaptiveQualityState(): AdaptiveQualityState {
+    return this.fpsGuardian.getQualityState();
+  }
+
+  public getAdaptiveFrameTimeStats(): AdaptiveFrameTimeStats {
+    return this.fpsGuardian.getFrameTimeStats();
+  }
+
+  private applyAdaptiveQualityState(state: AdaptiveQualityState): void {
+    const cfg = GRAPHICS_PRESET_CONFIGS[this.activeGraphicsPreset];
+
+    const nextCloudSteps = Math.max(0, Math.round(cfg.cloudSteps * state.cloudStepsScale));
+    if (nextCloudSteps !== this.lastAppliedCloudSteps) {
+      this.lastAppliedCloudSteps = nextCloudSteps;
+      this.dayNight.setCloudSteps?.(nextCloudSteps);
+    }
+
+    const nextShadowRes =
+      cfg.shadowResolution > 0
+        ? Math.max(256, Math.round(cfg.shadowResolution * state.shadowResScale))
+        : 0;
+    if (
+      nextShadowRes !== this.lastAppliedShadowRes &&
+      this.dayNight.shadowResolution !== nextShadowRes
+    ) {
+      this.lastAppliedShadowRes = nextShadowRes;
+      this.dayNight.setShadowResolution(nextShadowRes);
+    } else {
+      this.lastAppliedShadowRes = nextShadowRes;
+    }
+
+    const nextCutoutShadows = cfg.cutoutShadows && state.cutoutShadowsAllowed;
+    if (nextCutoutShadows !== this.lastAppliedCutoutShadows) {
+      this.lastAppliedCutoutShadows = nextCutoutShadows;
+      this.world.setCutoutShadows(nextCutoutShadows);
+    }
+
+    const nextSsrSteps = cfg.ssrEnabled
+      ? Math.max(0, Math.round(cfg.ssrSteps * state.ssrStepsScale))
+      : 0;
+    if (nextSsrSteps !== this.lastAppliedSsrSteps) {
+      this.lastAppliedSsrSteps = nextSsrSteps;
+      (
+        this.world as World & { setAdaptiveSsrSteps?: (steps: number) => void }
+      ).setAdaptiveSsrSteps?.(nextSsrSteps);
+    }
+
+    if (this.rtxPipeline) {
+      const opts = this.rtxAdaptiveOptsScratch;
+      opts.ssrEnabled = state.ssrStepsScale > 0;
+      opts.ssaoScale = state.tier === 0 ? 1.0 : state.tier === 1 ? 0.85 : 0.0;
+      opts.bloomRate = state.tier === 0 ? 1.0 : state.tier === 1 ? 0.75 : 0.0;
+      opts.halfResScale = state.tier === 0 ? 1.0 : state.tier === 1 ? 0.65 : 0.5;
+      this.rtxPipeline.setAdaptiveQuality(opts);
+    }
+    this.pausedRenderDirty = true;
   }
 
   public setFogEnabled(enabled: boolean) {
@@ -2365,10 +2446,15 @@ export class Game {
         if (!anyUiOpen || coopActive) {
           this.debugScreen.recordFrame(rawDtMs);
           if (!anyUiOpen) {
-            const adaptedScale = this.isBenchmarkMode ? null : this.fpsGuardian.recordFrame(dt);
-            if (adaptedScale !== null && this.options) {
-              this.currentRenderScale = adaptedScale;
-              this.options.syncRenderScaleUI(adaptedScale);
+            if (!this.isBenchmarkMode) {
+              const adaptive = this.fpsGuardian.recordAdaptiveFrame(dt);
+              if (adaptive.qualityChanged) {
+                this.applyAdaptiveQualityState(adaptive.state);
+              }
+              if (adaptive.renderScale !== null && this.options) {
+                this.currentRenderScale = adaptive.renderScale;
+                this.options.syncRenderScaleUI(adaptive.renderScale);
+              }
             }
 
             if (this.isBenchmarkMode) {

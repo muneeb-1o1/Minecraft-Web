@@ -83,6 +83,19 @@ export interface BatchBlockEdit {
   block: Block;
 }
 
+export const MAX_SECTION_UPLOADS_PER_FRAME = 10;
+export const MAX_UPLOAD_MS_PER_FRAME = 2.5;
+
+export interface UploadBudgetStats {
+  sectionUploadsLastFrame: number;
+  uploadMsLastFrame: number;
+  chunksMountedLastFrame: number;
+  readyQueueRemaining: number;
+  totalSectionUploads: number;
+  totalChunksMounted: number;
+  budgetExhaustedCount: number;
+}
+
 export interface WorldPerfStats {
   loadedChunks: number;
   activeSections: number;
@@ -95,6 +108,8 @@ export interface WorldPerfStats {
   pendingWorkers: number;
   workerCount?: number;
   cancelledRequests?: number;
+  sectionUploadsLastFrame?: number;
+  uploadMsLastFrame?: number;
 }
 
 export function computeChunkWorkerPoolSize(hardwareConcurrency?: number): number {
@@ -190,6 +205,17 @@ export class World {
   private lookDirX: number = 0;
   private lookDirZ: number = 0;
   private readyMeshQueue: { chunk: Chunk; mesh?: ChunkMeshResult; sectionsResult?: ChunkSectionsMeshResult; light: Uint8Array; rgbLight?: Uint16Array; meshVersion: number; priority: boolean }[] = [];
+  public maxSectionUploadsPerFrame: number = MAX_SECTION_UPLOADS_PER_FRAME;
+  public maxUploadMsPerFrame: number = MAX_UPLOAD_MS_PER_FRAME;
+  private uploadBudgetStats: UploadBudgetStats = {
+    sectionUploadsLastFrame: 0,
+    uploadMsLastFrame: 0,
+    chunksMountedLastFrame: 0,
+    readyQueueRemaining: 0,
+    totalSectionUploads: 0,
+    totalChunksMounted: 0,
+    budgetExhaustedCount: 0
+  };
   private syncDataScratch = new Uint8Array(CHUNK_VOLUME);
   private syncLightScratch = new Uint8Array(CHUNK_VOLUME);
   private syncRgbScratch = new Uint16Array(CHUNK_VOLUME);
@@ -888,7 +914,7 @@ export class World {
       if (!meta) return;
       this.releaseWorkerSlot(meta.workerIndex);
       if (meta.dimension === this.currentDimension && this.currentDimension === 'overworld') {
-        this.lodManager.applyTileBuffers(msg.buffers);
+        this.lodManager.enqueueReadyTileBuffers(msg.buffers);
       } else {
         this.lodManager.clearPendingWorker(msg.buffers.tx, msg.buffers.tz);
       }
@@ -928,6 +954,27 @@ export class World {
     updateMap(this.endChunks);
   }
 
+  public setAdaptiveSsrSteps(steps: number): void {
+    const clamped = Number.isFinite(steps) ? Math.max(0, Math.round(steps)) : 0;
+    this.waterUniforms.uSsrSteps.value = clamped;
+    this.terrainUniforms.uSsrSteps.value = clamped;
+    const enabled = clamped > 0 ? 1.0 : 0.0;
+    this.waterUniforms.uSsrEnabled.value = enabled;
+    this.terrainUniforms.uSsrEnabled.value = enabled;
+  }
+
+  public getUploadPacingStats(): UploadBudgetStats {
+    return {
+      sectionUploadsLastFrame: this.uploadBudgetStats.sectionUploadsLastFrame,
+      uploadMsLastFrame: this.uploadBudgetStats.uploadMsLastFrame,
+      chunksMountedLastFrame: this.uploadBudgetStats.chunksMountedLastFrame,
+      readyQueueRemaining: this.readyMeshQueue.length,
+      totalSectionUploads: this.uploadBudgetStats.totalSectionUploads,
+      totalChunksMounted: this.uploadBudgetStats.totalChunksMounted,
+      budgetExhaustedCount: this.uploadBudgetStats.budgetExhaustedCount
+    };
+  }
+
   public getPerfStats(): WorldPerfStats {
     let activeSections = 0;
     for (const chunk of this.chunks.values()) {
@@ -947,7 +994,9 @@ export class World {
         this.pendingMeshRequests.size +
         this.pendingLodRequests.size,
       workerCount: this.workers.length,
-      cancelledRequests: this.cancelledRequestCount
+      cancelledRequests: this.cancelledRequestCount,
+      sectionUploadsLastFrame: this.uploadBudgetStats.sectionUploadsLastFrame,
+      uploadMsLastFrame: Number(this.uploadBudgetStats.uploadMsLastFrame.toFixed(3))
     };
   }
 
@@ -2521,8 +2570,8 @@ export class World {
         }
       }
 
-      // Mount ready worker meshes (priority & look-ahead nearest unmounted first)
-      this.flushReadyMeshes(centerCX, centerCZ, Math.max(2, Math.min(4, workerCount)));
+      // Mount ready worker meshes paced by per-frame section count & upload ms budget
+      this.flushReadyMeshes(centerCX, centerCZ);
     } else {
       // Synchronous time-budgeted fallback when Workers are unavailable (e.g. Node tests)
       const frameStart = performance.now();
@@ -2643,10 +2692,54 @@ export class World {
     return true;
   }
 
-  private flushReadyMeshes(centerCX: number, centerCZ: number, maxUploads: number = 2) {
-    if (this.readyMeshQueue.length === 0) return;
+  private estimateReadyEntrySectionCost(entry: {
+    sectionsResult?: ChunkSectionsMeshResult;
+    mesh?: ChunkMeshResult;
+  }): number {
+    if (entry.sectionsResult) {
+      let cost = 0;
+      const sections = entry.sectionsResult.sections;
+      for (let i = 0; i < sections.length; i++) {
+        const s = sections[i];
+        if (s.solid || s.cutout || s.water) cost++;
+      }
+      return cost;
+    }
+    if (entry.mesh) {
+      return (entry.mesh.solid ? 1 : 0) + (entry.mesh.cutout ? 1 : 0) + (entry.mesh.water ? 1 : 0);
+    }
+    return 0;
+  }
 
-    let hasPriority = false;
+  public flushReadyMeshes(
+    centerCX: number,
+    centerCZ: number,
+    optsOrMaxSections?: number | { maxSectionUploads?: number; maxUploadMs?: number; maxChunks?: number },
+    maxUploadMsArg?: number
+  ): UploadBudgetStats {
+    const maxSectionUploads =
+      typeof optsOrMaxSections === 'number'
+        ? Math.max(0, optsOrMaxSections)
+        : Math.max(0, optsOrMaxSections?.maxSectionUploads ?? this.maxSectionUploadsPerFrame);
+    const maxUploadMs =
+      typeof maxUploadMsArg === 'number'
+        ? Math.max(0, maxUploadMsArg)
+        : typeof optsOrMaxSections === 'object' && optsOrMaxSections?.maxUploadMs !== undefined
+          ? Math.max(0, optsOrMaxSections.maxUploadMs)
+          : this.maxUploadMsPerFrame;
+    const maxChunks =
+      typeof optsOrMaxSections === 'object' && optsOrMaxSections?.maxChunks !== undefined
+        ? Math.max(0, optsOrMaxSections.maxChunks)
+        : Infinity;
+
+    if (this.readyMeshQueue.length === 0) {
+      this.uploadBudgetStats.sectionUploadsLastFrame = 0;
+      this.uploadBudgetStats.uploadMsLastFrame = 0;
+      this.uploadBudgetStats.chunksMountedLastFrame = 0;
+      this.uploadBudgetStats.readyQueueRemaining = 0;
+      return this.getUploadPacingStats();
+    }
+
     if (this.readyMeshQueue.length > 1) {
       const lookX = this.lookDirX;
       const lookZ = this.lookDirZ;
@@ -2659,40 +2752,65 @@ export class World {
         return distA - distB;
       });
     }
-    for (let i = 0; i < this.readyMeshQueue.length; i++) {
-      if (this.readyMeshQueue[i].priority) {
-        hasPriority = true;
-        break;
-      }
-    }
 
-    // Mount backlog briskly during initial spawn or priority blasts, otherwise cap uploads per frame
-    const effectiveLimit = (hasPriority || this.readyMeshQueue.length > 14)
-      ? Math.min(6, this.readyMeshQueue.length)
-      : maxUploads;
+    const startMs = performance.now();
     let mounted = 0;
+    let sectionUploads = 0;
+    let budgetExhausted = false;
 
-    while (this.readyMeshQueue.length > 0 && mounted < effectiveLimit) {
-      const entry = this.readyMeshQueue.shift()!;
-      const chunk = entry.chunk;
-      chunk.isMeshing = false;
+    while (this.readyMeshQueue.length > 0) {
+      const peek = this.readyMeshQueue[0];
+      const key = this.getChunkKey(peek.chunk.chunkX, peek.chunk.chunkZ);
 
-      if (!this.chunks.has(this.getChunkKey(chunk.chunkX, chunk.chunkZ))) {
+      if (!this.chunks.has(key)) {
+        this.readyMeshQueue.shift();
+        peek.chunk.isMeshing = false;
         continue;
       }
 
-      if (chunk.meshVersion !== entry.meshVersion) {
-        chunk.isDirty = true;
-        if (entry.priority) {
-          this.enqueuePriorityMesh(chunk);
+      if (peek.chunk.meshVersion !== peek.meshVersion) {
+        this.readyMeshQueue.shift();
+        peek.chunk.isMeshing = false;
+        peek.chunk.isDirty = true;
+        if (peek.priority) {
+          this.enqueuePriorityMesh(peek.chunk);
         } else {
-          this.enqueueChunkMesh(chunk);
+          this.enqueueChunkMesh(peek.chunk);
         }
         continue;
       }
 
+      const isUrgent = peek.priority || !peek.chunk.hasMountedMesh();
+      const nextCost = this.estimateReadyEntrySectionCost(peek);
+
+      // Always allow at least 1 high-priority edit or unmounted spawn chunk per frame so edits/spawn never starve.
+      if (mounted > 0) {
+        if (mounted >= maxChunks || sectionUploads >= maxSectionUploads) {
+          budgetExhausted = true;
+          break;
+        }
+        if (sectionUploads > 0 && nextCost > 0 && sectionUploads + nextCost > maxSectionUploads) {
+          budgetExhausted = true;
+          break;
+        }
+        if (performance.now() - startMs >= maxUploadMs) {
+          budgetExhausted = true;
+          break;
+        }
+      } else if (!isUrgent) {
+        if (maxChunks <= 0 || maxSectionUploads <= 0 || maxUploadMs <= 0) {
+          budgetExhausted = true;
+          break;
+        }
+      }
+
+      const entry = this.readyMeshQueue.shift()!;
+      const chunk = entry.chunk;
+      chunk.isMeshing = false;
+
+      let uploadedForEntry = 0;
       if (entry.sectionsResult) {
-        chunk.applySectionMeshes(
+        uploadedForEntry = chunk.applySectionMeshes(
           entry.sectionsResult,
           this.terrainMaterial,
           this.cutoutMaterial,
@@ -2704,7 +2822,7 @@ export class World {
         );
       } else if (entry.mesh) {
         chunk.removeAllMeshesFromScene(this.scene);
-        chunk.applyMeshedBuffers(
+        const applied = chunk.applyMeshedBuffers(
           entry.mesh,
           this.terrainMaterial,
           this.cutoutMaterial,
@@ -2714,9 +2832,28 @@ export class World {
           entry.rgbLight
         );
         chunk.addAllMeshesToScene(this.scene);
+        uploadedForEntry =
+          (applied.solid ? 1 : 0) +
+          (applied.cutout ? 1 : 0) +
+          (applied.water ? 1 : 0);
       }
+
+      sectionUploads += uploadedForEntry;
       mounted++;
     }
+
+    const elapsedMs = performance.now() - startMs;
+    this.uploadBudgetStats.sectionUploadsLastFrame = sectionUploads;
+    this.uploadBudgetStats.uploadMsLastFrame = elapsedMs;
+    this.uploadBudgetStats.chunksMountedLastFrame = mounted;
+    this.uploadBudgetStats.readyQueueRemaining = this.readyMeshQueue.length;
+    this.uploadBudgetStats.totalSectionUploads += sectionUploads;
+    this.uploadBudgetStats.totalChunksMounted += mounted;
+    if (budgetExhausted && this.readyMeshQueue.length > 0) {
+      this.uploadBudgetStats.budgetExhaustedCount++;
+    }
+
+    return this.getUploadPacingStats();
   }
 
   private dynamicTorchLights: THREE.PointLight[] = [];
@@ -3102,6 +3239,10 @@ export class World {
     this.meshQueue = [];
     this.priorityMeshQueue = [];
     this.readyMeshQueue = [];
+    this.uploadBudgetStats.sectionUploadsLastFrame = 0;
+    this.uploadBudgetStats.uploadMsLastFrame = 0;
+    this.uploadBudgetStats.chunksMountedLastFrame = 0;
+    this.uploadBudgetStats.readyQueueRemaining = 0;
     this.queuedKeys.clear();
     this.priorityQueuedKeys.clear();
     this.generationQueue = [];
@@ -3411,6 +3552,10 @@ export class World {
     this.priorityMeshQueue = [];
     this.priorityQueuedKeys.clear();
     this.readyMeshQueue = [];
+    this.uploadBudgetStats.sectionUploadsLastFrame = 0;
+    this.uploadBudgetStats.uploadMsLastFrame = 0;
+    this.uploadBudgetStats.chunksMountedLastFrame = 0;
+    this.uploadBudgetStats.readyQueueRemaining = 0;
     this.blockDeltas.overworld.clear();
     this.blockDeltas.nether.clear();
     this.blockDeltas.end.clear();

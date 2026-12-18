@@ -824,6 +824,7 @@ export class Chunk {
 
   /**
    * Apply localized 16x16x16 section buffers built by ChunkWorker or meshChunkSections.
+   * Returns the number of non-empty sections whose BufferGeometry meshes were uploaded.
    */
   public applySectionMeshes(
     result: ChunkSectionsMeshResult,
@@ -834,7 +835,7 @@ export class Chunk {
     updatedLight?: Uint8Array,
     cutoutShadows: boolean = false,
     updatedRgbLight?: Uint16Array
-  ) {
+  ): number {
     if (updatedLight && updatedLight.length === CHUNK_VOLUME) {
       this.loadLight(updatedLight);
       this.isLightDirty = false;
@@ -842,6 +843,8 @@ export class Chunk {
     if (updatedRgbLight && updatedRgbLight.length === CHUNK_VOLUME) {
       this.loadRgbLight(updatedRgbLight);
     }
+
+    let uploadedSections = 0;
 
     for (const entry of result.sections) {
       const s = entry.sectionIndex;
@@ -861,6 +864,8 @@ export class Chunk {
       }
       this.sectionTorchPositions[s] = sTorches;
 
+      let uploadedInSection = false;
+
       if (entry.solid) {
         const geo = this.createBufferGeometry(entry.solid, false);
         const mesh = new THREE.Mesh(geo, solidMaterial);
@@ -871,6 +876,7 @@ export class Chunk {
         mesh.updateMatrix();
         this.sectionSolidMeshes[s] = mesh;
         scene?.add(mesh);
+        uploadedInSection = true;
       }
 
       if (entry.cutout) {
@@ -887,6 +893,7 @@ export class Chunk {
         cMesh.updateMatrix();
         this.sectionCutoutMeshes[s] = cMesh;
         scene?.add(cMesh);
+        uploadedInSection = true;
       }
 
       if (entry.water) {
@@ -900,6 +907,11 @@ export class Chunk {
         wMesh.layers.set(1);
         this.sectionWaterMeshes[s] = wMesh;
         scene?.add(wMesh);
+        uploadedInSection = true;
+      }
+
+      if (uploadedInSection) {
+        uploadedSections++;
       }
     }
 
@@ -907,6 +919,7 @@ export class Chunk {
     this.dirtySectionsMask &= ~result.sectionMask;
     this.isDirty = this.dirtySectionsMask !== 0;
     this.isMeshing = false;
+    return uploadedSections;
   }
 
   /**
