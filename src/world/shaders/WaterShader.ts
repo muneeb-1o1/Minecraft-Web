@@ -337,12 +337,16 @@ export function applyWaterMaterialShader(
           float sceneLinearZ = hasTerrainBehind ? linearizeDepthW(sceneRawD) : (waterLinearZ + 32.0);
           float colDepth = max(0.0, sceneLinearZ - waterLinearZ);
 
-          // Physical Beer-Lambert exponential depth absorption in linear HDR space
+          // Stratified shallow -> mid-turquoise -> deep Beer-Lambert water absorption in linear HDR space
           float fallbackDepthMeter = vWaterDepth * 2.2 + max(0.0, uSeaLevel - vCustomWorldPosition.y) * 0.85;
           float depthMeter = (hasTerrainBehind && uUnderwater < 0.5) ? colDepth : fallbackDepthMeter;
-          float absorbK = mix(1.45, 0.72, clamp(uWaterClarity - 0.35, 0.0, 1.0));
+          float clarity = clamp(uWaterClarity - 0.35, 0.0, 1.0);
+          float absorbK = mix(1.48, 0.70, clarity);
           float depthFactor = clamp(1.0 - exp(-depthMeter * absorbK), 0.0, 1.0);
-          vec3 depthWaterCol = mix(uShallowColor, uDeepColor, depthFactor);
+          float midBand = clamp(1.0 - exp(-depthMeter * absorbK * 1.48), 0.0, 1.0);
+          float deepBand = clamp(1.0 - exp(-max(0.0, depthMeter - 0.85) * absorbK * 0.62), 0.0, 1.0);
+          vec3 midWaterCol = mix(uShallowColor * vec3(0.68, 0.94, 1.0), mix(uShallowColor, uDeepColor, 0.36) + vec3(0.0, 0.04, 0.06), 0.48);
+          vec3 depthWaterCol = mix(mix(uShallowColor, midWaterCol, midBand), uDeepColor, deepBand);
           float cavFade = mix(0.24, 1.0, vVoxelLight.x);
           float dayWaterVis = mix(0.11, 1.0, smoothstep(-0.20, 0.24, normalize(uSunDirection).y));
           float skyFade = cavFade * dayWaterVis;
@@ -368,35 +372,35 @@ export function applyWaterMaterialShader(
             float shoreFadeFast = smoothstep(0.0, 0.18, depthMeter);
             gl_FragColor.a = clamp(shoreFadeFast * (0.26 + depthFactor * 0.54 + fresnel * 0.34), 0.14, 0.90);
           } else {
-            // 5 golden-angle multi-directional capillary waves (eliminates orthogonal X/Z stripes)
+            // Golden-angle multi-directional capillary waves with distant micro-shimmer rolloff
             vec2 wp = vCustomWorldPosition.xz;
+            float shimmer = clamp(uWaterShimmer, 0.0, 1.0);
             float distAtten = clamp(1.0 - smoothstep(26.0, 88.0, viewDist), 0.14, 1.0);
-            float w1 = sin(dot(wp, vec2(0.89, 0.45)) * 1.45 + uTime * 2.0) * 0.036;
-            float w2 = sin(dot(wp, vec2(-0.62, 0.78)) * 2.35 - uTime * 2.5) * 0.028;
-            float w3 = sin(dot(wp, vec2(0.35, -0.94)) * 3.85 + uTime * 3.1) * 0.020;
-            float w4 = sin(dot(wp, vec2(-0.96, -0.27)) * 6.20 - uTime * 3.7) * 0.013;
-            float w5 = sin(dot(wp, vec2(0.74, -0.67)) * 9.50 + uTime * 4.3) * 0.008;
+            float microAtten = clamp(1.0 - smoothstep(8.0, 32.0, viewDist), 0.0, 1.0) * shimmer;
 
-            float gradX =
-              cos(dot(wp, vec2(0.89, 0.45)) * 1.45 + uTime * 2.0) * 0.89 * 0.034 +
-              cos(dot(wp, vec2(-0.62, 0.78)) * 2.35 - uTime * 2.5) * -0.62 * 0.028 +
-              cos(dot(wp, vec2(0.35, -0.94)) * 3.85 + uTime * 3.1) * 0.35 * 0.021 +
-              cos(dot(wp, vec2(-0.96, -0.27)) * 6.20 - uTime * 3.7) * -0.96 * 0.014 +
-              cos(dot(wp, vec2(0.74, -0.67)) * 9.50 + uTime * 4.3) * 0.74 * 0.009;
-            float gradZ =
-              cos(dot(wp, vec2(0.89, 0.45)) * 1.45 + uTime * 2.0) * 0.45 * 0.034 +
-              cos(dot(wp, vec2(-0.62, 0.78)) * 2.35 - uTime * 2.5) * 0.78 * 0.028 +
-              cos(dot(wp, vec2(0.35, -0.94)) * 3.85 + uTime * 3.1) * -0.94 * 0.021 +
-              cos(dot(wp, vec2(-0.96, -0.27)) * 6.20 - uTime * 3.7) * -0.27 * 0.014 +
-              cos(dot(wp, vec2(0.74, -0.67)) * 9.50 + uTime * 4.3) * -0.67 * 0.009;
-            float waveAmpSum = w1 + w2 + w3 + w4 + w5;
+            vec2 d1 = vec2(0.89, 0.45), d2 = vec2(-0.62, 0.78), d3 = vec2(0.35, -0.94);
+            vec2 d4 = vec2(-0.96, -0.27), d5 = vec2(0.74, -0.67), d6 = vec2(-0.39, 0.92);
+            float p1 = dot(wp, d1) * 1.45 + uTime * 2.0;
+            float p2 = dot(wp, d2) * 2.35 - uTime * 2.5;
+            float p3 = dot(wp, d3) * 3.85 + uTime * 3.1;
+            float p4 = dot(wp, d4) * 6.40 - uTime * 3.8;
+            float p5 = dot(wp, d5) * 10.2 + uTime * 4.5;
+            float p6 = dot(wp, d6) * 15.6 - uTime * 5.2;
+
+            float waveAmpSum = sin(p1) * 0.036 + sin(p2) * 0.028 + sin(p3) * 0.020
+                             + (sin(p4) * 0.013 + sin(p5) * 0.008) * (0.45 + 0.55 * microAtten);
+            vec2 macroGrad = d1 * (cos(p1) * 0.034) + d2 * (cos(p2) * 0.028) + d3 * (cos(p3) * 0.021);
+            vec2 capGrad = d4 * (cos(p4) * 0.019) + d5 * (cos(p5) * 0.014) + (uDetailLevel > 0.5 ? d6 * (cos(p6) * 0.011) : vec2(0.0));
+            vec2 totalGrad = macroGrad * distAtten + capGrad * microAtten;
+            float gradX = totalGrad.x;
+            float gradZ = totalGrad.y;
 
             float rainRip = (!isWaterfallFace && uDetailLevel > 0.5)
               ? waterRainRipples(wp, uTime, uRainIntensity)
               : 0.0;
             vec3 wavePerturb = isWaterfallFace
-              ? vec3(0.0, gradZ * 0.65, gradX * 0.65)
-              : vec3((gradX * 1.35 + rainRip * 0.16) * distAtten, 0.0, (gradZ * 1.35 - rainRip * 0.16) * distAtten);
+              ? vec3(0.0, gradZ * 0.68, gradX * 0.68)
+              : vec3(gradX * 1.42 + rainRip * 0.16 * distAtten, 0.0, gradZ * 1.42 - rainRip * 0.16 * distAtten);
             vec3 waveNormal = normalize(N + wavePerturb);
 
             // Physical Schlick Fresnel (F0 = 0.022): see-through downward, crisp mirror at grazing angles
@@ -446,29 +450,33 @@ export function applyWaterMaterialShader(
             if (cStr > 0.02) {
               vec2 cProj = wp + vCustomWorldPosition.y * (sunD.xz / max(abs(sunD.y), 0.35)) * 0.45;
               float vc1 = waterVoronoi(cProj * 0.72 + vec2(uTime * 0.12, uTime * 0.08), uTime * 1.35);
-              if (uDetailLevel > 0.5) {
-                float vc2 = waterVoronoi(cProj * 1.22 - vec2(uTime * 0.16, -uTime * 0.11), uTime * 1.05);
-                caustics = clamp(vc1 * 0.55 + vc2 * 0.45, 0.0, 1.0) * cStr;
-              } else {
-                caustics = vc1 * cStr;
-              }
+              float cMix = (uDetailLevel > 0.5)
+                ? (vc1 * 0.56 + waterVoronoi(cProj * 1.24 - vec2(uTime * 0.16, -uTime * 0.11), uTime * 1.05) * 0.44)
+                : vc1;
+              caustics = pow(clamp(cMix * 1.18, 0.0, 1.0), 1.45) * cStr;
             }
 
-            // Delicate organic foam meniscus strictly hugging shallow shoreline block edges
-            float foamNoise = waterNoise2(wp * 4.2 + vec2(uTime * 0.42, -uTime * 0.34)) * 0.62 +
-                              waterNoise2(wp * 8.8 - vec2(uTime * 0.55, uTime * 0.42)) * 0.38;
-            float shoreMask = (hasTerrainBehind && uUnderwater < 0.5)
-              ? max(smoothstep(0.36, 0.04, depthMeter), smoothstep(0.105, 0.035, vWaterDepth))
+            // Animated organic shoreline intersection foam meniscus + waterfall foam continuity
+            float foamNoise = waterNoise2(wp * 4.2 + vec2(uTime * 0.44, -uTime * 0.34)) * 0.60 +
+                              waterNoise2(wp * 9.4 - vec2(uTime * 0.58, uTime * 0.46)) * 0.40;
+            float shoreDepthMask = (hasTerrainBehind && uUnderwater < 0.5)
+              ? max(smoothstep(0.36, 0.03, depthMeter), smoothstep(0.105, 0.035, vWaterDepth))
               : smoothstep(0.105, 0.035, vWaterDepth);
+            float meniscusEdge = (hasTerrainBehind && uUnderwater < 0.5)
+              ? max(smoothstep(0.12, 0.015, depthMeter), smoothstep(0.065, 0.02, vWaterDepth))
+              : smoothstep(0.065, 0.02, vWaterDepth);
+            float foamField = foamNoise + waveCrest * 0.22 + meniscusEdge * 0.20;
+            float foamSparkle = smoothstep(0.70, 0.92, foamField) * shoreDepthMask * (0.40 + 0.60 * sunCausticGate) * clamp(1.0 - smoothstep(14.0, 46.0, viewDist), 0.0, 1.0);
             float shoreFoam = !isWaterfallFace
-              ? (shoreMask * smoothstep(0.42, 0.78, foamNoise) * 0.58)
+              ? (shoreDepthMask * (smoothstep(0.42, 0.78, foamField) * 0.52 + meniscusEdge * 0.24) + foamSparkle * 0.16)
               : 0.0;
+            float wfFlow = pow(clamp(0.5 + 0.5 * sin(vCustomWorldPosition.y * 5.0 + uTime * 9.6 + (wp.x + wp.y) * 3.2), 0.0, 1.0), 1.6);
             float waterfallFoam = isWaterfallFace
-              ? (0.12 + 0.24 * pow(clamp(0.5 + 0.5 * sin(vCustomWorldPosition.y * 4.8 + uTime * 9.5 + (wp.x + wp.y) * 3.2), 0.0, 1.0), 1.8))
+              ? ((0.14 + 0.26 * wfFlow) * (0.72 + 0.46 * foamNoise) + meniscusEdge * 0.24)
               : 0.0;
-            float totalFoam = clamp(shoreFoam + waterfallFoam, 0.0, 0.68);
+            float totalFoam = clamp(shoreFoam + waterfallFoam, 0.0, 0.76);
 
-            // Background wave-perturbed refraction with calm UV shift and foreground/sky depth guard
+            // Background wave-perturbed refraction with Beer-Lambert benthic murk & sunlit transmittance
             float tileMix = clamp(mix(0.76, 0.96, clamp(uWaterClarity - 0.5, 0.0, 1.0)), 0.72, 0.97);
             bool useRefraction = hasTerrainBehind && uUnderwater < 0.5;
             vec3 litWater;
@@ -481,26 +489,31 @@ export function applyWaterMaterialShader(
                 refrUv = wScreenUv;
               }
               vec3 sceneBg = min(texture2D(uOpaqueColorMap, refrUv).rgb, vec3(1.15));
-              vec3 beerTrans = exp(-vec3(0.42, 0.14, 0.065) * depthMeter * absorbK);
-              vec3 refractedBody = sceneBg * beerTrans + depthWaterCol * (1.0 - beerTrans) * skyFade;
-              litWater = mix(refractedBody, depthWaterCol * skyFade, clamp(0.18 * (1.0 - clamp(uWaterClarity - 0.5, 0.0, 1.0)), 0.04, 0.32));
+              vec3 beerTrans = exp(-vec3(0.46, 0.15, 0.068) * depthMeter * absorbK);
+              float sunlitBed = mix(0.82, 1.0, smoothstep(0.04, 0.45, sunD.y) * cavFade) * exp(-depthMeter * 0.12);
+              float benthicMurk = clamp((1.0 - exp(-max(0.0, depthMeter - 1.1) * absorbK * 0.55)) + 0.18 * (1.0 - clamp(uWaterClarity - 0.5, 0.0, 1.0)), 0.04, 0.88);
+              vec3 refractedBody = sceneBg * beerTrans * sunlitBed + depthWaterCol * (1.0 - beerTrans) * skyFade;
+              litWater = mix(refractedBody, depthWaterCol * skyFade, benthicMurk);
             } else {
               litWater = mix(gl_FragColor.rgb, depthWaterCol * skyFade, tileMix);
             }
 
+            // Apply underwater shallow caustics & SSS before Fresnel sky reflection so bright skies stay unclipped
+            float shallowCausticVis = exp(-depthMeter * 0.36) * (1.0 - depthFactor * 0.35);
+            vec3 causticTint = mix(vec3(0.36, 0.92, 1.0), uSunColor * vec3(0.78, 0.98, 1.0), 0.32);
+            litWater += causticTint * caustics * (useRefraction ? 0.24 : 0.18) * skyFade * shallowCausticVis;
             litWater += sssCol * skyFade;
-            litWater = mix(litWater, skyRefl, clamp(fresnel * (0.68 + 0.22 * uWaterShimmer) * cavFade + 0.02, 0.0, 0.92));
-            litWater += vec3(0.42, 0.90, 1.0) * caustics * (useRefraction ? 0.06 : 0.14) * skyFade * (1.0 - depthFactor * 0.45);
+            litWater = mix(litWater, skyRefl, clamp(fresnel * (0.68 + 0.22 * shimmer) * cavFade + 0.02, 0.0, 0.92));
             litWater += uSunColor * sunSpec * 1.35 + vec3(0.76, 0.88, 1.0) * moonSpec * 0.68;
             litWater += vec3(0.86, 0.94, 1.0) * max(rainRip, 0.0) * 0.34 * skyFade;
-            litWater = mix(litWater, vec3(0.94, 0.98, 1.0), totalFoam * skyFade);
+            litWater = mix(litWater, mix(vec3(0.91, 0.97, 1.0), vec3(1.0), foamSparkle * 0.65), totalFoam * skyFade);
             vec3 wBlkCol = dot(vBlockColor, vec3(1.0)) > 0.01 ? vBlockColor : vec3(1.0, 0.48, 0.16);
             litWater += wBlkCol * (vVoxelLight.y * 0.42);
 
             if (uUnderwater > 0.5) {
               float absorb = 1.0 - exp(-viewDist * 0.055);
               litWater = mix(litWater * vec3(0.75, 0.95, 1.05), vec3(0.06, 0.34, 0.50) * skyFade, absorb * 0.72);
-              litWater += vec3(0.32, 0.84, 0.98) * caustics * 0.24 * skyFade;
+              litWater += causticTint * caustics * 0.22 * skyFade * (1.0 - fresnel * 0.55);
               vec2 beamProj = wp - sunD.xz * ((uSeaLevel - vCustomWorldPosition.y) / max(abs(sunD.y), 0.35));
               float shaft = pow(clamp(0.5 + 0.28 * sin(beamProj.x * 0.58 + uTime * 0.42) + 0.22 * cos(beamProj.y * 0.64 - uTime * 0.36), 0.0, 1.0), 2.6);
               float beamAtten = exp(-viewDist * 0.025) * clamp(sunD.y + 0.2, 0.0, 1.0);
