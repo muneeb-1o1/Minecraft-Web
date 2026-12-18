@@ -28,10 +28,11 @@ export interface MenuPreloadHost {
   onStatusChange?: (status: MenuPreloadStatus) => void;
 }
 
-function isVirtualWorldId(worldId: string): boolean {
+export function isVirtualWorldId(worldId: string): boolean {
   return (
     !worldId ||
     worldId === '__default_preview__' ||
+    worldId === '__create_preview__' ||
     worldId === '__bench__' ||
     worldId === '__coop_guest__' ||
     worldId === '__v1_milestone__'
@@ -39,7 +40,8 @@ function isVirtualWorldId(worldId: string): boolean {
 }
 
 function buildTargetKey(meta: WorldSaveMetadata): string {
-  return `${meta.id}:${meta.seed}:${meta.worldType}:${meta.gameMode}`;
+  const scope = meta.isNewWorld || isVirtualWorldId(meta.id) ? '__preview__' : meta.id;
+  return `${scope}:${meta.seed}:${meta.worldType}`;
 }
 
 export function computeSpiralCoords(centerCX: number, centerCZ: number, radius: number): [number, number][] {
@@ -96,6 +98,15 @@ export class MenuWorldPreloader {
       nextKey === this.cacheKey &&
       (this.isRunning || this.cachedChunks.length > 0 || this.cachedSavedState !== undefined)
     ) {
+      if (this.cachedMeta) {
+        this.cachedMeta = {
+          ...this.cachedMeta,
+          id: meta.id,
+          name: meta.name,
+          gameMode: meta.gameMode,
+          isNewWorld: meta.isNewWorld
+        };
+      }
       return;
     }
 
@@ -152,7 +163,13 @@ export class MenuWorldPreloader {
     meta: WorldSaveMetadata,
     resolvedSaved: SerializedWorldState | null
   ): { dimension: WorkerDimension; chunks: PrewarmedChunkPayload[] } {
-    if (!this.cachedMeta || this.cachedChunks.length === 0) {
+    if (
+      !this.cachedMeta ||
+      this.cachedChunks.length === 0 ||
+      meta.id === '__bench__' ||
+      meta.id === '__coop_guest__' ||
+      meta.id === '__v1_milestone__'
+    ) {
       return { dimension: resolvedSaved?.dimension || 'overworld', chunks: [] };
     }
 
@@ -160,9 +177,17 @@ export class MenuWorldPreloader {
     const expectedWorldType = resolvedSaved?.worldType ?? meta.worldType;
     const expectedDim: WorkerDimension = resolvedSaved?.dimension || 'overworld';
 
+    const matchesUnmodifiedPreview =
+      !resolvedSaved &&
+      !this.cachedSavedWasPresent &&
+      (Boolean(meta.isNewWorld) ||
+        isVirtualWorldId(meta.id) ||
+        isVirtualWorldId(this.cachedMeta.id) ||
+        this.cachedMeta.id === meta.id);
+
     const sameWorldIdentity = resolvedSaved
       ? this.cachedMeta.id === meta.id && this.cachedSavedWasPresent
-      : !this.cachedSavedWasPresent;
+      : matchesUnmodifiedPreview;
     const sameTerrain =
       this.cachedMeta.seed === expectedSeed &&
       this.cachedMeta.worldType === expectedWorldType &&

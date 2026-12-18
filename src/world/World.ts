@@ -16,11 +16,14 @@ import {
 import {
   ChunkWorkerRequest,
   ChunkWorkerResponse,
+  LocalRelightEdit,
   MeshChunkSectionsRequest,
+  RelightYRange,
   WorkerDimension,
-  WorkerWorldType
+  WorkerWorldType,
+  resolveWorkerMeshLighting
 } from './ChunkWorker';
-import { computeChunkLighting } from './VoxelLighting';
+import { computeChunkLighting, computeLocalRelight, LOCAL_RELIGHT_RADIUS } from './VoxelLighting';
 import { DistantLodManager } from './DistantLodManager';
 import {
   AnyGraphicsPreset,
@@ -190,6 +193,7 @@ export class World {
   private syncDataScratch = new Uint8Array(CHUNK_VOLUME);
   private syncLightScratch = new Uint8Array(CHUNK_VOLUME);
   private syncRgbScratch = new Uint16Array(CHUNK_VOLUME);
+  private pendingLocalRelights: WeakMap<Chunk, LocalRelightEdit & RelightYRange> = new WeakMap();
   private cullingMatrixScratch = new THREE.Matrix4();
   private cullingFrustumScratch = new THREE.Frustum();
   private cullingBoxScratch = new THREE.Box3();
@@ -810,6 +814,7 @@ export class World {
             nb.markAllSectionsDirty();
             if (this.hasBorderLightEmitter(chunk, nb, dx, dz)) {
               nb.isLightDirty = true;
+              this.pendingLocalRelights.delete(nb);
             }
             this.enqueueChunkMesh(nb);
           }
@@ -1551,13 +1556,19 @@ export class World {
   ): Promise<{ sectionsResult: ChunkSectionsMeshResult; light: Uint8Array; rgbLight: Uint16Array } | null> {
     if (this.workers.length === 0) {
       const data = params.data.slice();
-      let light: Uint8Array = params.light.slice();
-      const rgbLight = (params.rgbLight ?? new Uint16Array(CHUNK_VOLUME)).slice();
       const biomes = params.biomes.slice();
-      const hasSky = params.dimension === 'overworld' || params.dimension === 'end';
-      if (params.computeLight) {
-        light = computeChunkLighting(data, params.neighbors, light, hasSky, rgbLight);
-      }
+      const lightCopy = params.light.slice();
+      const rgbCopy = (params.rgbLight ?? new Uint16Array(CHUNK_VOLUME)).slice();
+      const { light, rgbLight, changedSectionsMask } = resolveWorkerMeshLighting({
+        dimension: params.dimension,
+        computeLight: params.computeLight,
+        data,
+        light: lightCopy,
+        rgbLight: rgbCopy,
+        neighbors: params.neighbors,
+        relightYRange: params.relightYRange,
+        localRelight: params.localRelight
+      });
       const sectionsResult = meshChunkSections(
         params.cx,
         params.cz,
@@ -1570,7 +1581,7 @@ export class World {
           seaLevel: TerrainGenerator.SEA_LEVEL,
           rgbLight
         },
-        params.sectionMask
+        params.sectionMask | changedSectionsMask
       );
       return { sectionsResult, light, rgbLight };
     }
@@ -1628,7 +1639,9 @@ export class World {
         light: lightCopy,
         rgbLight: rgbCopy,
         biomes: biomesCopy,
-        neighbors: neighborsCopy
+        neighbors: neighborsCopy,
+        relightYRange: params.relightYRange,
+        localRelight: params.localRelight
       };
       worker.postMessage(req, transfers);
     });
@@ -1820,6 +1833,7 @@ export class World {
         if (neighbor && neighbor.hasMountedMesh()) {
           neighbor.markAllSectionsDirty();
           neighbor.isLightDirty = true;
+          this.pendingLocalRelights.delete(neighbor);
           this.enqueueChunkMesh(neighbor);
         }
       }
@@ -1966,6 +1980,7 @@ export class World {
     const lz = bz & 15;
     const chunk = this.getOrCreateChunk(cx, cz);
     const prevBlock = chunk.getBlock(lx, by, lz);
+    const wasLightDirty = chunk.isLightDirty;
     chunk.setBlock(lx, by, lz, block);
     this.recordBlockDelta(this.currentDimension, bx, by, bz, block);
     this.fluidSimulator.onBlockChanged(bx, by, bz, block);
@@ -1993,7 +2008,25 @@ export class World {
     for (const nb of dirtyNeighbors) {
       nb.markSectionDirty(by);
       nb.isLightDirty = true;
+      this.pendingLocalRelights.delete(nb);
       this.enqueuePriorityMesh(nb);
+    }
+
+    if (!wasLightDirty && prevBlock !== block && dirtyNeighbors.length === 0) {
+      this.pendingLocalRelights.set(chunk, {
+        x: lx,
+        y: by,
+        z: lz,
+        prevBlock,
+        newBlock: block,
+        minY: Math.max(0, by - LOCAL_RELIGHT_RADIUS),
+        maxY: Math.min(TerrainGenerator.CHUNK_HEIGHT - 1, by + LOCAL_RELIGHT_RADIUS)
+      });
+    } else if (!wasLightDirty && prevBlock === block) {
+      chunk.isLightDirty = false;
+      this.pendingLocalRelights.delete(chunk);
+    } else {
+      this.pendingLocalRelights.delete(chunk);
     }
 
     if (opts?.deferMesh) {
@@ -2079,6 +2112,13 @@ export class World {
     }
 
     if (applied === 0) return 0;
+
+    for (const chunk of touchedChunks) {
+      this.pendingLocalRelights.delete(chunk);
+    }
+    for (const nb of touchedNeighbors) {
+      this.pendingLocalRelights.delete(nb);
+    }
 
     if (this.workers.length > 0 && !opts?.syncImmediate) {
       for (const chunk of touchedChunks) {
@@ -2209,6 +2249,8 @@ export class World {
     const requestId = this.allocateRequestId();
 
     const sectionMask = chunk.dirtySectionsMask || ALL_SECTIONS_MASK;
+    const pendingLocal = chunk.isLightDirty ? this.pendingLocalRelights.get(chunk) : undefined;
+    this.pendingLocalRelights.delete(chunk);
     chunk.isMeshing = true;
     this.workerInFlightCounts[workerIndex]++;
     this.pendingMeshRequests.set(requestId, {
@@ -2264,7 +2306,9 @@ export class World {
       light: lightCopy,
       rgbLight: rgbLightCopy,
       biomes: biomesCopy,
-      neighbors
+      neighbors,
+      relightYRange: pendingLocal ? { minY: pendingLocal.minY, maxY: pendingLocal.maxY } : undefined,
+      localRelight: pendingLocal
     };
 
     worker.postMessage(req, transfers);
@@ -2788,13 +2832,52 @@ export class World {
 
   public rebuildChunkMesh(chunk: Chunk) {
     const neighborData = this.gatherNeighborLightData(chunk.chunkX, chunk.chunkZ);
+    const pendingLocal = chunk.isLightDirty ? this.pendingLocalRelights.get(chunk) : undefined;
+    this.pendingLocalRelights.delete(chunk);
+    let scratchPopulated = false;
     if (chunk.isLightDirty) {
-      chunk.computeLighting(neighborData, this.hasSkyLight());
+      if (pendingLocal) {
+        chunk.copyData(this.syncDataScratch);
+        chunk.copyLight(this.syncLightScratch);
+        chunk.copyRgbLight(this.syncRgbScratch);
+        const relightRes = computeLocalRelight(
+          this.syncDataScratch,
+          this.syncLightScratch,
+          this.syncRgbScratch,
+          {
+            x: pendingLocal.x,
+            y: pendingLocal.y,
+            z: pendingLocal.z,
+            prevBlock: pendingLocal.prevBlock,
+            newBlock: pendingLocal.newBlock,
+            minY: pendingLocal.minY,
+            maxY: pendingLocal.maxY,
+            neighborData,
+            hasSkyLight: this.hasSkyLight(),
+            outLight: this.syncLightScratch,
+            outRgbLight: this.syncRgbScratch
+          }
+        );
+        chunk.loadLight(relightRes.light);
+        if (relightRes.rgbLight) {
+          chunk.loadRgbLight(relightRes.rgbLight);
+        }
+        chunk.isLightDirty = false;
+        if (relightRes.changedSectionsMask !== 0) {
+          chunk.dirtySectionsMask |= relightRes.changedSectionsMask;
+          chunk.isDirty = true;
+        }
+        scratchPopulated = true;
+      } else {
+        chunk.computeLighting(neighborData, this.hasSkyLight());
+      }
     }
     const mask = chunk.dirtySectionsMask || ALL_SECTIONS_MASK;
-    chunk.copyData(this.syncDataScratch);
-    chunk.copyLight(this.syncLightScratch);
-    chunk.copyRgbLight(this.syncRgbScratch);
+    if (!scratchPopulated) {
+      chunk.copyData(this.syncDataScratch);
+      chunk.copyLight(this.syncLightScratch);
+      chunk.copyRgbLight(this.syncRgbScratch);
+    }
     const secRes = meshChunkSections(
       chunk.chunkX,
       chunk.chunkZ,
@@ -3094,6 +3177,7 @@ export class World {
       chunk.isModified = true;
       chunk.isLightDirty = true;
       chunk.meshVersion++;
+      this.pendingLocalRelights.delete(chunk);
     }
     return count;
   }
@@ -3122,6 +3206,7 @@ export class World {
     if (chunk) {
       chunk.setBlock(lx, by, lz, block);
       chunk.isLightDirty = true;
+      this.pendingLocalRelights.delete(chunk);
     }
     return true;
   }
@@ -3152,6 +3237,7 @@ export class World {
       if (chunk) {
         chunk.setBlock(lx, by, lz, e.block);
         chunk.isLightDirty = true;
+        this.pendingLocalRelights.delete(chunk);
       }
       applied++;
     }
@@ -3230,6 +3316,7 @@ export class World {
 
     for (const chunk of dirtyActiveChunks) {
       chunk.isLightDirty = true;
+      this.pendingLocalRelights.delete(chunk);
       if (this.chunks.get(this.getChunkKey(chunk.chunkX, chunk.chunkZ)) === chunk) {
         if (this.workers.length > 0) {
           this.enqueuePriorityMesh(chunk);

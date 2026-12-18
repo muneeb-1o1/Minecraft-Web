@@ -327,6 +327,17 @@ const maskFoliage = new Uint8Array(SLICE_SIZE);
 const smoothTintR = new Float32Array(256);
 const smoothTintG = new Float32Array(256);
 const smoothTintB = new Float32Array(256);
+const waterTopKey = new Int32Array(BIOME_LEN);
+const waterTopDepth = new Float32Array(BIOME_LEN);
+const waterTopY = new Float32Array(BIOME_LEN);
+const waterTopRgb = new Uint16Array(BIOME_LEN);
+const waterTopSky = new Uint8Array(BIOME_LEN);
+const waterTopBlk = new Uint8Array(BIOME_LEN);
+const waterBotKey = new Int32Array(BIOME_LEN);
+const waterBotDepth = new Float32Array(BIOME_LEN);
+const waterBotRgb = new Uint16Array(BIOME_LEN);
+const waterBotSky = new Uint8Array(BIOME_LEN);
+const waterBotBlk = new Uint8Array(BIOME_LEN);
 const scratchTint = new Float32Array(3);
 const scratchBoxUV = new Float32Array(24); // 6 faces * 4 floats
 
@@ -862,6 +873,108 @@ function pushBox(
     cr * 0.92, cg * 0.92, cb * 0.92, skyNorm, blkNorm, foliage);
 }
 
+/** Greedy-merge coplanar horizontal water top/bottom faces within a single Y slice. */
+function flushWaterHorizontalSlice(
+  b: DynamicMeshBuilder,
+  worldX: number,
+  worldZ: number,
+  y: number,
+  isTop: boolean,
+  keys: Int32Array,
+  depths: Float32Array,
+  yLevels: Float32Array | null,
+  rgbs: Uint16Array,
+  skys: Uint8Array,
+  blks: Uint8Array
+) {
+  const f = isTop ? 2 : 3;
+  const face = MESHER_FACES[f];
+  const fnx = face.norm[0];
+  const fny = face.norm[1];
+  const fnz = face.norm[2];
+  const faceLight = face.light;
+  const tOff = BLOCK_DEFS[Block.WATER]!.textures[f] * 4;
+  const u0 = ATLAS_UV_TABLE[tOff];
+  const v0 = ATLAS_UV_TABLE[tOff + 1];
+  const u1 = ATLAS_UV_TABLE[tOff + 2];
+  const v1 = ATLAS_UV_TABLE[tOff + 3];
+
+  const canMerge = (a: number, c: number): boolean =>
+    keys[a] === keys[c] &&
+    skys[a] === skys[c] &&
+    blks[a] === blks[c] &&
+    rgbs[a] === rgbs[c] &&
+    Math.abs(depths[a] - depths[c]) < 0.0005 &&
+    (yLevels === null || Math.abs(yLevels[a] - yLevels[c]) < 0.0005);
+
+  for (let v = 0; v < D; v++) {
+    for (let u = 0; u < W; ) {
+      const startIdx = v * W + u;
+      if (keys[startIdx] === 0) {
+        u++;
+        continue;
+      }
+
+      let w = 1;
+      while (u + w < W && keys[startIdx + w] !== 0 && canMerge(startIdx, startIdx + w)) {
+        w++;
+      }
+
+      let h = 1;
+      outer: while (v + h < D) {
+        const rowBase = (v + h) * W + u;
+        for (let k = 0; k < w; k++) {
+          const cmpIdx = rowBase + k;
+          if (keys[cmpIdx] === 0 || !canMerge(startIdx, cmpIdx)) {
+            break outer;
+          }
+        }
+        h++;
+      }
+
+      const x0 = worldX + u;
+      const x1 = x0 + w;
+      const z0 = worldZ + v;
+      const z1 = z0 + h;
+      const py = yLevels ? yLevels[startIdx] : y;
+      const lSky = skys[startIdx] / 15;
+      const lBlk = blks[startIdx] / 15;
+      setActiveBlockRgb(rgbs[startIdx], lBlk);
+
+      if (isTop) {
+        pushQuadUniform(
+          b,
+          x0, py, z1, x1, py, z1, x1, py, z0, x0, py, z0,
+          fnx, fny, fnz,
+          u0, v0, u1, v1,
+          faceLight, faceLight, faceLight,
+          lSky, lBlk,
+          depths[startIdx]
+        );
+      } else {
+        pushQuadUniform(
+          b,
+          x0, py, z0, x1, py, z0, x1, py, z1, x0, py, z1,
+          fnx, fny, fnz,
+          u0, v0, u1, v1,
+          faceLight, faceLight, faceLight,
+          lSky, lBlk,
+          depths[startIdx]
+        );
+      }
+
+      for (let dv = 0; dv < h; dv++) {
+        const rowBase = (v + dv) * W + u;
+        for (let du = 0; du < w; du++) {
+          keys[rowBase + du] = 0;
+        }
+      }
+
+      u += w;
+    }
+  }
+}
+
 function meshChunkCore(
   chunkX: number,
   chunkZ: number,
@@ -1016,6 +1129,8 @@ function meshChunkCore(
 
     // --- PASS 1: Non-cube & Cutout & Translucent geometry ---
     for (let y = yMin; y < yMax; y++) {
+      let hasWaterTop = false;
+      let hasWaterBot = false;
       for (let z = 0; z < D; z++) {
         for (let x = 0; x < W; x++) {
           const block = data[getChunkIdx(x, y, z)] as Block;
@@ -1412,6 +1527,8 @@ function meshChunkCore(
           const dropAbove = (isWater || isLava) && getBlockLocalOrNeighbor(x, y + 1, z) !== block;
           const dropAmount = isWater ? -0.12 : isLava ? -0.10 : 0;
           const extraVal = isWater ? (y < seaLevel - 2 ? Math.max(wDepth, 0.35) : wDepth) : 0.0;
+          const cSky = (lByte >> 4) & 0xf;
+          const cBlk = lByte & 0xf;
 
           for (let f = 0; f < 6; f++) {
             const face = MESHER_FACES[f];
@@ -1433,20 +1550,68 @@ function meshChunkCore(
               if (!nDef.transparent && neighbor !== Block.AIR) continue;
             }
 
+            const nlByte = getLightByteLocalOrNeighbor(nx, ny, nz);
+            const nSkyByte = (nlByte >> 4) & 0xf;
+            const nBlkByte = nlByte & 0xf;
+            const maxSkyByte = cSky >= nSkyByte ? cSky : nSkyByte;
+            const maxBlkByte = cBlk >= nBlkByte ? cBlk : nBlkByte;
+            const lSky = maxSkyByte / 15;
+            const lBlk = (isLava || block === Block.PORTAL) ? 1.0 : maxBlkByte / 15;
+            const faceRgb = isLava
+              ? 0xf62
+              : block === Block.PORTAL
+                ? 0xa4b
+                : (getRgbLightLocalOrNeighbor(nx, ny, nz) || getRgbLightLocalOrNeighbor(x, y, z));
+
+            // Coplanar greedy merge for horizontal water top/bottom faces preserving exact wDepth, yTop, light, and rgbLight
+            if (isWater && (f === 2 || f === 3)) {
+              const wDepthQ = Math.round(extraVal * 1000);
+              if (f === 2) {
+                if (!hasWaterTop) {
+                  waterTopKey.fill(0);
+                  hasWaterTop = true;
+                }
+                const yTop = y + 1 + (dropAbove ? dropAmount : 0);
+                const yOffQ = dropAbove ? 88 : 100;
+                const key =
+                  1 |
+                  ((maxSkyByte & 0xf) << 1) |
+                  ((maxBlkByte & 0xf) << 5) |
+                  ((wDepthQ & 0x3ff) << 9) |
+                  ((yOffQ & 0x7f) << 19) |
+                  ((faceRgb & 0x3f) << 26);
+                waterTopKey[colIdx] = key || 1;
+                waterTopDepth[colIdx] = extraVal;
+                waterTopY[colIdx] = yTop;
+                waterTopRgb[colIdx] = faceRgb;
+                waterTopSky[colIdx] = maxSkyByte;
+                waterTopBlk[colIdx] = maxBlkByte;
+              } else {
+                if (!hasWaterBot) {
+                  waterBotKey.fill(0);
+                  hasWaterBot = true;
+                }
+                const key =
+                  1 |
+                  ((maxSkyByte & 0xf) << 1) |
+                  ((maxBlkByte & 0xf) << 5) |
+                  ((wDepthQ & 0x3ff) << 9) |
+                  ((faceRgb & 0x3f) << 26);
+                waterBotKey[colIdx] = key || 1;
+                waterBotDepth[colIdx] = extraVal;
+                waterBotRgb[colIdx] = faceRgb;
+                waterBotSky[colIdx] = maxSkyByte;
+                waterBotBlk[colIdx] = maxBlkByte;
+              }
+              continue;
+            }
+
             const tOff = def.textures[f] * 4;
             const u0 = ATLAS_UV_TABLE[tOff];
             const v0 = ATLAS_UV_TABLE[tOff + 1];
             const u1 = ATLAS_UV_TABLE[tOff + 2];
             const v1 = ATLAS_UV_TABLE[tOff + 3];
 
-            const nlByte = getLightByteLocalOrNeighbor(nx, ny, nz);
-            const lSky = Math.max(skyNorm, ((nlByte >> 4) & 0xf) / 15);
-            const lBlk = (isLava || block === Block.PORTAL) ? 1.0 : Math.max(blkNorm, (nlByte & 0xf) / 15);
-            const faceRgb = isLava
-              ? 0xf62
-              : block === Block.PORTAL
-                ? 0xa4b
-                : (getRgbLightLocalOrNeighbor(nx, ny, nz) || getRgbLightLocalOrNeighbor(x, y, z));
             setActiveBlockRgb(faceRgb, lBlk);
 
             const c0 = face.corners[0];
@@ -1533,6 +1698,18 @@ function meshChunkCore(
           continue;
         }
       }
+    }
+    if (hasWaterTop) {
+      flushWaterHorizontalSlice(
+        water, worldX, worldZ, y, true,
+        waterTopKey, waterTopDepth, waterTopY, waterTopRgb, waterTopSky, waterTopBlk
+      );
+    }
+    if (hasWaterBot) {
+      flushWaterHorizontalSlice(
+        water, worldX, worldZ, y, false,
+        waterBotKey, waterBotDepth, null, waterBotRgb, waterBotSky, waterBotBlk
+      );
     }
   }
 

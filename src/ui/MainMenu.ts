@@ -18,6 +18,19 @@ export interface WorldSaveMetadata {
   isNewWorld?: boolean;
 }
 
+export function resolveWorldSeedInput(raw: string, fallbackSeed: number): number {
+  const trimmed = raw.trim();
+  if (!trimmed) return fallbackSeed;
+  const parsed = parseInt(trimmed, 10);
+  if (!Number.isNaN(parsed)) return parsed;
+  let h = 0;
+  for (let i = 0; i < trimmed.length; i++) {
+    h = (h << 5) - h + trimmed.charCodeAt(i);
+    h |= 0;
+  }
+  return Math.abs(h);
+}
+
 export class MainMenu {
   public sounds: MenuClickSound;
 
@@ -44,6 +57,8 @@ export class MainMenu {
 
   private selectedWorldId: string | null = null;
   public pendingWorldLaunch: WorldSaveMetadata | null = null;
+  private pendingCreateSeed: number | null = null;
+  private createPreviewTimer: ReturnType<typeof setTimeout> | null = null;
   public onStartWorld?: (meta: WorldSaveMetadata) => Promise<void> | void;
   public onPreloadHint?: (meta: WorldSaveMetadata) => void;
   public onPlayV1Local?: () => void;
@@ -481,11 +496,48 @@ export class MainMenu {
       this.controlsScreenEl.classList.add('hidden');
     });
 
+    // Create World Screen state & preview helpers
+    let createGamemode: 'survival' | 'creative' = 'survival';
+    let createWorldType: 'default' | 'flat' | 'amplified' = 'default';
+
+    const buildCreatePreviewMeta = (): WorldSaveMetadata => {
+      const nameInput = document.getElementById('new-world-name') as HTMLInputElement | null;
+      const seedInput = document.getElementById('new-world-seed') as HTMLInputElement | null;
+      const fallbackSeed = this.pendingCreateSeed ?? Math.floor(Math.random() * 1000000);
+      this.pendingCreateSeed = fallbackSeed;
+      return {
+        id: '__create_preview__',
+        name: (nameInput?.value ?? '').trim() || 'New World',
+        seed: resolveWorldSeedInput(seedInput?.value ?? '', fallbackSeed),
+        gameMode: createGamemode,
+        worldType: createWorldType,
+        lastPlayed: 0,
+        isNewWorld: true
+      };
+    };
+
+    const scheduleCreatePreviewHint = () => {
+      this.clearCreatePreviewTimer();
+      if (this.createWorldScreenEl.classList.contains('hidden')) return;
+      this.createPreviewTimer = setTimeout(() => {
+        this.createPreviewTimer = null;
+        if (this.createWorldScreenEl.classList.contains('hidden')) return;
+        this.onPreloadHint?.(buildCreatePreviewMeta());
+      }, 180);
+    };
+
     // World Select Buttons
     document.getElementById('create-new-world-btn')?.addEventListener('click', () => {
       this.sounds.playClick();
+      this.clearCreatePreviewTimer();
+      this.pendingCreateSeed = Math.floor(Math.random() * 1000000);
+      const seedInput = document.getElementById('new-world-seed') as HTMLInputElement | null;
+      if (seedInput) {
+        seedInput.value = '';
+      }
       this.worldSelectScreenEl.classList.add('hidden');
       this.createWorldScreenEl.classList.remove('hidden');
+      this.onPreloadHint?.(buildCreatePreviewMeta());
     });
 
     document.getElementById('cancel-world-select-btn')?.addEventListener('click', () => {
@@ -528,9 +580,6 @@ export class MainMenu {
     });
 
     // Create World Screen
-    let createGamemode: 'survival' | 'creative' = 'survival';
-    let createWorldType: 'default' | 'flat' | 'amplified' = 'default';
-
     const gmBtn = document.getElementById('gamemode-toggle-btn');
     const gmHint = document.getElementById('gamemode-hint');
     gmBtn?.addEventListener('click', () => {
@@ -544,6 +593,7 @@ export class MainMenu {
         gmBtn.textContent = 'Game Mode: Survival';
         if (gmHint) gmHint.textContent = 'Search for resources, craft, gain levels, health and hunger.';
       }
+      scheduleCreatePreviewHint();
     });
 
     const wtBtn = document.getElementById('worldtype-toggle-btn');
@@ -559,10 +609,13 @@ export class MainMenu {
         createWorldType = 'default';
         wtBtn.textContent = 'World Type: Default';
       }
+      scheduleCreatePreviewHint();
     });
 
     document.getElementById('cancel-create-world-btn')?.addEventListener('click', () => {
       this.sounds.playClick();
+      this.clearCreatePreviewTimer();
+      this.pendingCreateSeed = null;
       this.createWorldScreenEl.classList.add('hidden');
       this.worldSelectScreenEl.classList.remove('hidden');
     });
@@ -576,32 +629,30 @@ export class MainMenu {
         submitCreateWorld();
       }
     });
-    document.getElementById('new-world-seed')?.addEventListener('keydown', (e) => {
+    const newWorldSeedEl = document.getElementById('new-world-seed');
+    newWorldSeedEl?.addEventListener('keydown', (e) => {
       if (e.key === 'Enter') {
         e.preventDefault();
         submitCreateWorld();
       }
     });
+    newWorldSeedEl?.addEventListener('input', () => {
+      scheduleCreatePreviewHint();
+    });
+    newWorldSeedEl?.addEventListener('change', () => {
+      scheduleCreatePreviewHint();
+    });
 
     document.getElementById('confirm-create-world-btn')?.addEventListener('click', () => {
       this.sounds.playClick();
-      const nameInput = document.getElementById('new-world-name') as HTMLInputElement;
-      const seedInput = document.getElementById('new-world-seed') as HTMLInputElement;
+      this.clearCreatePreviewTimer();
+      const nameInput = document.getElementById('new-world-name') as HTMLInputElement | null;
+      const seedInput = document.getElementById('new-world-seed') as HTMLInputElement | null;
 
-      const worldName = nameInput.value.trim() || 'New World';
-      let seed = Math.floor(Math.random() * 1000000);
-      if (seedInput.value.trim()) {
-        const parsed = parseInt(seedInput.value.trim(), 10);
-        if (!isNaN(parsed)) seed = parsed;
-        else {
-          let h = 0;
-          for (let i = 0; i < seedInput.value.length; i++) {
-            h = (h << 5) - h + seedInput.value.charCodeAt(i);
-            h |= 0;
-          }
-          seed = Math.abs(h);
-        }
-      }
+      const worldName = (nameInput?.value ?? '').trim() || 'New World';
+      const fallbackSeed = this.pendingCreateSeed ?? Math.floor(Math.random() * 1000000);
+      const seed = resolveWorldSeedInput(seedInput?.value ?? '', fallbackSeed);
+      this.pendingCreateSeed = null;
 
       const meta: WorldSaveMetadata = {
         id: `world_${Date.now()}`,
@@ -625,6 +676,8 @@ export class MainMenu {
         } else if (this.v1MilestoneScreenEl && !this.v1MilestoneScreenEl.classList.contains('hidden')) {
           this.v1MilestoneScreenEl.classList.add('hidden');
         } else if (!this.createWorldScreenEl.classList.contains('hidden')) {
+          this.clearCreatePreviewTimer();
+          this.pendingCreateSeed = null;
           this.createWorldScreenEl.classList.add('hidden');
           this.worldSelectScreenEl.classList.remove('hidden');
         } else if (!this.worldSelectScreenEl.classList.contains('hidden')) {
@@ -764,7 +817,15 @@ export class MainMenu {
     this.syncQuickPlayLabel();
   }
 
+  private clearCreatePreviewTimer() {
+    if (this.createPreviewTimer !== null) {
+      clearTimeout(this.createPreviewTimer);
+      this.createPreviewTimer = null;
+    }
+  }
+
   public async launchWorld(meta: WorldSaveMetadata) {
+    this.clearCreatePreviewTimer();
     this.isBootSplashVisible = false;
     this.pendingWorldLaunch = meta;
     this.titleScreenEl.classList.add('hidden');

@@ -1,5 +1,5 @@
 import { TerrainGenerator } from './TerrainGenerator';
-import { computeChunkLighting } from './VoxelLighting';
+import { computeChunkLighting, computeLocalRelight } from './VoxelLighting';
 import {
   meshChunkData,
   meshChunkSections,
@@ -24,6 +24,21 @@ export interface GenerateChunkRequest {
   dimension: WorkerDimension;
 }
 
+export interface RelightYRange {
+  minY: number;
+  maxY: number;
+}
+
+export interface LocalRelightEdit {
+  x: number;
+  y: number;
+  z: number;
+  prevBlock: number;
+  newBlock: number;
+  minY?: number;
+  maxY?: number;
+}
+
 export interface MeshChunkRequest {
   type: 'mesh';
   requestId: number;
@@ -38,6 +53,8 @@ export interface MeshChunkRequest {
   rgbLight?: Uint16Array;
   biomes: Uint8Array;
   neighbors?: NeighborMeshData;
+  relightYRange?: RelightYRange;
+  localRelight?: LocalRelightEdit;
 }
 
 export interface MeshChunkSectionsRequest {
@@ -55,6 +72,8 @@ export interface MeshChunkSectionsRequest {
   rgbLight?: Uint16Array;
   biomes: Uint8Array;
   neighbors?: NeighborMeshData;
+  relightYRange?: RelightYRange;
+  localRelight?: LocalRelightEdit;
 }
 
 export interface GenerateLodTileRequest {
@@ -208,6 +227,39 @@ export function consumeCancelledWorkerRequest(requestId: number): boolean {
   return true;
 }
 
+export function resolveWorkerMeshLighting(
+  req: Pick<MeshChunkRequest, 'dimension' | 'computeLight' | 'data' | 'light' | 'rgbLight' | 'neighbors' | 'relightYRange' | 'localRelight'>
+): { light: Uint8Array; rgbLight: Uint16Array; changedSectionsMask: number } {
+  const hasSkyLight = req.dimension === 'overworld' || req.dimension === 'end';
+  const rgbLight = req.rgbLight && req.rgbLight.length === req.data.length
+    ? req.rgbLight
+    : new Uint16Array(req.data.length);
+
+  if (!req.computeLight) {
+    return { light: req.light, rgbLight, changedSectionsMask: 0 };
+  }
+
+  if (req.localRelight) {
+    const res = computeLocalRelight(req.data, req.light, rgbLight, {
+      x: req.localRelight.x,
+      y: req.localRelight.y,
+      z: req.localRelight.z,
+      prevBlock: req.localRelight.prevBlock,
+      newBlock: req.localRelight.newBlock,
+      minY: req.relightYRange?.minY ?? req.localRelight.minY,
+      maxY: req.relightYRange?.maxY ?? req.localRelight.maxY,
+      neighborData: req.neighbors,
+      hasSkyLight,
+      outLight: req.light,
+      outRgbLight: rgbLight
+    });
+    return { light: res.light, rgbLight, changedSectionsMask: res.changedSectionsMask };
+  }
+
+  const light = computeChunkLighting(req.data, req.neighbors, req.light, hasSkyLight, rgbLight);
+  return { light, rgbLight, changedSectionsMask: 0 };
+}
+
 if (typeof self !== 'undefined' && typeof workerSelf.postMessage === 'function') {
   workerSelf.onmessage = (event: MessageEvent<ChunkWorkerRequest>) => {
     const req = event.data;
@@ -245,13 +297,8 @@ if (typeof self !== 'undefined' && typeof workerSelf.postMessage === 'function')
     }
 
     if (req.type === 'meshSections') {
-      const hasSkyLight = req.dimension === 'overworld' || req.dimension === 'end';
-      const rgbLight = req.rgbLight && req.rgbLight.length === req.data.length
-        ? req.rgbLight
-        : new Uint16Array(req.data.length);
-      const light = req.computeLight
-        ? computeChunkLighting(req.data, req.neighbors, req.light, hasSkyLight, rgbLight)
-        : req.light;
+      const { light, rgbLight, changedSectionsMask } = resolveWorkerMeshLighting(req);
+      const sectionMask = req.sectionMask | changedSectionsMask;
 
       const sectionsResult = meshChunkSections(
         req.cx,
@@ -265,7 +312,7 @@ if (typeof self !== 'undefined' && typeof workerSelf.postMessage === 'function')
           seaLevel: TerrainGenerator.SEA_LEVEL,
           rgbLight
         },
-        req.sectionMask
+        sectionMask
       );
 
       const transfers: Transferable[] = [];
@@ -293,13 +340,7 @@ if (typeof self !== 'undefined' && typeof workerSelf.postMessage === 'function')
     }
 
     if (req.type === 'mesh') {
-      const hasSkyLight = req.dimension === 'overworld' || req.dimension === 'end';
-      const rgbLight = req.rgbLight && req.rgbLight.length === req.data.length
-        ? req.rgbLight
-        : new Uint16Array(req.data.length);
-      const light = req.computeLight
-        ? computeChunkLighting(req.data, req.neighbors, req.light, hasSkyLight, rgbLight)
-        : req.light;
+      const { light, rgbLight } = resolveWorkerMeshLighting(req);
 
       const mesh = meshChunkData(
         req.cx,
