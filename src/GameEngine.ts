@@ -150,6 +150,7 @@ export class Game {
   private isBootReady: boolean = false;
   public isVistaRevealed: boolean = false;
   private isSavingWorld: boolean = false;
+  private saveQueue: Promise<void> = Promise.resolve();
   private lastSaveErrorToastMs: number = 0;
   private storageCheckedOnce: boolean = false;
   private readonly fpsGuardian: AdaptiveFpsGuardian = new AdaptiveFpsGuardian();
@@ -1908,11 +1909,27 @@ export class Game {
     });
   }
 
-  public async saveCurrentWorld(): Promise<void> {
+  public saveCurrentWorld(): Promise<void> {
     if (
       !this.isInGame ||
       !this.currentWorldMeta ||
-      this.isSavingWorld ||
+      this.currentWorldMeta.id === '__bench__' ||
+      this.currentWorldMeta.id === '__coop_guest__' ||
+      (this.multiplayer?.isActive && !this.multiplayer.isHost)
+    ) {
+      return Promise.resolve();
+    }
+
+    // Serialize saves so an explicit Save & Quit waits behind any autosave in progress.
+    const request = this.saveQueue.then(() => this.performSaveCurrentWorld());
+    this.saveQueue = request.catch(() => undefined);
+    return request;
+  }
+
+  private async performSaveCurrentWorld(): Promise<void> {
+    if (
+      !this.isInGame ||
+      !this.currentWorldMeta ||
       this.currentWorldMeta.id === '__bench__' ||
       this.currentWorldMeta.id === '__coop_guest__' ||
       (this.multiplayer?.isActive && !this.multiplayer.isHost)
