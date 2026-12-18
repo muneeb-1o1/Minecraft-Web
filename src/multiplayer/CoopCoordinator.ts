@@ -24,8 +24,8 @@ import { FurnaceGUI } from '../ui/FurnaceGUI';
 import { BrewingGUI } from '../ui/BrewingGUI';
 import { buildShareUrl } from '../config/ShareLink';
 import { GraphicsPreset, GraphicsVariant } from '../config/GraphicsSettings';
-import { normalizeRoomCode, generateRoomCode } from './Protocol';
-import { SessionManager, WorldSyncAdapter } from './SessionManager';
+import { DroppedItemSnapshot, normalizeRoomCode, generateRoomCode } from './Protocol';
+import { RemotePlayerPose, SessionManager, WorldSyncAdapter } from './SessionManager';
 import { RemotePlayerManager } from './RemotePlayerManager';
 import { VoiceManager } from './VoiceManager';
 
@@ -238,6 +238,39 @@ export class CoopCoordinator {
       exportLevers: () => this.host.redstoneManager.serializeLevers(),
       importLevers: (levers) => this.host.redstoneManager.loadLevers(levers),
       applyLeverSync: (key, active) => this.host.redstoneManager.applyRemoteLever(key, active),
+      exportDroppedItems: (): DroppedItemSnapshot[] =>
+        this.host.interaction.itemEntities
+          .filter((item) => item.isAlive && item.count > 0)
+          .slice(0, 512)
+          .map((item) => ({
+            itemUid: item.uid,
+            id: item.id,
+            count: item.count,
+            pos: [item.position.x, item.position.y, item.position.z] as [number, number, number],
+            velocity: [item.velocity.x, item.velocity.y, item.velocity.z] as [number, number, number],
+            age: item.age,
+            ...(item.durability !== undefined ? { durability: item.durability } : {}),
+            ...(item.maxDurability !== undefined ? { maxDurability: item.maxDurability } : {}),
+            ...(item.enchantments ? { enchantments: [...item.enchantments] } : {})
+          })),
+      importDroppedItems: (items) => {
+        for (const existing of [...this.host.interaction.itemEntities]) {
+          this.host.interaction.removeDroppedItemByUid(existing.uid);
+        }
+        for (const item of items) {
+          const spawned = this.host.interaction.spawnRemoteDroppedItem(
+            item.itemUid,
+            item.id,
+            item.count,
+            new THREE.Vector3(item.pos[0], item.pos[1], item.pos[2]),
+            { x: item.velocity[0], y: item.velocity[1], z: item.velocity[2] },
+            item.durability,
+            item.maxDurability,
+            item.enchantments
+          );
+          if (spawned) spawned.age = item.age;
+        }
+      },
       getDragonDefeated: () => this.host.mobManager.dragonDefeated,
       setDragonDefeated: (defeated) => {
         this.host.mobManager.dragonDefeated = defeated;
@@ -517,6 +550,16 @@ export class CoopCoordinator {
     };
     session.onItemPickup = (_peerId, itemUid) => {
       this.host.interaction.removeDroppedItemByUid(itemUid);
+    };
+    session.validateRemoteItemPickup = (_peerId, itemUid, pose: RemotePlayerPose) => {
+      if (Date.now() - pose.updatedAt > 5000 || pose.dim !== this.host.world.currentDimension) return false;
+      const item = this.host.interaction.itemEntities.find((entry) => entry.uid === itemUid && entry.isAlive);
+      if (!item) return false;
+      const dx = item.position.x - pose.x;
+      const dy = item.position.y - (pose.y + 0.8);
+      const dz = item.position.z - pose.z;
+      // Permit pickup only inside the same 2.5-block attraction radius used by item gameplay.
+      return dx * dx + dy * dy + dz * dz < 2.5 * 2.5;
     };
     session.onPlayerDamage = (dmg, _attackerId, kx, ky, kz) => {
       if (this.host.player.isDead) return;
