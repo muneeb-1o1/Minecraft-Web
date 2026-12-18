@@ -4,7 +4,7 @@ import { SoundManager } from '../audio/SoundManager';
 import { World } from '../world/World';
 import { TerrainGenerator } from '../world/TerrainGenerator';
 import { WorkerDimension } from '../world/ChunkWorker';
-import { Block, BLOCK_DEFS } from '../world/BlockTypes';
+import { Block, BLOCK_DEFS, ITEM_DEFS } from '../world/BlockTypes';
 import { Player } from '../player/Player';
 import { Inventory } from '../gameplay/Inventory';
 import { BlockInteraction } from '../gameplay/BlockInteraction';
@@ -184,7 +184,8 @@ export class CoopCoordinator {
         vz: item.velocity.z,
         dur: item.durability,
         maxDur: item.maxDurability,
-        ench: item.enchantments
+        ench: item.enchantments,
+        dim: this.host.world.currentDimension
       });
     };
     this.host.interaction.onNetworkItemPickup = (itemUid) => {
@@ -552,6 +553,7 @@ export class CoopCoordinator {
       mob.takeDamage(Math.min(30, Math.max(0, damage)), knockback);
     };
     session.onItemSpawn = (pkt) => {
+      if (pkt.dim !== this.host.world.currentDimension) return;
       this.host.interaction.spawnRemoteDroppedItem(
         pkt.itemUid,
         pkt.id,
@@ -562,6 +564,28 @@ export class CoopCoordinator {
         pkt.maxDur,
         pkt.ench
       );
+    };
+    session.onItemSpawnRejected = (itemUid) => {
+      this.host.interaction.removeDroppedItemByUid(itemUid);
+    };
+    session.validateRemoteItemSpawn = (pkt, pose: RemotePlayerPose) => {
+      if (
+        Date.now() - pose.updatedAt > 5000 ||
+        pose.dim !== this.host.world.currentDimension ||
+        pkt.dim !== pose.dim ||
+        !Number.isInteger(pkt.id) ||
+        pkt.id <= 0 ||
+        pkt.count <= 0 ||
+        pkt.count > (ITEM_DEFS[pkt.id]?.maxStack ?? 64) ||
+        (!BLOCK_DEFS[pkt.id] && !ITEM_DEFS[pkt.id])
+      ) {
+        return false;
+      }
+      const dx = pkt.x - pose.x;
+      const dy = pkt.y - (pose.y + 0.8);
+      const dz = pkt.z - pose.z;
+      const maxReach = pose.gm === 'creative' ? 26 : 16;
+      return dx * dx + dy * dy + dz * dz <= maxReach * maxReach;
     };
     session.onItemPickup = (pickedUpBy, itemUid, grant) => {
       this.host.interaction.removeDroppedItemByUid(itemUid);
