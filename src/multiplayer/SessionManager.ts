@@ -5,6 +5,7 @@ import { BatchBlockEdit, World } from '../world/World';
 import {
   ContainerSyncKind,
   createPeerId,
+  DroppedItemSnapshot,
   GameMode,
   MAX_ROOM_PLAYERS,
   NetPacket,
@@ -100,6 +101,8 @@ export interface WorldSyncAdapter {
   applyLeverSync?: (key: string, active: boolean) => void;
   getDragonDefeated?: () => boolean;
   setDragonDefeated?: (defeated: boolean) => void;
+  exportDroppedItems?: () => DroppedItemSnapshot[];
+  importDroppedItems?: (items: DroppedItemSnapshot[]) => void;
 }
 
 export interface HostRoomOptions {
@@ -201,6 +204,7 @@ export class SessionManager {
   public onMobHitRequest?: (peerId: string, mobId: number, damage: number, kx: number, ky: number, kz: number) => void;
   public onItemSpawn?: (pkt: Extract<NetPacket, { t: 'item_spawn' }>) => void;
   public onItemPickup?: (peerId: string, itemUid: string) => void;
+  public validateRemoteItemPickup?: (peerId: string, itemUid: string, pose: RemotePlayerPose) => boolean;
   public onPlayerDamage?: (dmg: number, attackerId: string, kx: number, ky: number, kz: number) => void;
   public onKicked?: (reason: string) => void;
   public onStatusChanged?: (status: TransportStatus, detail?: string) => void;
@@ -985,6 +989,7 @@ export class SessionManager {
       brewingStands: this.adapter.exportBrewing(),
       levers: this.adapter.exportLevers(),
       dragonDefeated: this.adapter.getDragonDefeated?.() ?? false,
+      droppedItems: this.adapter.exportDroppedItems?.() ?? [],
       _to: pkt.peerId
     });
 
@@ -1154,6 +1159,7 @@ export class SessionManager {
         if (pkt.dragonDefeated !== undefined) {
           adapter.setDragonDefeated?.(pkt.dragonDefeated);
         }
+        adapter.importDroppedItems?.(pkt.droppedItems ?? []);
         this.onWorldSnapshotApplied?.(pkt);
         return;
       }
@@ -1273,7 +1279,14 @@ export class SessionManager {
       }
       case 'item_pickup': {
         if (pkt.peerId === this.peerId) return;
-        this.onItemPickup?.(pkt.peerId, pkt.itemUid);
+        if (this.isHost) {
+          const pose = this.remotePoses.get(pkt.peerId);
+          if (!pose || !this.validateRemoteItemPickup?.(pkt.peerId, pkt.itemUid, pose)) return;
+          this.onItemPickup?.(pkt.peerId, pkt.itemUid);
+          this.sendPacket({ ...pkt, peerId: this.peerId });
+        } else if (pkt.peerId === this.hostId) {
+          this.onItemPickup?.(pkt.peerId, pkt.itemUid);
+        }
         return;
       }
       case 'player_damage': {
