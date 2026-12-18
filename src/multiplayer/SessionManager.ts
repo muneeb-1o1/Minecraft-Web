@@ -203,6 +203,12 @@ export class SessionManager {
   public onRemoteTntPrime?: (dim: WorkerDimension, x: number, y: number, z: number) => void;
   public onMobSnapshot?: (dim: WorkerDimension, mobs: SerializedMobSnapshotEntry[]) => void;
   public onMobHitRequest?: (peerId: string, mobId: number, damage: number, kx: number, ky: number, kz: number) => void;
+  public validateRemoteMobHit?: (
+    peerId: string,
+    mobId: number,
+    damage: number,
+    pose: RemotePlayerPose
+  ) => boolean;
   public onItemSpawn?: (pkt: Extract<NetPacket, { t: 'item_spawn' }>) => void;
   public onItemPickup?: (pickedUpBy: string, itemUid: string, item?: ItemPickupGrant) => void;
   public resolveRemoteItemPickup?: (
@@ -1316,6 +1322,14 @@ export class SessionManager {
       }
       case 'mob_hit': {
         if (!this.isHost) return;
+        const pose = this.remotePoses.get(pkt.peerId);
+        if (
+          !pose ||
+          Date.now() - pose.updatedAt > 5000 ||
+          !this.validateRemoteMobHit?.(pkt.peerId, pkt.mobId, pkt.damage, pose)
+        ) {
+          return;
+        }
         this.onMobHitRequest?.(pkt.peerId, pkt.mobId, pkt.damage, pkt.kx, pkt.ky, pkt.kz);
         return;
       }
