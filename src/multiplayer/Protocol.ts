@@ -15,7 +15,7 @@ export {
   isValidRoomCode
 } from './RoomCode';
 
-export const PROTOCOL_VERSION = 1;
+export const PROTOCOL_VERSION = 2;
 export const MAX_ROOM_PLAYERS = 8;
 
 export type GameMode = 'survival' | 'creative';
