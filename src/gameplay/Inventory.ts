@@ -157,6 +157,19 @@ export class Inventory {
       durability !== undefined &&
       (itemDef?.maxDurability === undefined || durability !== itemDef.maxDurability);
 
+    // Preflight capacity so a false return never leaves a partial stack inserted.
+    let capacity = 0;
+    if (!isTool && !hasCustomDurability && !hasEnchantments) {
+      for (const slot of this.slots) {
+        if (slot && slot.id === id && slot.count < maxStack && this.isPlainStack(slot)) {
+          capacity += maxStack - slot.count;
+        }
+      }
+    }
+    const emptySlots = this.slots.filter((slot) => slot === null).length;
+    capacity += emptySlots * maxStack;
+    if (capacity < count) return false;
+
     // 1. Only merge plain unenchanted, undamaged non-tool stacks with matching plain stacks
     if (!isTool && !hasCustomDurability && !hasEnchantments) {
       for (let i = 0; i < Inventory.TOTAL_SIZE; i++) {
