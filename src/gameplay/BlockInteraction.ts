@@ -1498,7 +1498,7 @@ export class BlockInteraction {
       }
       if (block === Block.BREWING_STAND && this.brewingManager) {
         const stand = this.brewingManager.removeStand(pos);
-        if (stand) {
+        if (stand && this.player.gameMode === 'survival') {
           const dropCenter = new THREE.Vector3(pos.x + 0.5, pos.y + 0.5, pos.z + 0.5);
           if (stand.ingredient) this.spawnDroppedItem(stand.ingredient.id, stand.ingredient.count, dropCenter);
           if (stand.fuel) this.spawnDroppedItem(stand.fuel.id, stand.fuel.count, dropCenter);
@@ -1533,14 +1533,11 @@ export class BlockInteraction {
       // Damage held tool durability if survival mode
       if (this.player.gameMode === 'survival') {
         if (held && ITEM_DEFS[held.id]?.maxDurability) {
-          const unbreakingLevel = this.getEnchantmentLevel(held, 'unbreaking');
-          const consumeChance = unbreakingLevel > 0 ? 1 / (unbreakingLevel + 1) : 1.0;
-          if (Math.random() <= consumeChance) {
-            const broke = this.inventory.damageHeldItem(1);
-            if (broke) {
-              this.sounds.playItemBreak();
-              this.spawnToolBreakParticles();
-            }
+          // Inventory.damageHeldItem owns the single Unbreaking roll.
+          const broke = this.inventory.damageHeldItem(1);
+          if (broke) {
+            this.sounds.playItemBreak();
+            this.spawnToolBreakParticles();
           }
         }
       }
@@ -1582,28 +1579,28 @@ export class BlockInteraction {
           dropCount += Math.floor(Math.random() * (fortuneLevel + 1));
         }
 
-        if (dropId !== Block.AIR) {
+        if (dropId !== Block.AIR && this.player.gameMode === 'survival') {
           this.dropPosScratch.set(pos.x + 0.5, pos.y + 0.5, pos.z + 0.5);
           this.spawnDroppedItem(dropId, dropCount, this.dropPosScratch);
         }
 
         // Spawn experience orbs for ores only when correctly harvested
-        if (block === Block.COAL_ORE) {
+        if (this.player.gameMode === 'survival' && block === Block.COAL_ORE) {
           this.spawnExperienceOrbs(pos, 2, 1);
-        } else if (block === Block.DIAMOND_ORE) {
+        } else if (this.player.gameMode === 'survival' && block === Block.DIAMOND_ORE) {
           this.spawnExperienceOrbs(pos, 4, 2);
-        } else if (block === Block.REDSTONE_ORE) {
+        } else if (this.player.gameMode === 'survival' && block === Block.REDSTONE_ORE) {
           this.spawnExperienceOrbs(pos, 3, 1);
-        } else if (block === Block.NETHER_QUARTZ_ORE) {
+        } else if (this.player.gameMode === 'survival' && block === Block.NETHER_QUARTZ_ORE) {
           this.spawnExperienceOrbs(pos, 3, 2);
         }
 
         // Bonus crop & grass seed drops
-        if (block === Block.WHEAT_CROP) {
+        if (this.player.gameMode === 'survival' && block === Block.WHEAT_CROP) {
           const seedCount = 1 + Math.floor(Math.random() * (2 + fortuneLevel));
           this.dropPosScratch.set(pos.x + 0.5, pos.y + 0.5, pos.z + 0.5);
           this.spawnDroppedItem(ItemId.WHEAT_SEEDS, seedCount, this.dropPosScratch);
-        } else if (block === Block.GRASS && Math.random() < 0.25) {
+        } else if (this.player.gameMode === 'survival' && block === Block.GRASS && Math.random() < 0.25) {
           this.dropPosScratch.set(pos.x + 0.5, pos.y + 0.5, pos.z + 0.5);
           this.spawnDroppedItem(ItemId.WHEAT_SEEDS, 1, this.dropPosScratch);
         }
