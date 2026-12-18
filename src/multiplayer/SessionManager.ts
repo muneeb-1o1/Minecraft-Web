@@ -1200,27 +1200,40 @@ export class SessionManager {
       }
       case 'block_set': {
         if (pkt.peerId === this.peerId) return;
-        if (this.isHost && !this.isRemoteEditAllowed(pkt.peerId, pkt.dim, pkt.x, pkt.y, pkt.z)) {
-          this.recordEditViolation(pkt.peerId);
+        if (this.isHost) {
+          if (!this.isRemoteEditAllowed(pkt.peerId, pkt.dim, pkt.x, pkt.y, pkt.z)) {
+            this.recordEditViolation(pkt.peerId);
+            return;
+          }
+        } else if (pkt.peerId !== this.hostId) {
+          // Guests only apply edits the host accepted and rebroadcast.
           return;
         }
         const prev = adapter.world.getBlock(pkt.x, pkt.y, pkt.z);
         adapter.world.setBlockInDimension(pkt.dim, pkt.x, pkt.y, pkt.z, pkt.block, { isRemote: true });
         this.onRemoteBlockFx?.(pkt.dim, pkt.x, pkt.y, pkt.z, pkt.block, pkt.fx, pkt.prevBlock ?? prev);
+        if (this.isHost) {
+          this.sendPacket({ ...pkt, peerId: this.peerId });
+        }
         return;
       }
       case 'block_batch': {
         if (pkt.peerId === this.peerId) return;
         let edits = pkt.edits;
         if (this.isHost) {
-          const valid = pkt.edits.filter((e) => this.isRemoteEditAllowed(pkt.peerId, pkt.dim, e.x, e.y, e.z));
-          if (valid.length < pkt.edits.length) {
+          edits = pkt.edits.filter((e) => this.isRemoteEditAllowed(pkt.peerId, pkt.dim, e.x, e.y, e.z));
+          if (edits.length < pkt.edits.length) {
             this.recordEditViolation(pkt.peerId);
           }
-          if (valid.length === 0) return;
-          edits = valid;
+          if (edits.length === 0) return;
+        } else if (pkt.peerId !== this.hostId) {
+          // Guests only apply batches the host accepted and rebroadcast.
+          return;
         }
         adapter.world.setBlocksBatchInDimension(pkt.dim, edits, { isRemote: true });
+        if (this.isHost) {
+          this.sendPacket({ ...pkt, peerId: this.peerId, edits });
+        }
         return;
       }
       case 'time_weather': {
