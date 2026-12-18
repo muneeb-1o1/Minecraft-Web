@@ -15,6 +15,7 @@ export {
   isValidRoomCode
 } from './RoomCode';
 
+export const PACKET_VERSION = 1 as const;
 export const PROTOCOL_VERSION = 2;
 export const MAX_ROOM_PLAYERS = 8;
 
@@ -494,7 +495,7 @@ export function parseNetPacket(raw: unknown): NetPacket | null {
     }
   }
   if (!obj || typeof obj !== 'object') return null;
-  if (obj.v !== PROTOCOL_VERSION || typeof obj.t !== 'string') return null;
+  if (obj.v !== PACKET_VERSION || typeof obj.t !== 'string') return null;
 
   switch (obj.t) {
     case '_relay_init': {
